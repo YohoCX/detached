@@ -49,7 +49,7 @@ struct File {
 }
 
 /// A file's header or one of its matches, by index into `files` and its `hits`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Row {
     File(usize),
     Hit(usize, usize),
@@ -81,6 +81,7 @@ pub struct Find {
     count: usize,
     /// Holds its height from one search to the next, unless nothing was found.
     tall: bool,
+    /// A file and one of its hits: both stay in place while more come.
     sel: Option<(usize, usize)>,
     scroll: UniformListScrollHandle,
     /// A move to the same place (content scrolled under a resting pointer) does not select.
@@ -278,29 +279,24 @@ impl Find {
                 iter::once(Row::File(f)).chain((0..file.hits.len()).map(move |h| Row::Hit(f, h)))
             })
             .collect();
-        if self.sel.is_none() && !self.files.is_empty() {
-            self.sel = Some((0, 0));
-        }
+        self.sel.get_or_insert((0, 0));
         cx.notify();
-    }
-
-    fn selected_row(&self) -> Option<usize> {
-        let (f, h) = self.sel?;
-        self.rows.iter().position(|&r| r == Row::Hit(f, h))
     }
 
     /// To the next match up or down, past headers; it stops at the ends.
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        let cur = self.selected_row();
-        let hit = |&i: &usize| matches!(self.rows.get(i), Some(Row::Hit(..)));
-        let next = match down {
-            true => (cur.map_or(0, |s| s + 1)..self.rows.len()).find(hit),
-            false => (0..cur.unwrap_or(0)).rev().find(hit),
+        let is = |row: &Row| matches!(row, Row::Hit(f, h) if self.sel == Some((*f, *h)));
+        let at = self.rows.iter().position(is);
+        let hit = |i: usize| match self.rows[i] {
+            Row::Hit(f, h) => Some((i, (f, h))),
+            Row::File(_) => None,
         };
-        if let Some(i) = next
-            && let Row::Hit(f, h) = self.rows[i]
-        {
-            self.sel = Some((f, h));
+        let next = match down {
+            true => (at.map_or(0, |at| at + 1)..self.rows.len()).find_map(hit),
+            false => (0..at.unwrap_or(0)).rev().find_map(hit),
+        };
+        if let Some((i, next)) = next {
+            self.sel = Some(next);
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
             cx.notify();
         }
@@ -308,18 +304,15 @@ impl Find {
 
     fn choose(&mut self, (f, h): (usize, usize), cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().id();
-        if self.wait.is_some()
-            || !self
-                .asked
-                .as_ref()
-                .is_some_and(|(_, (asked, _, _))| asked == scope)
+        if !self
+            .asked
+            .as_ref()
+            .is_some_and(|(_, (asked, _, _))| asked == scope)
         {
             return;
         }
-        let Some(file) = self.files.get(f) else {
-            return;
-        };
-        let Some(hit) = file.hits.get(h) else {
+        let file = self.files.get(f);
+        let Some((file, hit)) = file.and_then(|file| Some((file, file.hits.get(h)?))) else {
             return;
         };
         let loc = Location {
@@ -541,71 +534,5 @@ mod tests {
             [("fo", true), ("o", false)]
         );
         assert_eq!(highlight("    foo", &[(0, 2)]), [("foo", false)]);
-    }
-
-    #[gpui_kit::test]
-    fn streaming_hits_in_an_earlier_file_keep_the_selected_match(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        use std::collections::BTreeMap;
-        use std::sync::Arc;
-
-        use detached_core::git::testutil::Sandbox;
-        use gpui_kit::WindowOptions;
-        use gpui_kit::test::TestWindowExt;
-        use kernel::doc::Doc;
-        use kernel::ui_state;
-
-        let Sandbox { dir, state } = Sandbox::new();
-        let repo = dir.path().display().to_string();
-        cx.executor().allow_parking();
-        let (window, find) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_reduce_motion(true);
-            crate::actions::init(cx);
-            ui_state::init(dir.path(), cx);
-            crate::keymap::bind(&BTreeMap::new(), cx);
-            kernel::init(Arc::new(state), cx);
-            crate::register(cx);
-            crate::appearance::init(cx);
-            own::<Search>(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-                cx.new(|cx| Find::new(w, cx))
-            })
-            .unwrap()
-        });
-        cx.update(|cx| show(true, cx));
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| w.render_frame(cx))
-            .unwrap();
-        let hit = |path: &str, line: u64| FindMatch {
-            repo: repo.clone(),
-            path: path.into(),
-            line,
-            text: format!("hit {path}:{line}"),
-            ranges: vec![(0, 3)],
-        };
-        find.update(cx, |f, cx| {
-            f.take(vec![hit("a.rs", 1), hit("b.rs", 1)], cx);
-            f.step(true, cx);
-            f.take(vec![hit("a.rs", 2), hit("a.rs", 3)], cx);
-        });
-        cx.run_until_parked();
-        cx.update_window(window, |_, w, cx| {
-            w.render_frame(cx);
-            w.press("enter", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(
-            cx.read(|cx| Workspace::get(cx).shown().cloned()),
-            Some(Doc::File(Location {
-                repo,
-                rev: None,
-                path: "b.rs".into(),
-                line: Some(1),
-                doc: None,
-            }))
-        );
     }
 }

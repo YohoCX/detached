@@ -343,20 +343,11 @@ impl Tasks {
             ),
             State::Now | State::Done => row,
         };
-        let state = task.state;
+        let (state, near) = (task.state, neighbours(list, task));
         let mission = cx.weak_entity();
         let for_menu = mission.clone();
-        let row = context_menu(("mission.task.menu", id as usize), row, move |cx| {
-            let Some(m) = for_menu.upgrade() else {
-                return menu();
-            };
-            let Some(list) = m.read(cx).tasks.list(cx) else {
-                return menu();
-            };
-            let Some(task) = list.task(id) else {
-                return menu();
-            };
-            acts(id, task.state, neighbours(list, task), for_menu.clone())
+        let row = context_menu(("mission.task.menu", id as usize), row, move |_| {
+            acts(id, state, near, &for_menu)
         });
         if !waits(state) {
             return row.into_any_element();
@@ -369,14 +360,7 @@ impl Tasks {
             at,
             what,
             row,
-            move |Moved(from), _, cx| {
-                let moved = mission
-                    .upgrade()
-                    .and_then(|m| to_place_of(m.read(cx).tasks.list(cx)?, *from, id));
-                if let Some(moved) = moved {
-                    edit(moved, cx);
-                }
-            },
+            move |Moved(from), _, cx| put(&mission, *from, |_| Some(id), cx),
         )
         .into_any_element()
     }
@@ -417,6 +401,20 @@ fn to_place_of(list: &List, id: u32, on: u32) -> Option<Edit> {
     Some(edit)
 }
 
+/// Puts the task `id` in the place of another in the list as it is now.
+fn put(
+    mission: &WeakEntity<Mission>,
+    id: u32,
+    on: impl FnOnce(&List) -> Option<u32>,
+    cx: &mut App,
+) {
+    let mission = mission.upgrade();
+    let list = mission.as_ref().and_then(|m| m.read(cx).tasks.list(cx));
+    if let Some(moved) = list.and_then(|list| to_place_of(list, id, on(list)?)) {
+        edit(moved, cx);
+    }
+}
+
 /// The tasks of the same state right before this one and after it.
 fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     let same = list.tasks.iter().filter(|t| t.state == task.state);
@@ -426,7 +424,7 @@ fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     [up, same.get(at + 1)].map(|id| id.copied())
 }
 
-fn acts(id: u32, state: State, near: [Option<u32>; 2], mission: WeakEntity<Mission>) -> Menu {
+fn acts(id: u32, state: State, near: [Option<u32>; 2], of: &WeakEntity<Mission>) -> Menu {
     let to = move |id_: &'static str, words: &'static str, to: State| {
         item(id_, words).on_click(move |_, cx| edit(Edit::set_state(id, to), cx))
     };
@@ -443,18 +441,11 @@ fn acts(id: u32, state: State, near: [Option<u32>; 2], mission: WeakEntity<Missi
     };
     let ways = [("up", "Move up", 0), ("down", "Move down", 1)].into_iter();
     let ways = ways.zip(near).filter(|_| waits(state));
-    let all = ways.fold(all, |all, ((way, words, dir), to)| match to {
+    let all = ways.fold(all, |all, ((way, words, side), to)| match to {
         Some(_) => {
-            let mission = mission.clone();
+            let of = of.clone();
             all.item(item(way, words).on_click(move |_, cx| {
-                let moved = mission.upgrade().and_then(|m| {
-                    let list = m.read(cx).tasks.list(cx)?;
-                    let to = neighbours(list, list.task(id)?)[dir]?;
-                    to_place_of(list, id, to)
-                });
-                if let Some(moved) = moved {
-                    edit(moved, cx);
-                }
+                put(&of, id, |list| neighbours(list, list.task(id)?)[side], cx);
             }))
         }
         None => all,

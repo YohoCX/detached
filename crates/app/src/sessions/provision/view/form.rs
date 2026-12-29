@@ -50,8 +50,11 @@ impl Sheet {
     fn repository(&self, f: &Form, of: &Row, branch: &str, cx: &Context<Self>) -> Div {
         let i = of.i;
         let request = of.request(branch, cx);
-        let looks =
-            of.checked && !of.adopt && of.preview.is_none() && !request.branch.trim().is_empty();
+        let looks = self.loading.is_some()
+            && of.checked
+            && !of.adopt
+            && of.preview.is_none()
+            && !request.branch.trim().is_empty();
         let name = checkbox(("sessions.repository", i), of.repo.name.clone())
             .checked(of.checked)
             .disabled(self.busy)
@@ -91,12 +94,10 @@ impl Sheet {
                 false => format!("Use the worktree at {}", shorten_home(&c.path)),
             };
             self.row_act(("sessions.useWorktree", i), label, cx, move |s, cx| {
-                if let Some(Dialog::Form(f)) = &mut s.dialog
-                    && let Some(row) = f.rows.get_mut(i)
-                {
-                    row.adopt = !row.adopt;
-                    s.preview(cx);
+                if let Some(Dialog::Form(f)) = &mut s.dialog {
+                    f.rows[i].adopt = !f.rows[i].adopt;
                 }
+                s.preview(cx);
             })
         });
         beneath().children(there).when(!of.adopt, |d| {
@@ -108,10 +109,8 @@ impl Sheet {
     fn customize(&self, i: usize, open: bool, cx: &Context<Self>) -> Button {
         let label = if open { "Done" } else { "Options" };
         self.row_act(("sessions.customize", i), label, cx, move |s, cx| {
-            if let Some(Dialog::Form(f)) = &mut s.dialog
-                && let Some(row) = f.rows.get_mut(i)
-            {
-                row.customize = !row.customize;
+            if let Some(Dialog::Form(f)) = &mut s.dialog {
+                f.rows[i].customize = !f.rows[i].customize;
                 cx.notify();
             }
         })
@@ -186,16 +185,14 @@ impl Sheet {
         let Some(Dialog::Form(f)) = &self.dialog else {
             return;
         };
-        let Some(of) = f.rows.get(i) else {
-            return;
-        };
+        let of = &f.rows[i];
         let (scope, id, repo) = (f.scope.id().clone(), f.set.id.clone(), of.repo.path.clone());
         let sheet = cx.entity();
         let on_pick = move |base: String, _: &mut Window, cx: &mut App| {
             sheet.update(cx, |s, cx| {
+                // Another mission's form may be open by now.
                 if let Some(Dialog::Form(f)) = &mut s.dialog
-                    && f.scope.id() == &scope
-                    && f.set.id == id
+                    && (f.scope.id(), &f.set.id) == (&scope, &id)
                     && let Some(row) = f.rows.iter_mut().find(|r| r.repo.path == repo)
                 {
                     row.base = base;

@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::common;
 use crate::common::mission::topic;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Person, Place, everywhere, no_free_thread};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(work_begins_on_a_branch_of_ones_own_choice, |place| {
@@ -200,6 +200,7 @@ everywhere!(
         // What another mission has merged there.
         me.sb
             .commit(&repos[2], "other.txt", "other", "Another mission");
+        me.sees("main, 1 to push");
         me.press("Merge");
         me.sees("Merge into the main branch of api, ui?");
         me.press("Not now");
@@ -491,64 +492,85 @@ everywhere!(
 
 #[test]
 fn next_waiting_goes_on_after_the_shown_ask_is_answered() {
-    let ask = |name: &str, cmd: &str, done: &str| {
-        format!("{name}\nfake: ask Bash {{\"command\": \"{cmd}\"}}; say {done}")
+    let ask = |n: usize| {
+        format!("Mission {n}\nfake: ask Bash {{\"command\": \"echo {n}\"}}; say Done {n}")
     };
-    let items = [
-        ("One", "echo alpha", "Alpha done"),
-        ("Two", "echo beta", "Beta done"),
-        ("Three", "echo gamma", "Gamma done"),
-    ];
-    let me = &mut begins_over(
-        Place::Here,
-        &ask(items[0].0, items[0].1, items[0].2),
-        "{}",
-        |sb, _| common::step_by_step(sb),
-    );
-    me.sees(items[0].1);
-    for &(name, cmd, done) in &items[1..] {
+    let me = &mut begins_over(Place::Here, &ask(1), "{}", |sb, _| common::step_by_step(sb));
+    me.sees("echo 1");
+    for n in [2, 3] {
         me.key("secondary-n");
-        me.types(&ask(name, cmd, done));
+        me.types(&ask(n));
         me.key("enter");
-        me.sees(cmd);
+        me.sees(&format!("echo {n}"));
     }
     me.goes_to("Home");
     me.sees("3 missions need you");
-
-    let shown = |me: &mut Person, not: Option<&str>| {
-        me.until("no waiting ask shown", |look| {
-            if look.times("need you") > 0 || look.times("needs you") > 0 {
-                return None;
-            }
-            let mut hit = items
-                .iter()
-                .filter(|&&(_, cmd, _)| not != Some(cmd) && look.times(cmd) > 0);
-            let one = hit.next()?;
-            hit.next().is_none().then_some(*one)
+    let goes_on = |me: &mut Person, seen: &[usize]| {
+        me.key("secondary-j");
+        me.until("no other ask is shown", |look| {
+            let shown = |n: &usize| look.times(&format!("echo {n}")) > 0;
+            let mut shown = (1..=3).filter(shown);
+            let one = shown.next().filter(|n| !seen.contains(n))?;
+            shown.next().is_none().then_some(one)
         })
     };
-    me.key("secondary-j");
-    let first = shown(me, None);
-    me.key("secondary-j");
-    let second = shown(me, Some(first.1));
-    let third = items
-        .into_iter()
-        .find(|item| item.1 != first.1 && item.1 != second.1)
-        .unwrap();
+    let first = goes_on(me, &[]);
+    let second = goes_on(me, &[first]);
     me.press("Allow once");
-    me.hears(second.2);
-    me.key("secondary-j");
-    let next = shown(me, Some(second.1));
-    assert_eq!(
-        next.1, third.1,
-        "next waiting key went back to the skipped first ask instead of the third"
-    );
-    me.key("secondary-j");
-    assert_eq!(shown(me, Some(third.1)).1, first.1);
-    me.key("secondary-j");
-    me.sees(third.1);
-    me.press("Allow once");
-    me.hears(third.2);
-    me.key("secondary-j");
-    me.sees(first.1);
+    me.hears(&format!("Done {second}"));
+    goes_on(me, &[first, second]);
 }
+everywhere!(
+    a_mission_with_an_unreadable_repository_is_not_ready,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+            let index = sb.git(&topic.trees[1], &at);
+            let whole = fs::read(&index).unwrap();
+            fs::write(&index, "no index").unwrap();
+            of = Some((topic, index, whole));
+        });
+        let (_topic, index, whole) = of.unwrap();
+        me.sees("1/2 checked · Unavailable");
+        assert_eq!(me.stands_still().times("Ready to ship"), 0);
+        fs::write(index, whole).unwrap();
+        me.sees("Ready to ship");
+    }
+);
+
+#[test]
+fn work_that_waits_for_the_agents_is_given_back() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let next = me.closes();
+    let mut busy = None;
+    me.opens_and(next, |cx| busy = Some(no_free_thread(cx)));
+    me.key("secondary-n");
+    me.types("Refund\nfake: say Refunds wait");
+    me.press("Start");
+    me.press("Starting");
+    me.types(", then stop");
+    me.finds_written("Refunds wait, then stop");
+    me.press("Start");
+    drop(busy);
+    me.hears("Refunds wait, then stop");
+}
+
+everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
+    let words = "Mend it\nfake: say Working; wait gate";
+    let me = &mut begins_to(place, words, "{}");
+    me.hears("Working");
+    me.goes_to("Home");
+    me.sees("Working now");
+    let edge = me.line("menu.edge").at.left();
+    me.comes_to("its time is not told", |look| {
+        let rows = look.called("Mend it").into_iter();
+        let mut on_home = rows.filter(|e| e.bounds().left() > edge);
+        on_home.any(|e| {
+            let words = look.words(e);
+            let mut last = words.split_whitespace().filter_map(|w| w.strip_suffix('s'));
+            last.any(|n| n.parse::<u32>().is_ok())
+        })
+    });
+});

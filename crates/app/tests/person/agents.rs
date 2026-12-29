@@ -276,6 +276,27 @@ fn an_open_menu_offers_an_agent_once_it_is_found() {
 }
 
 #[test]
+fn a_path_set_elsewhere_stays_when_one_leaves_its_field() {
+    let set = |core: &detached_core::state::AppState, path: &str| {
+        let change = |c: &mut Config| _ = c.cli.insert(CODEX.id.into(), path.into());
+        core.change_block(BLOCK, change).unwrap();
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        set(&sb.state, "/nowhere/codex");
+    });
+    me.opens_settings("Agents", "Agents");
+    me.press("Use Codex");
+    me.sees("Nothing at /nowhere/codex");
+    me.press_by("Use Codex", "Details");
+    me.press_field("Path to the program");
+    me.another_saves(|core| set(core, "/elsewhere/codex"));
+    me.key("tab");
+    me.finds_written("/elsewhere/codex");
+    me.sees("Nothing at /elsewhere/codex");
+}
+
+#[test]
 fn the_adapter_of_an_agent_is_put_in_renewed_and_put_back() {
     let me = &mut Person::at(Place::Here, |sb| {
         common::pushed(sb, "api");

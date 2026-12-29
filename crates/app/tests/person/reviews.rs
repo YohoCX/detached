@@ -1,6 +1,7 @@
 //! A merge request is read, talked over and merged, on GitLab and on GitHub.
 
 use detached_core::api;
+use detached_core::types::MrAction;
 use detached_forge_fake::{Forge, MrState, Seed};
 use serde_json::{Value, json};
 
@@ -69,6 +70,19 @@ everywhere!(a_request_is_merged_the_way_one_chooses, |place| {
     assert_eq!(how[1]["merge_method"], "merge");
 });
 
+everywhere!(a_request_is_merged_as_its_author_asked, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    forge.ask_tidy("group/app", 1, true);
+    lists(me);
+    me.press("gitlab · !1");
+    me.press("Merge…");
+    me.press("Merge");
+    me.sees("Merged");
+    let how = &sent(forge, "/merge")[0];
+    assert_eq!(how["squash"], true);
+    assert_eq!(how["should_remove_source_branch"], true);
+});
+
 everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);
@@ -105,6 +119,52 @@ everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     assert_eq!(line, [&json!("README.md"), &json!(5), &json!(5)]);
     let last = &sent(forge, "/notes")[1];
     assert_eq!(last, &json!({ "body": "All in all, good" }));
+});
+
+everywhere!(words_wait_while_a_request_is_changed, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.goes_into("The comment");
+    me.types("All in all, good");
+    forge.delay(700);
+    me.press("Approve");
+    me.cannot("Comment");
+    forge.delay(0);
+    me.press("Comment");
+    me.comes_to("the comment does not stand", |look| {
+        look.answers("All in all, good")
+    });
+});
+
+everywhere!(words_on_a_whole_file_name_the_file_alone, |place| {
+    let (me, _forge, seed) = &mut servers(place, |_| ());
+    for (project, repo) in seed.projects.iter().zip(["gitlab", "github"]) {
+        let mr = &project.mrs[0];
+        let words = MrAction::LineComment {
+            body: "Is this file needed".into(),
+            path: "README.md".into(),
+            old_path: "README.md".into(),
+            old_line: None,
+            new_line: Some(0),
+            base_sha: mr.base_sha.clone(),
+            start_sha: mr.base_sha.clone(),
+            head_sha: mr.head_sha.clone(),
+        };
+        let repo = me.sb.path("repos").join(repo);
+        api::mr_action(&me.sb.state, repo.to_str().unwrap(), 1, &words).unwrap();
+    }
+    lists(me);
+    for request in ["gitlab · !1", "github · #1"] {
+        me.press(request);
+        me.sees("Is this file needed");
+        me.sees("README.md");
+        me.sees_no("README.md:0");
+        me.press("Changes");
+        me.press("README.md");
+        me.sees("Select new line 3");
+        me.goes_to("Merge requests");
+    }
 });
 
 everywhere!(comments_on_lines_wait_to_go_as_one_review, |place| {
@@ -148,6 +208,36 @@ everywhere!(comments_on_lines_wait_to_go_as_one_review, |place| {
     );
     assert_eq!(on(0), (json!("Name it well"), json!(3), json!("RIGHT")));
     assert_eq!(on(1), (json!("And this"), json!(6), json!("LEFT")));
+});
+
+everywhere!(a_review_that_did_not_go_is_sent_again, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("github · #1");
+    let comments = |me: &mut Person, line: &str, words: &str| {
+        me.press("Changes");
+        me.press("README.md");
+        me.press(&format!("Select {line}"));
+        me.types(words);
+        me.press("Add to review");
+        me.press("Overview");
+    };
+    comments(me, "new line 3", "Name it well");
+    me.goes_into("Review summary");
+    me.types("Two things");
+    forge.breaks(true);
+    me.press("Submit review");
+    me.sees("502");
+    me.sees("It may have arrived");
+    forge.breaks(false);
+    comments(me, "old line 6", "And this");
+    me.sees("Inline comments in this review (2)");
+    me.press("Send again");
+    me.sees_no("Inline comments in this review");
+    let reviews = sent(forge, "/reviews");
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0]["body"], "Two things");
+    assert_eq!(reviews[0]["comments"].as_array().unwrap().len(), 2);
 });
 
 everywhere!(a_request_closed_by_another_is_opened_again, |place| {
@@ -361,4 +451,31 @@ everywhere!(an_account_is_connected_where_it_is_missed, |place| {
     me.press("Second");
     me.goes_to("Merge requests");
     me.sees("!1");
+});
+
+everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.sees("Ready to merge");
+    me.goes_into("The comment");
+    me.types("Still reading");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert_eq!(me.stands_still().buttons("Approve"), 1);
+    me.finds_written("Still reading");
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.press("Changes");
+    me.sees("README.md");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert!(me.stands_still().times("README.md") > 0);
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.sees("README.md");
 });

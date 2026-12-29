@@ -52,6 +52,7 @@ pub(crate) use transcript::{doing_now, last_words};
 use super::Chat;
 use super::state::{Attached, Composer, HostDrafts};
 use crate::files::DragFile;
+use crate::util::Chosen;
 use ask::{Choice, Telling};
 use composer::{Suggest, placeholder};
 use transcript::{CachedText, Lru, TEXT_CACHE_CAP, Transcript};
@@ -86,6 +87,8 @@ pub struct ChatView {
     /// What the agent does, as said now; it changes once a second.
     act: Option<(SharedString, SharedString)>,
     _act: Task<()>,
+    /// Reads the files of a message that is said again.
+    _again: Task<()>,
     /// Tool calls whose output shows.
     outputs: HashSet<String>,
     /// Thought blocks expanded by the user.
@@ -99,7 +102,7 @@ pub struct ChatView {
     picked: HashMap<String, Vec<Choice>>,
     /// The question an ask card of several shows, by ask id.
     pages: HashMap<String, usize>,
-    waiting_ask: Option<String>,
+    waiting_ask: Chosen<String>,
     waiting_picks: AskPicks,
     telling: Option<Telling>,
     changed_files: HashSet<At>,
@@ -169,18 +172,6 @@ impl ChatView {
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
-        let list = ListState::new(0, ListAlignment::Top, px(200.));
-        list.set_follow_mode(FollowMode::Tail);
-        let me = cx.weak_entity();
-        list.set_scroll_handler(move |event, _, cx| {
-            me.update(cx, |this, cx| {
-                if this.stick != event.is_following_tail {
-                    this.stick = event.is_following_tail;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
         let mut view = ChatView {
             session,
             input,
@@ -189,7 +180,7 @@ impl ChatView {
             outgoing,
             panel: Size::default(),
             transcript_height: Pixels::ZERO,
-            list,
+            list: Self::list(cx),
             stick: true,
             read: 0,
             changed: None,
@@ -200,6 +191,7 @@ impl ChatView {
             open_said: HashSet::new(),
             act: None,
             _act: Task::ready(()),
+            _again: Task::ready(()),
             outputs: HashSet::new(),
             expanded_thoughts: HashSet::new(),
             expanded_asks: HashSet::new(),
@@ -209,7 +201,7 @@ impl ChatView {
             texts: Lru::new(TEXT_CACHE_CAP),
             picked: HashMap::new(),
             pages: HashMap::new(),
-            waiting_ask: None,
+            waiting_ask: Chosen::default(),
             waiting_picks: AskPicks::with_digits(),
             telling: None,
             changed_files: HashSet::new(),
@@ -237,15 +229,33 @@ impl ChatView {
             view.send_again(view.kept.sent.clone(), cx);
         }
         for entry in &view.outgoing {
+            entry.update(cx, |sent, _| sent.can_be_lost());
             Self::observe_outgoing(entry, cx);
         }
         view.seen = view.transcript(cx).items.len();
         view.read = view.seen;
+        view.read_on(cx);
         view.hold_again(files, cx);
-        if let Some(prompt) = super::session::returned(&view.session, cx) {
+        if let Some(prompt) = view.session.update(cx, |chat, cx| chat.take_returned(cx)) {
             view.put_back(prompt, window, cx);
         }
         view
+    }
+
+    fn list(cx: &Context<Self>) -> ListState {
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        list.set_follow_mode(FollowMode::Tail);
+        let me = cx.weak_entity();
+        list.set_scroll_handler(move |event, _, cx| {
+            me.update(cx, |this, cx| {
+                if this.stick != event.is_following_tail {
+                    this.stick = event.is_following_tail;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        list
     }
 
     fn subscriptions(
@@ -267,9 +277,10 @@ impl ChatView {
                 }
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
+                this.follow_edited(window, cx);
                 this.keep_telling(window, cx);
                 this.keep(cx);
-                if let Some(prompt) = super::session::returned(&session, cx) {
+                if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
                     this.put_back(prompt, window, cx);
                 } else {
                     this.refresh_slash(cx);
@@ -285,9 +296,6 @@ impl ChatView {
                 cx.notify();
             }),
             cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
-                if this.session.read(cx).untouched(cx) {
-                    this.session.update(cx, |s, cx| s.refresh_defaults(cx));
-                }
                 this.refresh_slash(cx);
                 cx.notify();
             }),
@@ -298,7 +306,10 @@ impl ChatView {
             }),
         ];
         if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
-            subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&settings, |this: &mut ChatView, _, cx| {
+                this.refresh_slash(cx);
+                cx.notify();
+            }));
         }
         subscriptions
     }
@@ -308,12 +319,11 @@ impl ChatView {
         if !session.read(cx).is_mirror() {
             super::session::track(session, cx);
             cx.on_release(|view: &mut Self, cx| {
-                if let Some(held) = view.queue_edit.take().and_then(|edit| edit.held) {
-                    view.session.update(cx, |chat, cx| chat.requeue(held, cx));
-                }
                 let chat = view.session.read(cx);
                 let closed = kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none();
-                if closed && !chat.put_away(cx) {
+                if !closed {
+                    view.leave_edited(cx);
+                } else if !chat.put_away(cx) {
                     kernel::chat::forget_kept(&chat.ui_key(kernel::chat::DRAFT), cx);
                 }
             })
@@ -334,6 +344,7 @@ impl ChatView {
             .remove(&key)
             .unwrap_or_default();
         cx.on_release(move |view: &mut Self, cx| {
+            view.leave_edited(cx);
             let draft = view.take_draft(cx);
             if !draft.is_empty() || !view.outgoing.is_empty() {
                 let outgoing = std::mem::take(&mut view.outgoing);

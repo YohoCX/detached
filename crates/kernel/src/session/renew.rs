@@ -129,9 +129,9 @@ impl Session {
         }
     }
 
-    /// What waits in an ended session waits for the owner.
-    pub(super) fn holds_queue(&self) -> bool {
-        matches!(self.state, State::Ended(_))
+    /// What waits while the agent rests waits for the owner.
+    pub(crate) fn holds_queue(&self) -> bool {
+        matches!(self.state, State::Idle | State::Ended(_))
     }
 
     pub(super) fn renewed(&mut self) {

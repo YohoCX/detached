@@ -335,6 +335,8 @@ impl Render for Network {
         let name = host
             .as_ref()
             .map_or_else(remote::pair::own_name, |h| h.name.clone());
+        let inside = self.adding.iter().map(Entity::entity_id).collect();
+        crate::window::shows(cx.entity_id(), inside, cx);
         let online = (host.as_ref()).is_none_or(|h| h.state == LinkState::Online);
         let writes = online && !self.busy;
         let title = match &host {

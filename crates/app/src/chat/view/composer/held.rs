@@ -71,11 +71,9 @@ impl ChatView {
             .on_remove(
                 SharedString::from(format!("chat.paste.{i}.remove")),
                 cx.listener(move |this, _, window, cx| {
-                    if i < this.pasted.len() {
-                        this.pasted.remove(i);
-                        this.focus(window, cx);
-                        this.composer_changed(cx);
-                    }
+                    this.pasted.remove(i);
+                    this.focus(window, cx);
+                    this.composer_changed(cx);
                 }),
             )
             .into_any_element()

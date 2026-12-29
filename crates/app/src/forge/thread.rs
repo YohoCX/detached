@@ -1,7 +1,7 @@
 use detached_core::types::{self, MrAction};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder,
 };
@@ -224,7 +224,7 @@ impl Thread {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, _)) = &self.text else { return };
         let body = text.read(cx).value().trim().to_string();
-        if body.is_empty() || self.busy {
+        if body.is_empty() || self.is_busy(cx) {
             return;
         }
         let a = match (&self.thread, &self.start) {
@@ -243,7 +243,7 @@ impl Thread {
             return;
         };
         let body = text.read(cx).value().trim().to_string();
-        if body.is_empty() || self.busy {
+        if body.is_empty() || self.is_busy(cx) {
             return;
         }
         let action = start(body);
@@ -253,7 +253,16 @@ impl Thread {
             .unwrap_or(false)
         {
             self.cancel(window, cx);
+        } else {
+            let why = "Your review is on an earlier revision. Submit or discard it first.";
+            kernel::activity::say(why, true, cx);
         }
+    }
+
+    /// Nothing can be sent while the page changes the request.
+    fn is_busy(&self, cx: &App) -> bool {
+        let page = self.page.upgrade();
+        self.busy || page.is_some_and(|page| page.read(cx).is_busy())
     }
 
     /// Runs `a` on the page, busy until it has reloaded; `close` cancels the box on success.
@@ -290,6 +299,7 @@ impl Thread {
 
     fn input(&self, text: &Entity<AreaState>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let blank = text.read(cx).value().trim().is_empty();
+        let busy = self.is_busy(cx);
         let send = if self.thread.is_some() {
             "Reply"
         } else {
@@ -301,12 +311,12 @@ impl Thread {
                 if blank { "Cancel" } else { "Discard draft" },
             )
             .quiet()
-            .disabled(self.busy)
+            .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
         });
         let queue = self.queueable.then(|| {
             button("thread.queue", "Add to review")
-                .disabled(self.busy)
+                .disabled(busy)
                 .grey(blank.then_some("Write something first"))
                 .on_click(cx.listener(|this, _, window, cx| this.queue(window, cx)))
         });
@@ -321,7 +331,7 @@ impl Thread {
                     .children(queue)
                     .child(
                         button("thread.send", send)
-                            .disabled(self.busy)
+                            .disabled(busy)
                             .grey(blank.then_some("Write something first"))
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
@@ -348,7 +358,7 @@ impl Thread {
                 if th.resolved { "Unresolve" } else { "Resolve" },
             )
             .quiet()
-            .disabled(self.busy)
+            .disabled(self.is_busy(cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.act(resolve.clone(), false, window, cx);
             }))
@@ -387,9 +397,12 @@ impl Thread {
     }
 }
 
-/// The file and the line a thread is on.
+/// The file and the line a thread is on, or the file alone.
 fn place(p: &types::Position) -> impl IntoElement + use<> {
-    let at = format!("{}:{}", p.path, p.line);
+    let at = match p.line {
+        0 => p.path.clone(),
+        line => format!("{}:{line}", p.path),
+    };
     let outdated = p.outdated.then(|| {
         div()
             .id("thread.outdated")

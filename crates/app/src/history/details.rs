@@ -229,7 +229,6 @@ impl CommitDetails {
         }
         if key == "space" {
             use crate::shell::popups::QuickLookItem;
-
             let Some(d) = &self.data.read(cx).value else {
                 return false;
             };
@@ -254,27 +253,22 @@ impl CommitDetails {
                 })
                 .collect();
             let weak = cx.weak_entity();
-            let on_select =
-                std::rc::Rc::new(move |item: &QuickLookItem, _: &mut Window, cx: &mut App| {
-                    let QuickLookItem::Diff { doc, .. } = item else {
-                        return;
-                    };
-                    weak.update(cx, |this, cx| {
-                        if this.repo != doc.repo {
-                            return;
-                        }
-                        let Some(files) = this.data.read(cx).value.as_ref().map(|d| &d.files)
-                        else {
-                            return;
-                        };
-                        if let Some(ix) = files.iter().position(|f| f.path == doc.path) {
-                            this.sel = Some(doc.path.clone());
-                            this.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                });
+            let on_select = move |item: &QuickLookItem, _: &mut Window, cx: &mut App| {
+                let QuickLookItem::Diff { doc, .. } = item else {
+                    return;
+                };
+                weak.update(cx, |this, cx| {
+                    let files = this.data.read(cx).value.as_ref().map(|d| &d.files);
+                    let at = files.and_then(|all| all.iter().position(|f| f.path == doc.path));
+                    if let Some(at) = at.filter(|_| this.repo == doc.repo) {
+                        this.sel = Some(doc.path.clone());
+                        this.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            };
+            let on_select = std::rc::Rc::new(on_select);
             crate::shell::popups::open_quick_look(items, idx, Some(on_select), w, cx);
             return true;
         }

@@ -10,19 +10,19 @@ use crate::sessions::changed::ChangedFile;
 impl Changes {
     /// Goes `by` files up or down the list, also from one that has gone from it.
     pub(super) fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let all = self.repos.iter().filter(|repo| self.shows(repo));
-        let all: Vec<_> = all.filter_map(|r| self.found(r, cx)).flatten().collect();
-        let repo_at = |repo: &str| self.repos.iter().position(|r| r.path == repo);
+        let all: Vec<_> = self
+            .shown()
+            .filter_map(|r| self.found(r, cx))
+            .flatten()
+            .collect();
         let to = self.picked.as_ref().map_or(0, |doc| {
             if let Some(at) = all.iter().position(|f| f.doc == *doc) {
                 return at.saturating_add_signed(by);
             }
-            let at = repo_at(&doc.repo);
+            let place = |repo: &str| self.repos.iter().position(|r| r.path == repo);
             let comes_after = |f: &ChangedFile| {
-                repo_at(&f.doc.repo)
-                    .cmp(&at)
-                    .then_with(|| natural(&f.doc.path, &doc.path))
-                    .is_gt()
+                let repos = place(&f.doc.repo).cmp(&place(&doc.repo));
+                repos.then_with(|| natural(&f.doc.path, &doc.path)).is_gt()
             };
             let next = all.iter().position(comes_after).unwrap_or(all.len());
             let last = all.len().saturating_sub(1);

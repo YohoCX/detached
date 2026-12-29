@@ -62,11 +62,12 @@ impl Form {
         };
         let branch = (self.kind != 1).then(|| pick("council.form.branch", &self.branch, false, cx));
         let base = (self.kind == 0).then(|| {
+            let base = self.against(cx).unwrap_or_else(|| "The main branch".into());
             row()
                 .flex_none()
                 .max_w_1_2()
                 .child(small("→").faint())
-                .child(pick("council.form.base", &self.base, true, cx).tip("Compare with"))
+                .child(pick("council.form.base", &base, true, cx).tip("Compare with"))
         });
         let item = (self.kind != 0).then(|| {
             let name = match self.kind {
@@ -259,20 +260,21 @@ impl Form {
         }
         let started = start(&self.scope, s, cx);
         self.busy = true;
-        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let result = started.await;
-            _ = this.update_in(cx, |f, window, cx| {
-                f.busy = false;
-                match result {
-                    Ok(()) => {
-                        f.typed = false;
-                        window::sink(window, cx);
-                    }
-                    Err(e) => f.preview = Some(Err(e.to_string())),
-                }
-                cx.notify();
+        let handle = window.window_handle();
+        kernel::spawn_entity(cx, async move |this, cx| {
+            if let Err(e) = started.await {
+                return crate::tell(&this, cx, e.to_string(), |f, why, cx| {
+                    (f.busy, f.preview) = (false, Some(Err(why.to_owned())));
+                    cx.notify();
+                    window::in_sight(cx.entity_id(), cx)
+                });
+            }
+            _ = this.update(cx, |f, _| (f.busy, f.typed) = (false, false));
+            _ = handle.update(cx, |_, window, cx| {
+                window::sink_it(this.entity_id(), window, cx)
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 }

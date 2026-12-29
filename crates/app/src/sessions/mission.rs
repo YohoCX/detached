@@ -24,11 +24,13 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::ui_state;
 use kernel::workset;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, column, scroll};
+use kit::controls::button;
 use kit::fmt::count;
 use kit::patterns::{Section, empty, list_row, section};
 use kit::tokens::space;
@@ -204,7 +206,12 @@ impl Mission {
 
     /// What other missions change in the same places.
     fn elsewhere(&self, cx: &App) -> Option<Section> {
-        let overlaps = self.overlaps.as_ref()?.loaded(cx)?.value.as_ref()?;
+        let compared = self.overlaps.as_ref()?;
+        let known = compared.known(cx);
+        let overlaps = match known {
+            Known::Is(overlaps, _) => &overlaps[..],
+            _ => &[],
+        };
         let w = Workspace::get(cx);
         let scope = w.scope().id().clone();
         let rows = overlaps.iter().enumerate().map(|(i, o)| {
@@ -212,7 +219,15 @@ impl Mission {
                 0 => count(o.paths.len(), "file", "files"),
                 n => count(n, "conflict", "conflicts"),
             };
-            let target = overlap_target(o, &scope, w);
+            let workspace = o.workspace.as_ref().unwrap_or(&scope.workspace).clone();
+            let there = ScopeId {
+                workspace,
+                ..scope.clone()
+            };
+            // 0.11.3 sends only the name.
+            let mut others = (w.sessions().iter()).filter(|s| s.id != w.session_id());
+            let named = || Some(others.find(|s| s.name == o.session)?.id.clone());
+            let id = o.session_id.clone().or_else(named);
             let order = (o.merge_order.len() > 1)
                 .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
             let said: Vec<_> = order.into_iter().chain(places(o)).collect();
@@ -221,43 +236,29 @@ impl Mission {
                 .aside(format!("{what} in {}", w.name_of(&o.repo)))
                 .under(said.join(" · "))
                 .tip(said.join("\n"));
-            match target {
-                Some((ws, id)) if ws == scope => {
+            match id {
+                Some(id) if there == scope => {
                     row.on_click(move |_, w, cx| super::api::resume(&id, w, cx))
                 }
-                Some((ws, id)) => row.on_click(move |_, w, cx| {
-                    crate::repos::open_place(ws.clone(), Some(id.clone()), w, cx)
+                Some(id) => row.on_click(move |_, w, cx| {
+                    crate::repos::open_place(there.clone(), Some(id.clone()), w, cx);
                 }),
                 None => row,
             }
         });
-        let rows: Vec<_> = rows.collect();
+        let failed = known.error().map(|why| {
+            let compared = compared.resource().clone();
+            let again = button("mission.overlaps.again", "Try again")
+                .quiet()
+                .on_click(move |_, _, cx| compared.update(cx, |r, cx| r.refresh(cx)));
+            list_row("mission.overlaps.failed", "Could not be compared")
+                .tone(Tone::Dim)
+                .under(why.to_owned())
+                .offers(again)
+        });
+        let rows: Vec<_> = rows.chain(failed).collect();
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
-}
-
-fn overlap_target(
-    o: &Overlap,
-    scope: &ScopeId,
-    w: kernel::workspace::View<'_>,
-) -> Option<(ScopeId, String)> {
-    if let Some(id) = o.session_id.as_ref() {
-        let target = match o.workspace.as_ref() {
-            Some(ws) => ScopeId {
-                machine: scope.machine.clone(),
-                workspace: ws.clone(),
-            },
-            None => scope.clone(),
-        };
-        return Some((target, id.clone()));
-    }
-    // 0.11.3 sends no id or workspace: fall back to matching by name in this workspace.
-    let id = w
-        .sessions()
-        .iter()
-        .find(|s| s.id != w.session_id() && (s.name == o.session || s.id == o.session))
-        .map(|s| s.id.clone())?;
-    Some((scope.clone(), id))
 }
 
 /// Follows a mission until there is something in it to show.

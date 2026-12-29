@@ -39,6 +39,17 @@ impl Look {
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// Ignores the second click of a double one, which can fall on what comes next in its place.
+pub(crate) fn once(
+    f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |click, window, cx| {
+        if click.click_count() < 2 {
+            f(click, window, cx);
+        }
+    }
+}
+
 /// The side of a split button where its other half is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Joint {
@@ -258,15 +269,8 @@ impl Button {
         self
     }
 
-    /// Ignores the second click of a double one, which can fall on what comes next in its place.
     pub(crate) fn once(mut self) -> Self {
-        if let Some(f) = self.on_click.take() {
-            self.on_click = Some(Box::new(move |click, window, cx| {
-                if click.click_count() < 2 {
-                    f(click, window, cx);
-                }
-            }));
-        }
+        self.on_click = self.on_click.map(|f| Box::new(once(f)) as Click);
         self
     }
 

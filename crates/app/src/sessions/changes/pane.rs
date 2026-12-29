@@ -16,7 +16,7 @@ use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
 use kit::tokens::{height, space};
 
-use super::notes::{self, Anchor};
+use super::notes::{self, Anchor, Note};
 use crate::actions::Run;
 use crate::files::{Landed, Patch, Pictures, Shown};
 use crate::panel;
@@ -96,14 +96,6 @@ impl Pane {
 
     /// Two sides, unless the file is new or gone and one of them would be empty.
     pub fn split(&self, split: bool, cx: &mut App) {
-        let one_side = match &self.patch.read(cx).of {
-            Some(FilePatch::Patch(text)) => {
-                let head = text.lines().take_while(|line| !line.starts_with("@@"));
-                (head.into_iter()).any(|line| line.ends_with("/dev/null"))
-            }
-            _ => false,
-        };
-        let split = split && !one_side;
         (self.patch).update(cx, |patch, cx| patch.split(split, cx));
     }
 
@@ -123,13 +115,21 @@ impl Pane {
         })
     }
 
+    fn notes(&self, cx: &App) -> Vec<(Line, Note)> {
+        let patch = self.patch.read(cx);
+        let read = patch.doc.as_ref().zip(patch.of.as_ref());
+        read.map_or_else(Vec::new, |(doc, of)| notes::of(doc, of, cx))
+    }
+
     /// Opens the field under `line`, with what was written there before.
     fn write(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(anchor) = self.anchor(line, cx) else {
+        self.keep(cx);
+        let there = self.notes(cx).into_iter().find(|(at, _)| *at == line);
+        let there = there.map(|(_, note)| (note.anchor, note.body));
+        let new = || Some((self.anchor(line, cx)?, String::new()));
+        let Some((anchor, before)) = there.or_else(new) else {
             return;
         };
-        self.keep(cx);
-        let before = notes::on(&anchor, cx).map_or_else(String::new, |note| note.body);
         let words = cx.new(|cx| {
             AreaState::new(window, cx)
                 .auto_grow(2, 8)
@@ -189,6 +189,7 @@ impl Pane {
                 })
         });
         let whole = doc.clone();
+        let same = self.patch.read(cx).same_text();
         row()
             .flex_none()
             .h(height::code_head())
@@ -204,6 +205,7 @@ impl Pane {
                     .tooltip(tip(place.clone()))
                     .child(small(place).dim().elides_middle()),
             )
+            .children(same.then(|| small("Only its mode or line endings changed").faint()))
             .children(edit)
             .child(
                 icon_button("changes.whole", Icon::External, "Open in a tab of its own").on_click(
@@ -245,7 +247,7 @@ impl Pane {
         let pane = cx.entity();
         let hovered = self.hovered;
         let mut view = diff(doc.path.clone(), &self.patch.read(cx).state);
-        for (line, note) in notes::of(doc, cx) {
+        for (line, note) in self.notes(cx) {
             if self.draft.as_ref().is_some_and(|d| d.line == line) {
                 continue;
             }

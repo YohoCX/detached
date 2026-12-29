@@ -36,6 +36,8 @@ pub(super) fn adding(scope: Scope, window: &mut Window, cx: &mut App) -> Entity<
         let code = cx.new(|cx| FieldState::new(window, cx).placeholder("dtch-srv-1:…"));
         code.update(cx, |code, cx| code.focus(window, cx));
         let typed = cx.subscribe(&code, |this: &mut Adding, _, e: &FieldEvent, cx| match e {
+            FieldEvent::PressEnter { .. } if this.busy => {}
+            FieldEvent::PressEnter { .. } if this.found.is_some() => this.add(cx),
             FieldEvent::PressEnter { .. } => this.check(cx),
             FieldEvent::Change => {
                 (this.found, this.fault) = (None, None);
@@ -97,29 +99,30 @@ impl Adding {
         self.busy = true;
         let scope = self.scope.clone();
         let enrolled = scope.enroll_relay(cx, url.to_string(), probe.id.to_string(), code);
-        self.task = Some(cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
+            // The code works once: what it gave is kept whatever became of the form.
             let added = match enrolled.await {
                 Ok(_) => {
                     let saved = cx.update(|cx| {
                         let mut relays = relays(&scope, cx);
-                        if !relays.owned.iter().any(|r| r.url == url) {
-                            relays.owned.push(OwnedRelay { url, id: probe.id });
-                        }
+                        relays.owned.retain(|r| r.url != url);
+                        relays.owned.push(OwnedRelay { url, id: probe.id });
                         save_relays(&scope, &relays, cx)
                     });
                     saved.await
                 }
                 Err(e) => Err(e),
             };
-            _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                match added {
-                    Ok(()) => cx.emit(Closed),
-                    Err(e) => this.fault = Some(e.to_string()),
-                }
-                cx.notify();
-            });
-        }));
+            match added {
+                Ok(()) => _ = this.update(cx, |_, cx| cx.emit(Closed)),
+                Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                    (this.busy, this.fault) = (false, Some(why.to_owned()));
+                    cx.notify();
+                    crate::window::in_sight(cx.entity_id(), cx)
+                }),
+            }
+        })
+        .detach();
         cx.notify();
     }
 }

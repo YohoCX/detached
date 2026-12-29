@@ -179,6 +179,8 @@ impl GitHub {
             .into_iter()
             .filter_map(|(ok, m)| ok.then_some(m))
             .collect(),
+            squash: false,
+            delete_source_branch: false,
             can_delete_source_branch: src["permissions"]["push"] == true
                 && src["default_branch"] != v["head"]["ref"],
             auto_merge: !v["auto_merge"].is_null(),
@@ -265,6 +267,8 @@ impl Forge for GitHub {
                     has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
+                    squash: false,
+                    delete_source_branch: false,
                     can_delete_source_branch: false,
                     auto_merge: false,
                     pipeline: rollup.as_str().map(|r| match r {
@@ -352,20 +356,21 @@ impl Forge for GitHub {
                     })
                     .collect();
                 let line = x["line"].as_u64().or(x["originalLine"].as_u64());
+                let path = s(&x["path"]);
                 out.push(Thread {
                     id: s(&x["id"]),
                     resolvable: true,
                     resolved: x["isResolved"] == true,
                     replyable: true,
                     reply_to: notes.first().map(|n| n.id.clone()).unwrap_or_default(),
-                    position: line.map(|l| Position {
-                        path: s(&x["path"]),
+                    position: (!path.is_empty()).then(|| Position {
+                        path,
                         side: if x["diffSide"] == "LEFT" {
                             DiffSide::Old
                         } else {
                             DiffSide::New
                         },
-                        line: l as u32,
+                        line: line.unwrap_or_default() as u32,
                         outdated: x["isOutdated"] == true,
                     }),
                     notes,
@@ -616,6 +621,7 @@ impl Forge for GitHub {
                     playable: false,
                     retryable: done,
                     live_log: false,
+                    downstream: false,
                     web_url: s(&j["html_url"]),
                     steps: arr(&j["steps"])
                         .map(|st| Step {
@@ -695,11 +701,15 @@ impl Forge for GitHub {
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect();
         let body = json!({"ref": input.branch, "inputs": inputs});
-        self.0.send(
-            "POST",
-            &format!("{}/actions/workflows/{wf}/dispatches", repo(p)),
-            Some(body),
-        )?;
+        let path = format!("{}/actions/workflows/{wf}/dispatches", repo(p));
+        if let Err(e) = self.0.send("POST", &path, Some(body)) {
+            return Err(
+                match e.to_string().contains("'workflow_dispatch' trigger") {
+                    true => Error::Other("This workflow cannot be started by hand".into()),
+                    false => e,
+                },
+            );
+        }
         let start = now();
         while now() - start < 10 {
             let r = latest()?;

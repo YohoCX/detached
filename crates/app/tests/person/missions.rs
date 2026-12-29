@@ -4,6 +4,7 @@ use std::fs;
 
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
+use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
 use kernel::workspace::Workspace;
 
@@ -143,67 +144,130 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
 });
 
 #[test]
-fn base_picker_from_another_mission_does_not_overwrite_or_crash() {
+fn a_base_picked_for_one_mission_is_not_given_to_another() {
     let me = &mut Person::at(Place::Here, |sb| {
-        let api = common::pushed(sb, "api");
-        let docs = common::pushed(sb, "docs");
-        let _web = common::pushed(sb, "web");
+        let [api, docs, _web] = ["api", "docs", "web"].map(|name| common::pushed(sb, name));
         let ws = workspace(sb);
         let tree = |repo: &std::path::Path, branch: &str| {
             let path = sb.path(branch).display().to_string();
             sb.git(repo, &["worktree", "add", "-qb", branch, &path]);
             path
         };
-        let a = tree(&api, "alpha-api");
-        sessions::adopt(&sb.state, &ws, "Alpha", &[a]).unwrap();
-        let b1 = tree(&api, "beta-api");
-        let b2 = tree(&docs, "beta-docs");
-        sessions::adopt(&sb.state, &ws, "Beta", &[b1, b2]).unwrap();
+        let alpha = [tree(&api, "alpha")];
+        sessions::adopt(&sb.state, &ws, "Alpha", &alpha).unwrap();
+        let beta = [tree(&api, "beta-api"), tree(&docs, "beta-docs")];
+        sessions::adopt(&sb.state, &ws, "Beta", &beta).unwrap();
     });
-    let reopen_beta = |me: &mut Person| {
+    // Alpha can take docs and web, Beta only web: the first row of one and none of the other.
+    for repo in ["docs", "web"] {
+        me.press("Alpha");
+        me.menu_of("Alpha");
+        me.press("Add a repository…");
+        me.press(repo);
+        me.press("Options");
+        me.press("The main checkout");
         me.cx.update(|w, cx| {
-            let beta = Workspace::get(cx)
-                .sessions()
-                .iter()
-                .find(|s| s.name == "Beta")
-                .unwrap()
-                .id
-                .clone();
+            let sessions = Workspace::get(cx).sessions();
+            let beta = sessions.iter().find(|s| s.name == "Beta");
+            let beta = beta.unwrap().id.clone();
             Workspace::global(cx).update(cx, |w, cx| w.switch_session(&beta, cx));
             detached_app::actions::dispatch(w, cx, "session.addRepo");
         });
         common::settle(&me.cx);
-    };
-
-    // Row 0 on Alpha (docs) must not overwrite row 0 on Beta (web).
-    me.press("Alpha");
-    me.menu_of("Alpha");
-    me.press("Add a repository…");
-    me.press("docs");
-    me.press("Options");
-    me.press("The main checkout");
-    reopen_beta(me);
-    me.press_line("origin/main");
-    me.press("web");
-    me.press("Options");
-    me.sees("The main checkout");
-    me.sees_no("origin/main");
-    me.press("Cancel");
-
-    // Row 1 on Alpha (web) must not panic when Beta has only 1 row.
-    me.press("Alpha");
-    me.menu_of("Alpha");
-    me.press("Add a repository…");
-    me.press("web");
-    me.press("Options");
-    me.press("The main checkout");
-    reopen_beta(me);
-    me.press_line("origin/main");
-    me.press("web");
-    me.press("Options");
-    me.sees("The main checkout");
-    me.sees_no("origin/main");
+        me.press_line("origin/main");
+        me.press("web");
+        me.press("Options");
+        me.sees("The main checkout");
+        me.sees_no("origin/main");
+        me.press("Cancel");
+    }
 }
+everywhere!(
+    a_worktree_that_is_being_made_is_not_told_as_a_fault,
+    |place| {
+        let mut of = None;
+        let mut ready = std::path::PathBuf::new();
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            ready = sb.path("ready");
+            let at = ready.display();
+            let wait = match cfg!(windows) {
+                true => format!("powershell -c \"while (!(Test-Path '{at}')) {{ sleep 1 }}\""),
+                false => format!("until [ -e \"{at}\" ]; do sleep 0.1; done"),
+            };
+            let recipe = format!("install = '''{wait}'''\n").into_bytes();
+            let files = [(std::path::PathBuf::new(), recipe)].into();
+            let store = RepoStore::open(&sb.state, &web).unwrap();
+            store
+                .write(&sb.state, Kind::Recipes, RECIPE, &files)
+                .unwrap();
+        });
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.menu_of("Retry payments");
+        me.press("Add a repository…");
+        me.press("web");
+        me.press("Add web");
+        me.sees("Running ");
+        match place {
+            Place::OtherMachine => me.over_there(Person::comes_back),
+            _ => me.comes_back(),
+        }
+        me.sees("web: making the worktree");
+        me.sees_no("install incomplete");
+        fs::write(&ready, "").unwrap();
+        me.sees_no("making the worktree");
+    }
+);
+
+#[cfg(unix)]
+everywhere!(
+    worktrees_are_added_while_another_workspace_installs,
+    |place| {
+        let mut of = None;
+        let mut held = std::path::PathBuf::new();
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            held = sb.path("held");
+            fs::write(&held, "").unwrap();
+            let recipe = web.join(".detached/recipes");
+            fs::create_dir_all(&recipe).unwrap();
+            let wait = format!("while [ -e {} ]; do sleep 0.05; done", held.display());
+            fs::write(recipe.join(RECIPE), format!("install = '{wait}'\n")).unwrap();
+            let store = RepoStore::open(&sb.state, &web).unwrap();
+            let item = store.item(&sb.state, Kind::Recipes, Scope::Shared, RECIPE);
+            store.accept(&sb.state, &item.unwrap()).unwrap();
+            let other = sb.path("other");
+            fs::create_dir(&other).unwrap();
+            for repo in ["docs", "site"] {
+                fs::rename(common::pushed(sb, repo), other.join(repo)).unwrap();
+            }
+            let id = api::save_workspace(&sb.state, "Family".into(), None).unwrap();
+            api::add_folder(&sb.state, Some(id), other.display().to_string()).unwrap();
+        });
+        me.press("Retry payments");
+        me.menu_of("Retry payments");
+        me.press("Add a repository…");
+        me.press("web");
+        me.press("Add web");
+        me.sees("Running while");
+        me.key("secondary-o");
+        me.types("Family");
+        me.key("enter");
+        me.key("secondary-n");
+        me.press("docs");
+        me.goes_into("Message");
+        me.types("Write it\nfake: say Written");
+        me.key("enter");
+        me.hears("Written");
+        me.menu_of("Write it");
+        me.press("Add a repository…");
+        me.sees("Add a repository to");
+        fs::remove_file(&held).unwrap();
+    }
+);
 
 everywhere!(a_mission_put_away_comes_back_as_it_was, |place| {
     let mut of = None;
@@ -319,3 +383,80 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+#[test]
+fn a_failed_check_in_add_repository_stops_checking_and_clears_when_mended() {
+    let mut of = None;
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        of = Some(topic(sb, &["api"]));
+        common::pushed(sb, "web");
+    });
+    me.press("Retry payments");
+    me.menu_of("Retry payments");
+    me.press("Add a repository…");
+    me.sees("Add a repository to Retry payments");
+    me.stands_still();
+    me.loses_the_line();
+    me.press("web");
+    me.sees("cannot be reached");
+    me.sees_no("Checking…");
+    me.cannot("Add web");
+    me.has_the_line_again();
+    me.press_field("Branch");
+    me.key("secondary-a");
+    me.types("retry-web");
+    me.sees_no("cannot be reached");
+    me.sees_no("Checking…");
+    me.press("Add web");
+    me.sees("2 repositories");
+}
+
+everywhere!(services_of_a_mission_run_where_it_is, |place| {
+    let mut ready = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        let tree = topic(sb, &["api"]).trees.remove(0);
+        ready = sb.path("ready");
+        let at = ready.display();
+        let command = if cfg!(windows) {
+            format!("if exist \"{at}\" (ping -n 60 127.0.0.1 >NUL) else (exit 2)")
+        } else {
+            format!("test -f '{at}' && sleep 60 || exit 2")
+        };
+        let worker = detached_core::processes::Definition {
+            name: "worker".into(),
+            command,
+            ..Default::default()
+        };
+        detached_core::processes::save(&sb.state, &tree, &worker).unwrap();
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.key("secondary-6");
+    me.press("Start");
+    me.sees("Failed with code 2");
+    me.key("escape");
+    me.sees("1 failed");
+    fs::write(&ready, "").unwrap();
+    me.points_at("worker");
+    me.press_by("worker", "Start again");
+    me.sees("1 running");
+    me.points_at("worker");
+    me.press_by("worker", "Stop");
+    me.sees_no("1 running");
+});
+
+#[test]
+fn a_mission_on_a_slow_machine_opens_when_it_comes() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.news_is_late();
+    me.press("api");
+    me.key("secondary-n");
+    me.types("Retry payments\nfake: first begun say ok; say Payments wait");
+    me.key("enter");
+    me.agent_makes("begun");
+    me.waits(13);
+    me.sees("The mission has started on Home");
+    me.news_comes();
+    me.sees("Payments wait");
+}

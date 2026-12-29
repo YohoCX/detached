@@ -3,6 +3,7 @@
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
+use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
@@ -11,13 +12,15 @@ use gpui_kit::{
 };
 use kit::input::{Position, RopeExt};
 
+mod save;
+
 use super::content::{self, Loaded, TabContent};
 use super::form::Form;
 use super::plugin::PluginFile;
 use crate::dock::ViewPosition;
 use crate::keymap;
 use kernel::blocking;
-use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
+use kernel::calls::{FileSource, Scope};
 use kernel::resource::Resource;
 use kit::Tone;
 use kit::code::{EditorState, code};
@@ -27,13 +30,15 @@ use kit::highlight::Language;
 use kit::patterns::{Banner, banner};
 use kit::tokens::radius;
 
-const SAVE_CONFLICT: &str =
-    "The file changed on disk. Choose which version to keep in the file tab.";
-
 /// Escape, with nothing left to save.
 pub(super) struct Done;
 
+/// Jump to editing this line in the file.
+#[derive(Clone, Copy)]
+pub(super) struct EditLine(pub u32);
+
 impl EventEmitter<Done> for Code {}
+impl EventEmitter<EditLine> for Code {}
 
 pub(super) struct Code {
     editor: Entity<EditorState>,
@@ -47,6 +52,8 @@ pub(super) struct Code {
     edit: Option<bool>,
     dirty: bool,
     saving: bool,
+    /// Saves asked for during a save; each hears whether that one went well.
+    waiting: Vec<oneshot::Sender<bool>>,
     kept: Option<Draft>,
     disk: Option<String>,
     external: Option<Option<String>>,
@@ -56,7 +63,7 @@ pub(super) struct Code {
     /// Whether the history of its lines can be shown.
     history: bool,
     plugin: Entity<PluginFile>,
-    _subs: [Subscription; 2],
+    _subs: [Subscription; 3],
 }
 
 impl Code {
@@ -74,6 +81,7 @@ impl Code {
             }
         });
         let plugin_sub = cx.observe(&plugin, |_, _, cx| cx.notify());
+        let edit_line = cx.subscribe(&plugin, |_, _, e: &EditLine, cx| cx.emit(*e));
         Code {
             editor,
             center: None,
@@ -83,6 +91,7 @@ impl Code {
             edit: None,
             dirty: false,
             saving: false,
+            waiting: vec![],
             kept: None,
             disk: None,
             external: None,
@@ -91,7 +100,7 @@ impl Code {
             reload_requested: false,
             history: false,
             plugin,
-            _subs: [change, plugin_sub],
+            _subs: [change, plugin_sub, edit_line],
         }
     }
 
@@ -115,6 +124,11 @@ impl Code {
 
     pub(super) fn detach_plugin(&mut self, cx: &mut Context<Self>) {
         self.plugin.update(cx, |p, cx| p.detach(cx));
+    }
+
+    /// Whether a mark of the text runs.
+    pub(super) fn runs(&self, cx: &App) -> bool {
+        self.plugin.read(cx).is_running()
     }
 
     pub(super) fn has_plugin_marks(&self, cx: &App) -> bool {
@@ -209,7 +223,10 @@ impl Code {
     fn compare_with_disk(&mut self, cx: &mut Context<Self>) {
         let disk = self.external.as_ref().unwrap_or(&self.disk).as_deref();
         let text = self.editor.read(cx).text();
-        self.dirty = disk.is_none_or(|disk| text.len() != disk.len() || *text != disk);
+        self.dirty = disk.is_none_or(|disk| {
+            (text.len() != disk.len() || *text != disk)
+                && format_text(disk, &text.to_string()) != disk
+        });
         if !self.dirty {
             self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
             self.compare = None;
@@ -231,96 +248,6 @@ impl Code {
     fn draft_key(&self) -> Option<detached_core::drafts::Key> {
         let (scope, source) = self.file.as_ref()?;
         Some(scope.id().draft_key(source.draft_path()?))
-    }
-
-    fn remove_draft(&mut self, cx: &App) -> Task<()> {
-        let (Some(key), Some(draft)) = (self.draft_key(), self.kept.take()) else {
-            return Task::ready(());
-        };
-        let data_dir = kernel::core(cx).data_dir.clone();
-        blocking::run(cx, move || key.remove(&data_dir, &draft))
-    }
-
-    pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.reload_requested = false;
-        if !self.dirty {
-            return Task::ready(());
-        }
-        self.dirty = false;
-        self.compare = None;
-        let removed = self.remove_draft(cx);
-        cx.notify();
-        removed
-    }
-
-    pub(super) fn save(
-        &mut self,
-        resource: Entity<Resource<TabContent>>,
-        cx: &mut Context<Self>,
-    ) -> Task<bool> {
-        if self.saving || self.reload_requested {
-            return Task::ready(false);
-        }
-        if !self.dirty {
-            return Task::ready(true);
-        }
-        let Some((scope, source)) = self.file.clone() else {
-            return Task::ready(false);
-        };
-        if self.external.is_some() {
-            say_save_error(SAVE_CONFLICT, cx);
-            return Task::ready(false);
-        }
-        self.saving = true;
-        let text = self.text(cx);
-        let base = self.disk.as_deref().map(text_version);
-        let write = scope.save_file(cx, source, text.clone(), base);
-        cx.notify();
-        kernel::spawn_entity_or(
-            cx,
-            || false,
-            async move |this, cx| {
-                let result = write.await;
-                let update = this.update(cx, |c, cx| {
-                    if matches!(&result, WriteOutcome::Confirmed(_)) {
-                        resource.update(cx, |r, cx| {
-                            // A read started before the save can still report the old version.
-                            if r.loading() {
-                                r.refresh(cx);
-                            }
-                        });
-                    }
-                    c.saving = false;
-                    let result = match result {
-                        WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
-                            let current = c.text(cx);
-                            c.dirty = current != text && current != written;
-                            c.disk = Some(written);
-                            c.external = None;
-                            c.compare = None;
-                            Ok(())
-                        }
-                        WriteOutcome::Confirmed(TextWrite::Conflict(current)) => {
-                            c.dirty = true;
-                            c.external = Some(current);
-                            Err(SAVE_CONFLICT.into())
-                        }
-                        WriteOutcome::Refused(e) => Err(e.to_string()),
-                        WriteOutcome::Unknown => Err("The host did not confirm the save.".into()),
-                    };
-                    if let Err(e) = &result {
-                        say_save_error(e, cx);
-                    }
-                    cx.notify();
-                    (result.is_ok() && !c.dirty).then(|| c.remove_draft(cx))
-                });
-                if let Ok(Some(remove)) = update {
-                    remove.await;
-                    return this.read_with(cx, |c, _| !c.unsaved()).unwrap_or(false);
-                }
-                false
-            },
-        )
     }
 
     pub(super) fn tab_value(
@@ -352,15 +279,8 @@ impl Code {
         Some(value)
     }
 
-    fn matches_disk(&self, text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
-        disk.is_some_and(|disk| {
-            disk == text
-                || (self
-                    .file
-                    .as_ref()
-                    .is_some_and(|(scope, _)| !scope.id().is_local())
-                    && disk == format_text(base.unwrap_or_default(), text))
-        })
+    fn matches_disk(text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
+        disk.is_some_and(|disk| disk == text || disk == format_text(base.unwrap_or_default(), text))
     }
 
     pub(super) fn set_draft(
@@ -373,7 +293,7 @@ impl Code {
     ) {
         self.kept = Some(draft.clone());
         if let Some(Some(disk)) = observed
-            && self.matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
+            && Self::matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
         {
             self.set(path, Some(disk), false, window, cx);
             self.remove_draft(cx).detach();
@@ -410,7 +330,7 @@ impl Code {
                 .as_ref()
                 .is_some_and(|disk| disk.is_some() == text.is_some());
         if self.dirty {
-            if !reload && !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
+            if !reload && !Self::matches_disk(&self.text(cx), self.disk.as_deref(), text) {
                 self.external = (text != self.disk.as_deref()).then(|| text.map(String::from));
                 if self.external.as_ref().is_none_or(Option::is_none) {
                     self.compare = None;
@@ -711,10 +631,6 @@ impl Code {
             .child(editor)
             .into_any_element()
     }
-}
-
-fn say_save_error(error: &str, cx: &mut App) {
-    kernel::activity::say(format!("Could not save: {error}"), true, cx);
 }
 
 impl Render for Code {

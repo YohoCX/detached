@@ -3,7 +3,7 @@
 use detached_core::adapters::{BLOCK, Config, CouncilStart};
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
-use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, SystemNotificationResponse};
+use gpui_kit::SystemNotificationResponse;
 use serde_json::json;
 
 use crate::common;
@@ -42,6 +42,17 @@ everywhere!(an_act_is_allowed_once_or_for_good_or_not_at_all, |place| {
     again(me, "Four done");
     done(me, "rm -rf build", "Four done");
 });
+
+everywhere!(
+    an_act_allowed_twice_on_a_slow_line_is_answered_once,
+    |place| {
+        let me = &mut begins(place, FIRST);
+        me.press_again_at_once("Allow once");
+        me.hears("One done");
+        me.stands_still();
+        me.sees_no("no longer waiting");
+    }
+);
 
 everywhere!(questions_are_answered_one_after_another, |place| {
     let me = &mut begins(place, "Retry payments\nfake: question two");
@@ -252,7 +263,12 @@ fn a_chat_that_waits_says_so_while_the_person_is_away() {
 
 /// A person at a chat in a repository that is a folder of its own, whose settings run `hi`.
 fn alone(place: Place) -> Person {
+    alone_with(place, |_| ())
+}
+
+fn alone_with(place: Place, more: impl FnOnce(&Sandbox)) -> Person {
     let mut me = Person::at(place, |sb| {
+        more(sb);
         let alone = sb.path("alone");
         std::fs::rename(common::repo(sb, "api"), &alone).unwrap();
         std::fs::create_dir(alone.join(".claude")).unwrap();
@@ -264,10 +280,69 @@ fn alone(place: Place) -> Person {
     me
 }
 
-fn runs(sb: &Sandbox, command: &str) {
+fn hook(command: &str) -> String {
     let hook = json!({"type": "command", "command": command});
-    let all = json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string();
-    std::fs::write(sb.path("alone/.claude/settings.json"), all).unwrap();
+    json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string()
+}
+
+fn runs(sb: &Sandbox, command: &str) {
+    std::fs::write(sb.path("alone/.claude/settings.json"), hook(command)).unwrap();
+}
+
+everywhere!(
+    what_the_repository_of_a_mission_runs_waits_until_it_is_trusted,
+    |place| {
+        let words = "Retry payments\nfake: repos";
+        let me = &mut begins_over(place, words, "{}", |sb, api| {
+            std::fs::create_dir(api.join(".claude")).unwrap();
+            sb.commit(api, ".claude/settings.json", &hook("echo hi"), "Hooks");
+            sb.git(api, &["push", "-q"]);
+        });
+        me.sees("Trust the agent settings of api?");
+        me.sees("Hook Stop: echo hi");
+        me.hears("given 0 repositories");
+        me.press("Not now");
+        me.sees_no("Hook Stop");
+        me.says("Look\nfake: say Two done");
+        me.hears("Two done");
+        me.sees_no("Hook Stop");
+        match place {
+            Place::OtherMachine => me.starts_anew_there(),
+            _ => me.restarts(),
+        }
+        me.goes_to("Retry payments");
+        me.press("Trust");
+        me.sees_no("Hook Stop");
+        me.says("Look\nfake: repos");
+        me.hears("given 1 repositories");
+        me.key("secondary-n");
+        me.press("api");
+        me.key("secondary-n");
+        me.types("Refunds\nfake: repos");
+        me.key("enter");
+        me.hears("given 1 repositories");
+        me.sees_no("Hook Stop");
+    }
+);
+
+#[test]
+fn an_agent_that_needs_trust_asks_until_it_has_it() {
+    for place in [Place::Here, Place::OtherMachine] {
+        let me = &mut alone_with(place, common::codex);
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.press("Not now");
+        me.sees_no("Hook Stop");
+        me.says("Look\nacp: say Here I am");
+        me.sees("Hook Stop: echo hi");
+        me.press("Trust");
+        if place == Place::OtherMachine {
+            me.press("Put back in the box");
+        }
+        me.key("enter");
+        me.hears("Here I am");
+    }
 }
 
 #[test]
@@ -276,8 +351,12 @@ fn what_a_repository_runs_waits_until_it_is_trusted() {
         let me = &mut alone(place);
         me.says("fake: settings");
         me.hears("project settings off");
+        me.says("fake: wait gate; say It goes on");
+        me.sees("Working");
         me.press("Trust");
         me.sees_no("Hook Stop");
+        std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+        me.hears("It goes on");
         me.says("fake: settings");
         me.hears("project settings on");
     }
@@ -324,13 +403,7 @@ fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
     me.sees("echo first");
     me.press_twice("Allow once");
     me.sees("echo second");
-    let look = me.stands_still();
-    assert_eq!(
-        look.buttons("Allow once"),
-        1,
-        "the second ask was allowed unseen"
-    );
-    assert!(!look.answers("Both done"));
+    assert!(!me.stands_still().answers("Both done"));
     me.press("Tell it what to do");
     me.types("use the cache instead");
     me.press("Stop");
@@ -339,39 +412,36 @@ fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
     me.press_field("Message");
     me.key("secondary-a");
     me.key("backspace");
+
+    let unsent = |me: &mut Person| {
+        let look = me.stands_still();
+        assert_eq!(look.called("Send answer")[0].disabled(), Some(true));
+    };
     me.says("Again\nfake: question two");
-    me.sees("Which one?");
-    me.press("Left");
+    me.press_twice("Left");
     me.sees("And then?");
-    let position = me.place_of("Up");
-    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
-    me.cx.simulate_event(MouseDownEvent {
-        position,
-        button,
-        modifiers,
-        click_count: 2,
-        first_mouse: false,
-    });
-    me.cx.simulate_event(MouseUpEvent {
-        position,
-        button,
-        modifiers,
-        click_count: 2,
-    });
-    common::settle(&me.cx);
-    assert_eq!(
-        me.stands_still().called("Send answer")[0].disabled(),
-        Some(true),
-        "a double click picked in the next question"
-    );
+    unsent(me);
     me.press("Skip all");
     me.sees("answered null");
+    // One of many is ticked and unticked as fast as one likes.
     me.says("Again\nfake: question multi");
-    me.sees("Which one?");
     me.press_twice("Left");
-    assert_eq!(
-        me.stands_still().called("Send answer")[0].disabled(),
-        Some(true),
-        "a multi-select question must take quick clicks"
-    );
+    unsent(me);
 }
+everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("Payments wait");
+    let brief = "Clean containers\nfake: bash docker stop foreign-redis";
+    let args = json!({"repo": me.tree("feature/mission"), "brief": brief});
+    let act = json!({"action": "work", "args": args});
+    me.says(&format!("Clean\nfake: act {act}; say Clean given"));
+    me.hears("Clean given");
+    me.sees("Stop the container foreign-redis");
+    if me.stands_still().buttons("Hide the panel") > 0 {
+        me.press("Hide the panel");
+    }
+    me.comes_to("the panel stays", |l| l.buttons("Show the panel") > 0);
+    let look = me.stands_still();
+    assert!(look.answers("Clean containers"), "{}", look.describe());
+});

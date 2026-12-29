@@ -6,7 +6,7 @@ use detached_core::{api, secrets};
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere, own};
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 everywhere!(limits_hold_after_a_restart, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
@@ -68,6 +68,19 @@ everywhere!(
         me.sees("run.log");
     }
 );
+
+everywhere!(two_names_are_hidden_one_right_after_the_other, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Repositories", "Hidden files");
+    me.press_field("A name to hide");
+    me.types("logs");
+    me.press_and_at_once("Hide", &["secondary-a", "t", "m", "p"]);
+    me.sees("Show again");
+    me.press("Hide");
+    me.comes_to("the second one is not hidden", |look| {
+        look.times("Show again") == 2
+    });
+});
 
 #[test]
 fn a_page_follows_what_is_set_at_the_other_machine() {
@@ -175,6 +188,41 @@ everywhere!(an_environment_says_where_its_variables_come_from, |place| {
     me.sees_no("TOKEN");
 });
 
+everywhere!(
+    a_value_not_saved_is_told_once_settings_are_closed,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        me.opens_settings("Connections", "Environments");
+        environment(me, "dev", &[("HOST", "a")]);
+        me.sees("HOST");
+        me.press("New");
+        me.press_field("Name");
+        me.types("dev");
+        me.press_field("Variable");
+        me.types("PORT");
+        me.press_and_at_once("Save", &["escape", "escape"]);
+        me.sees("dev is there already");
+    }
+);
+
+#[test]
+fn environments_begin_anew_when_their_key_is_gone() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let vars = [("HOST".into(), "a".into())];
+        secrets::save(&sb.state, "staging", &vars).unwrap();
+        sb.state.tokens.delete("env-store-key").unwrap();
+    });
+    me.opens_settings("Connections", "Environments");
+    me.sees("staging");
+    environment(me, "dev", &[("PORT", "1")]);
+    me.sees("PORT");
+    me.sees("secrets could not be read and was moved aside");
+    assert!(me.sb.state.data_dir.join("secrets.bad").exists());
+    me.press_by("staging", "Remove");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("staging");
+}
+
 everywhere!(a_new_environment_replaces_none_of_its_name, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     me.opens_settings("Connections", "Environments");
@@ -244,6 +292,35 @@ everywhere!(what_agents_may_do_in_one_repository_is_set_whole, |place| {
     me.press("api");
     me.press_by("Choose a setting to override", "Include forks");
     me.sees("Agents may work here (upstream)");
+});
+
+everywhere!(two_quick_changes_of_what_agents_may_do_both_stay, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    // So tall that the page needs no scrolling.
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Agents may work here");
+    me.has_set("Agents may work here", "on");
+    let mut busy = None;
+    match place {
+        Place::OtherMachine => me.over_there(|me| busy = Some(me.has_no_free_thread())),
+        _ => busy = Some(me.has_no_free_thread()),
+    }
+    me.press("Include forks");
+    me.press_field("Trusted remote");
+    me.types("upstream");
+    me.press("Save");
+    drop(busy);
+    me.has_set("Include forks", "on");
+    if place == Place::OtherMachine {
+        // One on 0.11.3 gets the whole of it.
+        me.is_older_there(Some(1));
+        me.press("Include forks");
+        me.has_set("Include forks", "off");
+    }
+    me.restarts();
+    me.opens_settings("Repositories", "Repositories");
+    me.finds_written("upstream");
 });
 
 everywhere!(
@@ -436,6 +513,31 @@ fn a_broken_file_of_settings_is_told_of_and_kept() {
         let file = me.sb.state.config_dir.join(file);
         assert_eq!(std::fs::read_to_string(file).unwrap(), text);
     }
+}
+
+#[test]
+fn what_a_power_cut_broke_is_told_of_and_the_work_goes_on() {
+    let broken = [("messages.json", ""), ("sessions.json", r#"[{"id"#)];
+    let work = r#"Mend it
+fake: act {"action": "track", "args": {"items": [{"title": "Mend the page", "brief": "fake: write mended.txt ok\u003b commit mended\u003b report-step Mended it"}]}}"#;
+    let me = &mut begins_over(Place::Here, work, "{}", |sb, api| {
+        common::mark_trusted(sb, api);
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
+        for (file, text) in broken {
+            std::fs::write(sb.state.data_dir.join(file), text).unwrap();
+        }
+    });
+    for (file, text) in broken {
+        me.sees(&format!("{file} could not be read and was moved aside"));
+        let kept = me.sb.state.data_dir.join(format!("{file}.bad"));
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), text);
+    }
+    me.sees("1 of 1");
+    me.sees("Woken by new messages");
+    me.restarts();
+    me.goes_to("Mend it");
+    me.sees("1 of 1");
+    me.sees("Woken by new messages");
 }
 
 everywhere!(

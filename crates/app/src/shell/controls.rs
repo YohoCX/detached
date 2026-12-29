@@ -2,6 +2,7 @@
 
 use gpui_kit::base::Root;
 use gpui_kit::{App, Entity, Window};
+use kernel::own::{set_own, take_own};
 use kernel::workspace;
 
 use super::{Shell, ShellView};
@@ -121,6 +122,9 @@ pub(super) fn toggle_panel(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Whether the menu stood beside the page before the chat was left alone.
+struct MenuWas(bool);
+
 /// Leaves the chat alone in the window, and brings the rest back.
 pub(super) fn toggle_chat_alone(window: &mut Window, cx: &mut App) {
     enter_session(window, cx);
@@ -128,13 +132,15 @@ pub(super) fn toggle_chat_alone(window: &mut Window, cx: &mut App) {
         kernel::activity::say("This mission has no chat yet", false, cx);
         return;
     }
-    let alone = !menu_shown(window, cx) && dock::place(cx).hidden;
-    if !kit::frame::narrow(window) {
-        set_menu(alone, window, cx);
-    }
-    if alone {
+    if !menu_shown(window, cx) && dock::place(cx).hidden {
+        let was = take_own::<MenuWas>(cx).is_none_or(|was| was.0);
+        if was && !kit::frame::narrow(window) {
+            set_menu(true, window, cx);
+        }
         dock::show_panel(window, cx);
     } else {
+        set_own(MenuWas(!menu_hidden(window, cx)), cx);
+        set_menu(false, window, cx);
         dock::hide_panel(window, cx);
     }
 }

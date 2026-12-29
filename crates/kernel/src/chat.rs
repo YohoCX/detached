@@ -3,22 +3,20 @@
 use std::collections::BTreeSet;
 
 use detached_core::adapters::{self, Provider};
-use detached_core::backend::{Chip, Kind, Prompt, SlashCommand, Spec, Update, random};
+use detached_core::backend::{Chip, Kind, Part, Prompt, SlashCommand, Spec, Update, random};
 use detached_core::chat_index::Home;
 use detached_core::chat_settings::Choices;
-use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
 use detached_core::sessions::MAIN;
 use detached_core::trust::Project;
 use detached_core::types::RepoInfo;
 use futures::channel::oneshot;
-use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{App, Context, Entity, Subscription, Task};
 use serde_json::Value;
 
 use crate::blocking;
 use crate::calls::ScopeId;
-use crate::session::{self, End, Item, QueueEdit, Session, State as Run, Submission};
-use crate::settings::Settings;
+use crate::session::{self, End, Item, Session, State as Run, Submission};
 use crate::ui_state;
 use crate::workspace::Workspace;
 
@@ -26,6 +24,7 @@ mod feed;
 mod index;
 mod kept;
 mod prepare;
+mod queue;
 mod registry;
 mod renew;
 mod reopen;
@@ -40,6 +39,7 @@ pub use kept::{
     keep_said, said, save_part,
 };
 pub use prepare::{Held, Preparing};
+pub use queue::gone;
 
 pub use index::{
     archived_at, archived_at_cached, entry_title, history_owned, owned_by, placed, restore,
@@ -104,11 +104,13 @@ pub struct Chat {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub disabled_plugins: BTreeSet<String>,
-    /// The repo's own settings, for the user to trust.
+    /// The settings of a repo, for the user to trust.
     pub review: Option<Project>,
-    /// The key of the settings put off or trusted here, whatever their bytes.
-    dismissed: Option<String>,
-    accepted: Option<String>,
+    /// Which repo of the mission `review` is of; none for the chat's own.
+    pub review_of: Option<String>,
+    /// The settings put off or trusted here: their repo and key, whatever their bytes.
+    dismissed: BTreeSet<(String, String)>,
+    accepted: BTreeSet<(String, String)>,
     /// The repo's own settings were read and are not trusted.
     untrusted: bool,
     /// Checks begun, and the latest whose answer is shown: an older one may finish later.
@@ -181,8 +183,9 @@ impl Chat {
             effort: choices.effort,
             disabled_plugins: BTreeSet::new(),
             review: None,
-            dismissed: None,
-            accepted: None,
+            review_of: None,
+            dismissed: BTreeSet::new(),
+            accepted: BTreeSet::new(),
             untrusted: false,
             checks: 0,
             seen: 0,
@@ -444,77 +447,27 @@ impl Chat {
 
     /// Sends `text` to the session, or to a new one that resumes the conversation.
     pub fn send(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
-        self.submit(prompt.into().into(), cx)
+        self.submit(prompt.into().into(), cx).is_ok()
     }
 
     /// `send`, but while the agent works the prompt waits for its next turn.
     pub fn queue(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
         self.submit(Submission::from(prompt.into()).waits(true), cx)
+            .is_ok()
     }
 
-    pub fn can_requeue(&self, cx: &App) -> bool {
-        !self.is_mirror()
-            && !self.terminal
-            && self.live(cx).is_none_or(|s| !s.read(cx).is_worker())
-            && (!self.is_new(cx)
-                || (Settings::ready(cx) && provider_config(cx).shows(self.provider)))
-    }
-
-    pub fn requeue(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
-        if !self.can_requeue(cx) {
-            return false;
-        }
-        self.kept
-            .edited
-            .take_if(|(place, _)| *place == submission.place);
-        let queues = |run: &Entity<Session>| {
-            let run = run.read(cx);
-            run.can_reinsert() || run.is_passive()
-        };
-        if let Some(run) = self.current().filter(|run| queues(run)).cloned() {
-            run.update(cx, |run, cx| run.reinsert_queued(submission, cx));
-            cx.notify();
-            true
-        } else {
-            self.submit(submission, cx)
-        }
-    }
-
-    /// Changes the message `key` that waits.
-    pub(crate) fn edit_queue(
+    /// Gives the message back when the chat cannot take it.
+    pub(crate) fn submit(
         &mut self,
-        key: u64,
-        edit: QueueEdit,
+        mut submission: Submission,
         cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let run = self.current().cloned();
-        let changed = match (run, edit) {
-            (Some(run), QueueEdit::Restore) if self.can_requeue(cx) => run
-                .update(cx, |run, _| run.take_removed(key))
-                .is_some_and(|back| self.requeue(back, cx)),
-            (Some(run), edit) => {
-                let sends = matches!(edit, QueueEdit::Send);
-                let changed = run.update(cx, |run, cx| run.edit_queue(key, edit, cx));
-                if changed && sends && self.live(cx).is_none() && !self.terminal {
-                    self.reopen(cx);
-                }
-                changed
-            }
-            (None, _) => false,
-        };
-        let gone = || Error::Other("The message no longer waits".into());
-        changed.then_some(()).ok_or_else(gone)
-    }
-
-    pub(crate) fn submit(&mut self, mut submission: Submission, cx: &mut Context<Self>) -> bool {
+    ) -> std::result::Result<(), Box<Submission>> {
         if self.is_mirror()
             || self.terminal
             || self.live(cx).is_some_and(|s| s.read(cx).is_worker())
+            || self.redirect_gone(cx)
         {
-            return false;
-        }
-        if self.redirect_gone(cx) {
-            return false;
+            return Err(submission.into());
         }
         self.keep_attachments(&mut submission.prompt, cx);
         submission = match self.hold(submission) {
@@ -522,13 +475,13 @@ impl Chat {
             None => {
                 self.keep(cx);
                 cx.notify();
-                return true;
+                return Ok(());
             }
         };
         let prompt = &submission.prompt;
         if self.is_new(cx) {
             if !can_start(cx) {
-                return false;
+                return Err(submission.into());
             }
             if !provider_config(cx).shows(self.provider) {
                 crate::activity::say(
@@ -539,7 +492,7 @@ impl Chat {
                     false,
                     cx,
                 );
-                return false;
+                return Err(submission.into());
             }
         }
         let was_live = self.live(cx).is_some();
@@ -561,9 +514,10 @@ impl Chat {
                 s.move_queued(key, 0, cx);
             }
         });
+        self.take_back_from(&s, cx);
         self.keep(cx);
         cx.notify();
-        true
+        Ok(())
     }
 
     /// How many attachments the chat's messages and queue carry, which numbers the next ones.
@@ -597,30 +551,34 @@ impl Chat {
                 }
             })
             .collect();
-        let copies: Vec<_> = (prompt.parts.iter().cloned())
-            .zip(prompt.chips.iter().filter_map(|c| c.saved.clone()))
-            .collect();
-        let write = blocking::run(cx, move || {
-            (copies.into_iter()).try_for_each(|(part, to)| save_part(part, &to))
-        });
-        crate::spawn(cx, async move |cx| {
-            if let Err(e) = write.await {
-                cx.update(|cx| {
-                    crate::activity::say(format!("Could not save chat attachment: {e}"), true, cx);
-                });
-            }
-        })
-        .detach();
+        let to = prompt.chips.iter().filter_map(|c| c.saved.clone());
+        for (part, to) in prompt.parts.iter().cloned().zip(to) {
+            // A file sent by its path may be of any size, and it stays where it is.
+            let any_size = matches!(part, Part::File { text: None, .. });
+            let copy = move || save_part(part, &to);
+            let copied = match any_size {
+                true => blocking::run(cx, copy),
+                false => blocking::save(cx, copy),
+            };
+            crate::spawn(cx, async move |cx| {
+                if let Err(e) = copied.await {
+                    let e = format!("Could not save chat attachment: {e}");
+                    cx.update(|cx| crate::activity::say(e, true, cx));
+                }
+            })
+            .detach();
+        }
     }
 
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
+        self.take_back_from(&s, cx);
         if Some(&s) == self.current() {
-            let run = s.read(cx);
-            if let Some(repos) = run.who.repos.as_ref()
-                && self.checkouts != *repos
-            {
-                self.checkouts = repos.clone();
+            let repos = s.read(cx).who.repos.as_ref();
+            if let Some(repos) = repos.filter(|r| self.checkouts != **r).cloned() {
+                self.checkouts = repos;
+                self.check_trust(cx);
             }
+            let run = s.read(cx);
             if (run.wake_requested() || run.restart_due(cx)) && !self.terminal {
                 self.reopen(cx);
                 return;
@@ -640,7 +598,7 @@ impl Chat {
                 && self.sessions[self.earlier..self.sessions.len() - 1]
                     .iter()
                     .any(|s| has_messages(&s.read(cx).items));
-            let (commands, returned, unsent, back, ended, kept) = s.update(cx, |s, _| {
+            let (commands, unsent, ended, kept) = s.update(cx, |s, _| {
                 if replayed {
                     s.discard_replayed();
                 }
@@ -651,28 +609,8 @@ impl Chat {
                     .commands
                     .as_ref()
                     .filter(|c| Some(*c) != self.remembered.as_ref());
-                let (returned, unsent) = (s.returned.take(), s.unsent.take());
-                let back = match returned.is_some() {
-                    true => std::mem::take(&mut s.kept),
-                    false => vec![],
-                };
-                (commands.cloned(), returned, unsent, back, ended, kept)
+                (commands.cloned(), s.unsent.take(), ended, kept)
             });
-            if let Some(text) = returned {
-                let prompt = Prompt {
-                    text,
-                    parts: back,
-                    ..Prompt::default()
-                };
-                if self.has_box || self.live(cx).is_some() {
-                    cx.emit(Returned(prompt));
-                    if self.first_user(cx).is_none() {
-                        self.topic = None;
-                    }
-                } else {
-                    s.update(cx, |s, _| s.queue.push_back(prompt.into()));
-                }
-            }
             if let Some([mode, model, effort]) = kept {
                 self.mode = mode.or(self.mode.take());
                 (self.model, self.effort) =
@@ -699,12 +637,11 @@ impl Chat {
             if let Some(first) = unsent {
                 let queued = s.update(cx, |s, _| std::mem::take(&mut s.queue));
                 for p in std::iter::once(first).chain(queued) {
-                    if !self.submit(p.clone(), cx)
-                        && let Some(prompt) = s.update(cx, |s, _| s.return_prompt(p))
-                    {
-                        cx.emit(Returned(prompt));
+                    if let Err(p) = self.submit(p, cx) {
+                        s.update(cx, |s, _| s.give_back(*p));
                     }
                 }
+                self.take_back_from(&s, cx);
             }
             let busy = s.read(cx).busy();
             if (self.was_busy && !busy) || ended {
@@ -757,10 +694,6 @@ impl Chat {
         self.check_trust(cx);
     }
 }
-
-pub struct Returned(pub Prompt);
-
-impl EventEmitter<Returned> for Chat {}
 
 fn topic_of(prompt: &Prompt) -> String {
     match prompt.parts.first() {

@@ -7,8 +7,8 @@ use detached_core::backend::{Question, Tool};
 use detached_core::sessions::MAIN;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item, Session};
@@ -24,7 +24,7 @@ use super::super::format::{ask_diff_in, ask_input, diff_text, tool_title_in};
 use super::kinds::Kind;
 use super::shown;
 use crate::chat::SessionChat;
-use crate::util;
+use crate::util::{self, Chosen};
 
 /// The lines of a change that show; the chat has the rest.
 const LINES: usize = 12;
@@ -178,8 +178,10 @@ impl AskPicks {
         if session.read(cx).is_mirror() {
             return crate::chat::answer(&session, id.clone(), AskAnswer::Questions(answers), cx);
         }
-        let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
-        report(result, cx);
+        let (run, ask) = (session.clone(), id.clone());
+        crate::chat::answer_once(&session, id.clone(), cx, move |cx| {
+            Task::ready(run.update(cx, |s, cx| s.answer_questions(&ask, answers, cx)))
+        });
     }
 }
 
@@ -190,7 +192,7 @@ pub(crate) fn entry_online(entry: &Entry, cx: &App) -> bool {
         .is_none_or(|scope| crate::chat::route(scope, cx).is_some_and(|route| route.is_connected()))
 }
 
-fn ask_item<'a>(
+pub(super) fn ask_item<'a>(
     session: &'a Session,
     id: &str,
 ) -> Option<(&'a Tool, Option<&'a str>, &'a [Question])> {
@@ -228,17 +230,14 @@ fn answer_entry(entry: &Entry, answer: Answer, cx: &mut App) {
         return crate::chat::answer(&session, id.clone(), AskAnswer::Permission(answer), cx);
     }
     let council = tool.kind.as_deref() == Some(kernel::council::launch::KIND);
-    let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
-    if result.is_ok() && council && answer == Answer::Always {
-        kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
-    }
-    report(result, cx);
-}
-
-fn report(result: detached_core::error::Result<()>, cx: &mut App) {
-    if let Err(e) = result {
-        kernel::activity::say(e.to_string(), true, cx);
-    }
+    let (run, ask) = (session.clone(), id.clone());
+    crate::chat::answer_once(&session, id.clone(), cx, move |cx| {
+        let result = run.update(cx, |s, cx| s.answer(&ask, answer, cx));
+        if result.is_ok() && council && answer == Answer::Always {
+            kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
+        }
+        Task::ready(result)
+    });
 }
 
 /// What is asked, in the words of its card.
@@ -328,10 +327,12 @@ pub(crate) fn ask_card<V: 'static>(
         return Some(card.why("Its machine cannot be reached"));
     }
     let (prefix, i) = slot;
+    let given = crate::chat::is_answered(session.entity_id(), id, cx);
     let act = |name: &str, label: &'static str, answer| {
         let id = SharedString::from(format!("{prefix}.{name}.{i}"));
         let entry = entry.clone();
-        button(id, label).on_click(move |_, _, cx| answer_entry(&entry, answer, cx))
+        let button = button(id, label).busy(given);
+        button.on_click(move |_, _, cx| answer_entry(&entry, answer, cx))
     };
     let yes = said
         .yes
@@ -373,17 +374,23 @@ fn question_card<V: 'static>(
         return card.why("Its machine cannot be reached");
     }
     let ready = picks.answers(ask_id, questions, cx).is_some();
+    let given = match &entry.kind {
+        Waits::Ask { session, .. } => crate::chat::is_answered(session.entity_id(), ask_id, cx),
+        _ => false,
+    };
     let answered = entry.clone();
     let send = button(
         SharedString::from(format!("{prefix}.answer.{i}")),
         "Send answer",
     )
     .main()
+    .busy(given)
     .grey((!ready).then_some("Answer every question first"))
     .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
     let skipped = entry.clone();
     let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip")
         .quiet()
+        .busy(given)
         .on_click(move |_, _, cx| answer_entry(&skipped, Answer::Rejected, cx));
     card.answer(send).answer(skip)
 }
@@ -510,12 +517,12 @@ impl ChatView {
                 asks.push((id.clone(), session, entry.clone()));
             }
         }
-        let shown = self.waiting_ask.as_ref();
-        let at = shown.and_then(|shown| asks.iter().position(|(id, ..)| id == shown));
-        let at = at.unwrap_or(0);
+        let at = self
+            .waiting_ask
+            .find_or_next(asks.iter().map(|(id, ..)| id));
         let (id, session, entry) = asks.get(at)?;
         // One that comes later does not take its place under the pointer.
-        self.waiting_ask = Some(id.clone());
+        self.waiting_ask = Chosen { id: id.clone(), at };
         let who = asker(entry, session, cx);
         let slot = ("chat.waiting", 0);
         let picks = &self.waiting_picks;
@@ -541,7 +548,7 @@ impl ChatView {
         let next = button("chat.waiting.next", "Next")
             .quiet()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.waiting_ask = Some(next.clone());
+                this.waiting_ask.id.clone_from(&next);
                 cx.notify();
             }));
         Some(

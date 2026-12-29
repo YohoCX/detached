@@ -7,6 +7,7 @@ use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::Workspace;
 
 use crate::sessions::attention::{self, Attention};
+use crate::util::Chosen;
 use crate::{chat, pages, sessions, waiting};
 
 pub(crate) enum What {
@@ -114,31 +115,24 @@ impl Need {
 }
 
 #[derive(Default)]
-struct Last {
-    key: String,
-    at: usize,
-}
+struct Last(Chosen<String>);
 
 impl Global for Last {}
 
 /// Goes to the next thing that waits, wherever it is, and around.
 pub(crate) fn next(window: &mut Window, cx: &mut App) {
     let needs = needs(cx);
-    if needs.is_empty() {
-        cx.set_global(Last::default());
+    let last = &cx.default_global::<Last>().0;
+    let after = last.find(needs.iter().map(|need| &need.key));
+    let at = after.map_or(last.at, |at| at + 1);
+    let at = if at < needs.len() { at } else { 0 };
+    let Some(need) = needs.get(at) else {
         return pages::open(pages::TODAY, window, cx);
-    }
-    let last = cx.default_global::<Last>();
-    let at = match needs.iter().position(|need| need.key == last.key) {
-        Some(at) => (at + 1) % needs.len(),
-        None if last.at < needs.len() => last.at,
-        None => 0,
     };
-    let need = &needs[at];
-    cx.set_global(Last {
-        key: need.key.clone(),
+    cx.set_global(Last(Chosen {
+        id: need.key.clone(),
         at,
-    });
+    }));
     need.open(cx);
 }
 

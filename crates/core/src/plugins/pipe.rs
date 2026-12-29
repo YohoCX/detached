@@ -33,6 +33,14 @@ pub(crate) struct RpcCall<'a> {
     pub(crate) gives_way: Option<&'a dyn Fn() -> bool>,
 }
 
+/// `reply` with no secret in the words it refuses with; a result is data and stays.
+pub(super) fn without_secrets<T>(reply: Result<T>, redact: &[String]) -> Result<T> {
+    reply.map_err(|e| match e {
+        Error::Other(text) => Error::Other(crate::processes::redact_str(&text, redact)),
+        e => e,
+    })
+}
+
 impl<'a> RpcCall<'a> {
     pub(crate) fn new(
         method: &'a str,

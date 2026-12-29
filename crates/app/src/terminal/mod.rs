@@ -40,9 +40,9 @@ use gpui_kit::{
 use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind, enter_session, has_terminals, hide_terminal, show_terminal};
 use crate::remote;
-use kernel::calls::{HostedPty, Machine, Scope, ScopeId};
+use kernel::calls::{Machine, Scope, ScopeId};
 use kernel::doc::Doc;
-use kernel::pty::Ptys;
+use kernel::pty::{Ptys, Work};
 use kernel::workspace::Workspace;
 use kit::basis::{row, tiny};
 use kit::controls::{Button, button, dot};
@@ -144,8 +144,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_terminal_below(
         cx,
         dock::TerminalBelow {
-            local_shell_folder: |cwd, cx| local_shell_folder(cwd, false, cx),
-            open_local_below,
+            shell_folder: |cwd, cx| match Workspace::get(cx).scope().id().is_local() {
+                true => local_shell_folder(cwd, false, cx),
+                false => cwd,
+            },
+            open_below,
             catch_up: shared::catch_up,
         },
     );
@@ -227,6 +230,9 @@ impl DocKind for TerminalDocs {
         if let Doc::Terminal { id, cwd, .. } = doc {
             if let Some(s) = docked_session(*id, cx) {
                 return s.read(cx).tab_title(cx).into();
+            }
+            if let Some(Work::Front(Some(name))) = told(doc, cx) {
+                return name.into();
             }
             return folder_title(cwd, cx).into();
         }
@@ -317,23 +323,24 @@ impl DocKind for TerminalDocs {
                 Doc::Terminal { id, .. } => docked_session(*id, cx).cloned(),
                 _ => None,
             });
-        let name = match mounted {
-            Some(s) => (s.read(cx).running()).then(|| s.read(cx).tab_title(cx))?,
+        let work = match mounted {
+            Some(s) => s.read(cx).work(),
             // Not drawn since the app began.
-            None => {
-                let shell = shared::shell_of(doc).filter(HostedPty::is_local)?;
-                let p = Ptys::get(cx).processes(shell.id).filter(|p| p.busy())?;
-                p.in_front()
-                    .unwrap_or_else(|| self.title(doc, None, cx).into())
-            }
+            None => told(doc, cx)?,
         };
-        Some(format!("A foreground command is running in {name}."))
+        let title = self.title(doc, view, cx);
+        match work {
+            Work::Idle => None,
+            Work::Front(_) => Some(format!("A foreground command is running in {title}.")),
+            Work::Behind(job) => Some(format!("{job} runs in the background of {title}.")),
+        }
     }
 
     fn closing_unseen(&self, doc: &Doc, scope: &ScopeId, cx: &mut App) {
         let w = Workspace::get(cx);
         if let Some(shell) = shared::shell_of(doc)
             && let Some(scope) = match shell.is_local() {
+                true if scope.is_local() => Some(Scope::local(scope.workspace.clone())),
                 true => Some(Scope::local(w.local_id().workspace.clone())),
                 false => w.scope_in(scope).cloned(),
             }
@@ -362,6 +369,18 @@ impl DocKind for TerminalDocs {
             });
         }
     }
+}
+
+/// What runs in the shell of a tab: asked of this machine, else as last told.
+fn told(doc: &Doc, cx: &App) -> Option<Work> {
+    let shell = shared::shell_of(doc)?;
+    let w = Workspace::get(cx);
+    if !shell.is_local() {
+        return kernel::pty::told(w.scope().id(), &shell, cx);
+    }
+    let here = Ptys::get(cx).processes(shell.id).filter(|p| p.busy());
+    here.map(|p| Work::Front(p.in_front()))
+        .or_else(|| kernel::pty::told(w.local_id(), &shell, cx))
 }
 
 struct UnavailableTerminal {

@@ -17,7 +17,7 @@ pub fn archive(window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     match at_work(&scope, &set, cx) {
         None => archive_now(set, window, cx),
-        Some(why) => provision::ask_to_stop(scope, set, why, cx),
+        Some(why) => provision::ask_to_stop(scope, set, why, window, cx),
     }
 }
 

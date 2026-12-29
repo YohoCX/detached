@@ -153,20 +153,20 @@ pub struct TrustSetting {
 }
 
 impl TrustSetting {
-    pub fn untrusted() -> Self {
-        Self::default()
+    pub fn normalized(self) -> Self {
+        let remote = (self.remote)
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty() && r != "origin");
+        Self { remote, ..self }
     }
 
-    pub fn normalized(self) -> Self {
-        if self.trusted {
-            let remote = self
-                .remote
-                .map(|r| r.trim().to_owned())
-                .filter(|r| !r.is_empty() && r != "origin");
-            Self { remote, ..self }
-        } else {
-            Self::untrusted()
+    fn with(mut self, part: TrustPart) -> Self {
+        match part {
+            TrustPart::Trusted(on) => self.trusted = on,
+            TrustPart::Forks(on) => self.forks = on,
+            TrustPart::Remote(remote) => self.remote = remote,
         }
+        self
     }
 
     pub fn from_mark(mark: &Mark) -> Self {
@@ -402,6 +402,15 @@ impl Effective {
     }
 }
 
+/// One thing of a `TrustSetting`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustPart {
+    Trusted(bool),
+    Forks(bool),
+    Remote(Option<String>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DefaultEdit {
@@ -409,6 +418,7 @@ pub enum DefaultEdit {
     WorkGoes(Goes),
     Check(Option<CheckSpec>),
     Trust(TrustSetting),
+    TrustPart(TrustPart),
     SkillsAgents(bool),
     SkillsToggle { key: String, on: bool },
 }
@@ -420,6 +430,7 @@ pub enum ExceptionEdit {
     WorkGoes(Option<Goes>),
     Check(Option<CheckException>),
     Trust(Option<TrustSetting>),
+    TrustPart(TrustPart),
     SkillsDefault,
     SkillsAgents(bool),
     SkillsToggle { key: String, on: bool },
@@ -453,10 +464,6 @@ impl<'a, P: AsRef<Path> + ?Sized> From<(&'a str, &'a P)> for At<'a> {
     }
 }
 
-fn covers(entry: &Path, target: &Path) -> bool {
-    target.starts_with(entry)
-}
-
 /// The checkout that holds `path` and the main one of its repository, both real.
 fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
     let path = norm(path);
@@ -471,7 +478,7 @@ fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
 
 /// The real path `at` as the workspace's list of repositories spells it.
 fn listed(w: &Workspace, at: &Path) -> Option<String> {
-    if (w.excluded_repos.iter()).any(|ex| covers(&norm(Path::new(ex)), at)) {
+    if crate::knowledge::excluded(w, at) {
         return None;
     }
     w.folders.iter().find_map(|f| {

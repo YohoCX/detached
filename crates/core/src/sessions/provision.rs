@@ -10,6 +10,7 @@ mod lifecycle;
 mod restart;
 pub use assembly::{Assembly, ProposedWorktree, assemble, assembly_repositories, preview_assembly};
 use journal::{ProvisionJournal, find_expected};
+pub(super) use lifecycle::release_all_gone;
 pub use lifecycle::{
     FinishOutcome, FinishPreview, archive, cleanup_preview, drop_member, finish_preview,
     finish_session, remove, remove_checked, resume,
@@ -317,6 +318,7 @@ fn pending_member(
             .provider
             .as_ref()
             .map(crate::plugins::Plugin::provider),
+        busy: false,
     }
 }
 
@@ -406,8 +408,7 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
         if set.members[i].stage == Stage::Ready && override_branch.is_none() {
             let member = &mut set.members[i];
             repository(core, job.ws, &member.repo)?;
-            if matches!(fs::symlink_metadata(&member.path), Err(e) if e.kind() == ErrorKind::NotFound)
-            {
+            if !present(Path::new(&member.path)) {
                 member.stage = Stage::Removed;
                 dirty = true;
             }
@@ -493,6 +494,9 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
             Stage::Install => MemberState::InstallFailed,
             _ => MemberState::CopyFailed,
         };
+        if !member.base_sha.is_empty() {
+            member.comparison_base = Some(member.base_here(&core.env()));
+        }
         let ready = member.stage == Stage::Ready;
         save(&journal, &set)?;
         (set, ready)
@@ -567,10 +571,15 @@ fn provision_one(
         if stage == Stage::Removed {
             worktree::sha(&core.env(), repo, &format!("refs/heads/{branch}"))?;
             worktree::check_branch(core, repo, branch)?;
+            if let Some(aside) = worktree::put_aside(path)? {
+                let name = aside.display();
+                steps.report(&format!("What was left in its folder is in {name}"))?;
+            }
         } else if managed_path(core, &info, branch)? != path {
             return Err(Error::Other("The managed worktree path changed".into()));
         }
         worktree::check_managed_destination(core, Path::new(&info.folder), path)?;
+        super::free_branch(core, Some(job.id), repo, branch)?;
         let head = worktree::add(
             core,
             worktree::Add {

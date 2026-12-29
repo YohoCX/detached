@@ -115,11 +115,7 @@ impl MrPage {
             return;
         };
         let start = line_comment(is_gitlab(m), f, [&r.base, &r.start, &r.head], line, other);
-        let queueable = !is_gitlab(m)
-            && self
-                .pending_review
-                .as_ref()
-                .is_none_or(|r| !r.attempted && r.matches(m));
+        let queueable = !is_gitlab(m) && self.pending_review.as_ref().is_none_or(|r| r.matches(m));
         let page = cx.weak_entity();
         let key = DraftKey::Line {
             path: f.path.clone(),
@@ -151,6 +147,7 @@ impl MrPage {
             .iter()
             .filter(|_| !moved)
             .filter_map(|v| v.read(cx).thread().filter(|t| on_file(t, f)).cloned())
+            .filter(|t| t.position.as_ref().is_some_and(|p| p.line > 0))
             .collect();
         let at: Vec<_> = on.iter().filter_map(|t| t.position.clone()).collect();
         self.zones = views(mem::take(&mut self.zones), on, true, &links, cx);

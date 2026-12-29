@@ -6,15 +6,16 @@ mod suggest;
 
 use std::path::PathBuf;
 
-use detached_core::backend::Part;
+use detached_core::backend::{Chip, Part};
 use detached_core::error::Result as CoreResult;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, ImageFormat,
+    App, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths, ImageFormat,
     InteractiveElement, IntoElement, ParentElement, Styled, Task, Window, deferred, div,
 };
 use kernel::blocking;
 use kernel::calls::Attachment;
+use kernel::chat::{Chat, KeptPart};
 use kit::basis::small;
 use kit::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Paste};
 use kit::patterns::{Composer, Sent, composer};
@@ -34,6 +35,30 @@ const IMAGES: [ImageFormat; 4] = [
     ImageFormat::Gif,
     ImageFormat::Webp,
 ];
+
+/// The files of a message that was sent, from the copies its machine kept.
+pub(super) fn read_files(
+    chat: &Entity<Chat>,
+    chips: Vec<Chip>,
+    cx: &mut App,
+) -> Task<Vec<Attached>> {
+    let chat = chat.read(cx);
+    let paths: Vec<_> = chips.iter().filter_map(|c| c.saved.clone()).collect();
+    let read = match crate::chat::route(chat.scope(), cx) {
+        Some(scope) if !paths.is_empty() => {
+            scope.chat_attachments(cx, paths, chat_scoped_repos(chat, cx))
+        }
+        _ => Task::ready(Ok(vec![])),
+    };
+    cx.spawn(async move |_| {
+        let mut read = read.await.unwrap_or_default().into_iter();
+        let files = chips.into_iter().map(|chip| {
+            let file = chip.saved.as_ref().and_then(|_| read.next());
+            Attached::sent(&chip, file.and_then(Result::ok))
+        });
+        files.collect()
+    })
+}
 
 impl ChatView {
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -60,18 +85,53 @@ impl ChatView {
         session.is_some_and(|s| s.read(cx).stopping())
     }
 
-    /// Whether the open session's agent is known to take no images; before it opens, it is not.
+    /// Whether the agent taking the next message is known to take no images.
     pub(super) fn takes_no_images(&self, cx: &App) -> bool {
-        let session = self.session.read(cx).current();
-        session.is_some_and(|s| s.read(cx).version.is_some() && !s.read(cx).images)
+        self.session.read(cx).takes_no_images(cx)
     }
 
     /// Reads the files off the UI thread and holds them beside the composer.
     pub(super) fn attach(&mut self, paths: Vec<PathBuf>, host_paths: bool, cx: &mut Context<Self>) {
+        let reading = |p: &PathBuf| Attached::reading(p, host_paths);
+        let chips: Vec<_> = paths.iter().map(reading).collect();
+        let ids = chips.iter().map(|a| a.id).collect();
+        self.attached.extend(chips);
+        self.read(ids, paths, host_paths, cx);
+    }
+
+    /// Reads again the files whose reading ended with the view that began it.
+    pub(super) fn read_on(&mut self, cx: &mut Context<Self>) {
+        let unread = self.attached.iter().filter(|a| a.reading);
+        let (ids, copies): (Vec<_>, Vec<_>) = unread
+            .filter_map(|a| Some((a.id, KeptPart::new(&a.part, Some(a.saved.clone()?)))))
+            .unzip();
+        if !ids.is_empty() {
+            self.read_again(ids, copies, cx);
+        }
+        for there in [true, false] {
+            let unread = self.attached.iter().filter(|a| a.reading);
+            let unread = unread.filter(|a| a.saved.is_none() && a.there == there);
+            let (ids, paths): (Vec<_>, Vec<_>) = unread
+                .filter_map(|a| Some((a.id, a.source.clone()?)))
+                .unzip();
+            if !ids.is_empty() {
+                self.read(ids, paths, there, cx);
+            }
+        }
+    }
+
+    fn read(
+        &mut self,
+        ids: Vec<usize>,
+        paths: Vec<PathBuf>,
+        host_paths: bool,
+        cx: &mut Context<Self>,
+    ) {
         let chat = self.session.read(cx);
         let local_upload = chat.is_mirror() && !host_paths;
         let scope = if chat.is_mirror() && host_paths {
             let Some(scope) = crate::chat::route(chat.scope(), cx) else {
+                self.attached.retain(|a| !ids.contains(&a.id));
                 kernel::activity::say("Host workspace is unavailable", true, cx);
                 return;
             };
@@ -80,9 +140,6 @@ impl ChatView {
             None
         };
         let repos = chat_scoped_repos(chat, cx);
-        let chips: Vec<_> = paths.iter().map(|p| Attached::reading(p)).collect();
-        let ids: Vec<_> = chips.iter().map(|a| a.id).collect();
-        self.attached.extend(chips);
         let job = if let Some(scope) = scope {
             scope.chat_attachments(cx, paths, repos)
         } else {
@@ -97,7 +154,11 @@ impl ChatView {
             let mut a = Attached::loaded(file);
             if local_upload && let Part::File { path, text } = &mut a.part {
                 if text.is_none() {
-                    a.note = Some("Attach a text file or image from this computer".into());
+                    let note = match a.size > kernel::calls::TEXT_MAX {
+                        true => "Over 100 KB: too big to send to another machine",
+                        false => "Attach a text file or image from this computer",
+                    };
+                    a.note = Some(note.into());
                 }
                 *path = path.file_name().map(PathBuf::from).unwrap_or_default();
             }
@@ -152,12 +213,9 @@ impl ChatView {
     }
 
     fn unattach(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.attached.len();
         self.attached.retain(|a| a.id != id);
-        if self.attached.len() != before {
-            self.focus(window, cx);
-            self.composer_changed(cx);
-        }
+        self.focus(window, cx);
+        self.composer_changed(cx);
     }
 
     pub(crate) fn attach_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
@@ -170,9 +228,6 @@ impl ChatView {
 
     /// Puts pasted text `i` back into the input at the cursor.
     fn expand(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if i >= self.pasted.len() {
-            return;
-        }
         let text = self.pasted.remove(i);
         self.input.update(cx, |s, cx| s.replace(text, window, cx));
         self.focus(window, cx);

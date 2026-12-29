@@ -20,6 +20,7 @@ mod tag;
 mod toggle;
 
 pub use crate::basis::tip;
+pub(crate) use button::once;
 pub use button::{Button, button, icon_button, search_button};
 pub(crate) use checkbox::tick;
 pub use checkbox::{Checkbox, checkbox};

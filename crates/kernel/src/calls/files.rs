@@ -262,7 +262,7 @@ pub(super) fn save(
 
 pub(super) fn edit_settings(edit: FileSettingsEdit, cx: &App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
-    blocking::run(cx, move || {
+    blocking::save(cx, move || {
         match edit {
             FileSettingsEdit::Hidden { pattern, add } => files::change_hidden(&core, pattern, add)?,
             FileSettingsEdit::HideName(name) => files::hide(&core, &name)?,
@@ -550,7 +550,7 @@ mod tests {
         let _read = host.update(|cx| serve_local(cx, pipe));
         assert!(matches!(
             executor.block_test(read).unwrap().data,
-            FileData::Content(Content::Text { text }) if text == "edited\n"
+            FileData::Content(Content::Text { text, .. }) if text == "edited\n"
         ));
 
         fs::write(&file, "host changed\n").unwrap();
@@ -654,7 +654,7 @@ mod tests {
                 assert!(dir[0].ignored);
                 assert!(matches!(
                     text.await.unwrap().data,
-                    FileData::Content(Content::Text { text }) if text == "after\n"
+                    FileData::Content(Content::Text { text, .. }) if text == "after\n"
                 ));
                 assert!(
                     matches!(image.await.unwrap().data, FileData::Image(bytes) if bytes == svg.as_bytes())

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use detached_core::backend::Part;
+use detached_core::backend::{Chip, Part};
 use gpui_kit::{Entity, Global};
 use kernel::calls::{Attachment, IMAGE_MAX, ScopeId};
 use kernel::chat::KeptPart;
@@ -30,6 +30,8 @@ pub(super) struct Attached {
     pub(super) outside: bool,
     /// Still being read.
     pub(super) reading: bool,
+    /// The path is one of the chat's machine, not of this computer.
+    pub(super) there: bool,
     /// Why Send refuses it.
     pub(super) note: Option<String>,
 }
@@ -52,6 +54,7 @@ impl Attached {
             size,
             outside: false,
             reading: false,
+            there: false,
             note,
         }
     }
@@ -61,13 +64,14 @@ impl Attached {
     }
 
     /// The chip a file shows while it is read.
-    pub(super) fn reading(path: &Path) -> Self {
+    pub(super) fn reading(path: &Path, there: bool) -> Self {
         let part = Part::File {
             path: path.into(),
             text: None,
         };
         Attached {
             reading: true,
+            there,
             ..Self::restored(part)
         }
     }
@@ -80,6 +84,28 @@ impl Attached {
             saved: part.saved.clone(),
             ..Self::restored(part.unread())
         }
+    }
+
+    /// A file of a message that was sent; `file` is what was read of its copy.
+    pub(super) fn sent(chip: &Chip, file: Option<Attachment>) -> Self {
+        // `Image 1`, or `File 2 · notes.txt`.
+        let name = chip.name.split(" · ").last().unwrap_or_default();
+        let Some(file) = file else {
+            return Attached {
+                reading: false,
+                note: Some("It could not be read. Attach it again.".into()),
+                ..Self::reading(Path::new(name), false)
+            };
+        };
+        let mut a = Self::loaded(file);
+        if let Part::File {
+            path,
+            text: Some(_),
+        } = &mut a.part
+        {
+            *path = name.into();
+        }
+        a
     }
 
     pub(super) fn loaded(file: Attachment) -> Self {

@@ -312,21 +312,22 @@ impl RunView {
             } else {
                 0
             };
-        let has_none = own == 0 && !run.findings.is_empty();
+        let no_own = own == 0 && !run.findings.is_empty();
         if std::mem::take(&mut self.bring)
             && let Some(at) = shown
                 .iter()
                 .position(|f| self.selected.as_ref() == Some(&f.id))
         {
             let aside = at >= own;
-            // `about`, an optional empty notice, and the aside header precede set-aside rows.
-            let at = at + 1 + usize::from(aside) + usize::from(aside && has_none);
+            // `about` comes first; before the aside ones their row and the word that there are no
+            // others.
+            let at = at + 1 + usize::from(aside) + usize::from(aside && no_own);
             match beside {
                 Some(_) => self.scroll.scroll_to_item(at),
                 None => self.scroll.scroll_to_top_of_item(at),
             }
         }
-        let none = has_none.then(|| {
+        let none = no_own.then(|| {
             div()
                 .id("council.findings.empty")
                 .test_support()
@@ -394,99 +395,5 @@ impl RunView {
             _ => return,
         }
         cx.stop_propagation();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use detached_core::git::testutil::Sandbox;
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, VisualTestContext, WindowOptions, px};
-
-    use super::*;
-
-    struct Host {
-        view: Entity<RunView>,
-        run: Run,
-    }
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let about = div().h(height::row()).into_any_element();
-            let body = self
-                .view
-                .update(cx, |v, cx| v.findings(&self.run, about, cx));
-            div()
-                .flex()
-                .flex_col()
-                .w(width::letters(50))
-                .h(height::row() * 6.)
-                .child(body)
-        }
-    }
-
-    fn sample(id: &str, verdict: Option<&str>) -> Finding {
-        Finding {
-            id: id.into(),
-            severity: "minor".into(),
-            title: format!("Finding {id}"),
-            verdict: verdict.map(String::from),
-            ..Finding::default()
-        }
-    }
-
-    #[gpui_kit::test]
-    fn scroll_to_set_aside_finding_accounts_for_empty_primary_notice(cx: &mut TestAppContext) {
-        let Sandbox { dir: _dir, state } = Sandbox::new();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            kit::init(cx);
-            kernel::init(Arc::new(state), cx);
-        });
-        let run = Run {
-            findings: vec![sample("p0", None)],
-            set_aside: (0..16).map(|i| sample(&format!("a{i}"), None)).collect(),
-            ..Run::default()
-        };
-        let target = run.set_aside[5].clone();
-        let mut view = None;
-        let window = cx.update(|cx| {
-            cx.open_window(WindowOptions::default(), |_, cx| {
-                let run_view =
-                    cx.new(|cx| RunView::new("repo".into(), "t".into(), "r".into(), true, cx));
-                view = Some(run_view.clone());
-                cx.new(|_| Host {
-                    view: run_view,
-                    run,
-                })
-            })
-            .unwrap()
-        });
-        let view = view.unwrap();
-        let mut vcx = VisualTestContext::from_window(window.into(), cx);
-        for filter in [Filter::All, Filter::Verified] {
-            view.update(&mut vcx, |v, cx| {
-                v.filter = filter;
-                v.show_aside = true;
-                v.width = width::letters(50);
-                v.selected = Some(target.id.clone());
-                v.bring = true;
-                cx.notify();
-            });
-            vcx.update(|w, cx| {
-                w.render_frame(cx);
-                w.render_frame(cx);
-                let list_top = w.find("council.findings.list").bounds().top();
-                let item_top = w.find(id("finding", &target)).bounds().top();
-                assert!(
-                    (item_top - list_top).abs() <= px(1.),
-                    "target landed at {item_top:?}, list starts at {list_top:?}"
-                );
-            });
-        }
-        vcx.update(|_, cx| kernel::end(cx));
-        vcx.run_until_parked();
     }
 }

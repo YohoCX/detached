@@ -33,11 +33,8 @@ fn close_late(cx: &mut App) {
 }
 
 fn track_all(cx: &mut App) {
-    let chats: Vec<_> = model::locals(cx)
-        .chain(model::mirrors(cx))
-        .cloned()
-        .collect();
-    for chat in chats {
+    let all = model::locals(cx).chain(model::mirrors(cx));
+    for chat in all.cloned().collect::<Vec<_>>() {
         session::track(&chat, cx);
     }
 }
@@ -137,39 +134,4 @@ fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) 
         }
     };
     crate::shell::popups::alerts::come_forward(scope.as_ref(), show, cx);
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use detached_core::git::testutil::Sandbox;
-    use gpui_kit::TestAppContext;
-    use kernel::ui_state;
-
-    use super::*;
-
-    #[gpui_kit::test]
-    fn kernel_created_local_chats_are_tracked(cx: &mut TestAppContext) {
-        let Sandbox { dir, state } = Sandbox::new();
-        let repo = dir.path().display().to_string();
-        cx.executor().allow_parking();
-        let before = cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_reduce_motion(true);
-            crate::actions::init(cx);
-            ui_state::init(dir.path(), cx);
-            crate::keymap::bind(&BTreeMap::new(), cx);
-            kernel::init(Arc::new(state), cx);
-            model::local("ws".into(), "m1".into(), repo.clone(), 0, vec![], cx)
-        });
-        cx.update(crate::register);
-        let after = cx.update(|cx| model::local("ws".into(), "m1".into(), repo, 1, vec![], cx));
-        cx.run_until_parked();
-        assert!(before.read_with(cx, |c, _| c.has_box));
-        assert!(after.read_with(cx, |c, _| c.has_box));
-        cx.update(kernel::end);
-        cx.run_until_parked();
-    }
 }

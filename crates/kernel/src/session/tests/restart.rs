@@ -1,6 +1,7 @@
 //! What a chat has yet to do when the app closes.
 
-use detached_core::backend::{ChipKind, Part, Prompt};
+use detached_core::backend::{ChipKind, Prompt};
+use detached_core::chat_index;
 
 use super::renew::{chat_in, current, done, send};
 use super::*;
@@ -120,6 +121,11 @@ fn closed_with_a_queue(f: &Fixture, chat: &Entity<Chat>, cx: &mut TestAppContext
     done(chat, cx);
     is_at_work(chat, cx);
     assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    restart_known(f, chat, cx)
+}
+
+/// `restart` once the conversation has its place in the index.
+fn restart_known(f: &Fixture, chat: &Entity<Chat>, cx: &mut TestAppContext) -> String {
     let id = current(chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
     wait_until(cx, |_| {
         let index = detached_core::chat_index::index(&f.core);
@@ -383,71 +389,376 @@ fn a_waiting_chat_reopens_after_its_tab_was_reused(cx: &mut TestAppContext) {
     let chat = chat_in(&f, Mode::Auto, cx);
     let at = detached_core::os::now_ms() / 1000 + 600;
     send(&chat, &format!("limited-until {at}"), cx);
-    wait_until(cx, |cx| {
-        let run = chat.read(cx).current().unwrap();
-        run.read(cx).resume_at == Some(at * 1000)
-    });
+    let waits = move |chat: &Entity<Chat>, cx: &App| {
+        let run = chat.read(cx).current();
+        run.is_some_and(|s| s.read(cx).resume_at == Some(at * 1000))
+    };
+    wait_until(cx, |cx| waits(&chat, cx));
     assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
     let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
-    wait_until(cx, |_| {
-        detached_core::chat_index::index(&f.core)
-            .get(&id)
-            .is_some_and(|e| e.home.is_some())
-    });
-    let home = detached_core::chat_index::index(&f.core)
-        .get(&id)
-        .and_then(|e| e.home.clone())
-        .unwrap();
-    // Another conversation takes tab 0, clearing `id`'s `home.tab`.
-    detached_core::chat_index::place(&f.core, "other-tab-0", &f.repo, home).unwrap();
 
-    // First restart: tab 0 restores before `open_waiting` finishes and must not clobber `id`.
-    restart(&chat, cx);
-    let tab0 = restored(&f, cx);
-    let reopened_chat = |cx: &App| {
-        chat::locals(cx)
-            .find(|c| c.read(cx).conversation(cx) == Some(id.as_str()))
-            .cloned()
+    // Another conversation takes its number, and first is on screen after the restart, then not.
+    let mut chat = chat;
+    for (other, shown) in [("one", true), ("two", false)] {
+        let number = chat.read_with(cx, |c, _| c.number);
+        let home = || chat_index::index(&f.core).remove(&id)?.home;
+        wait_until(cx, |_| home().is_some_and(|h| h.tab == Some(number)));
+        chat_index::place(&f.core, other, &f.repo, home().unwrap()).unwrap();
+        restart(&chat, cx);
+        let instead = shown.then(|| restored(&f, cx));
+        let reopened = |cx: &App| {
+            chat::locals(cx)
+                .find(|c| c.read(cx).shows(&id, cx))
+                .cloned()
+        };
+        wait_until(cx, |cx| reopened(cx).is_some_and(|c| waits(&c, cx)));
+        chat = cx.read(reopened).unwrap();
+        cx.read(|cx| assert_eq!(chat.read(cx).queued(cx), ["say later"]));
+        if let Some(instead) = instead {
+            assert!(instead.read_with(cx, |c, cx| c.queued(cx).is_empty()));
+        }
+    }
+}
+
+fn stop(chat: &Entity<Chat>, cx: &mut TestAppContext) {
+    chat.update(cx, |c, cx| c.stop(cx));
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Stopped);
+}
+
+fn picture(text: &str) -> Prompt {
+    Prompt {
+        text: text.into(),
+        parts: vec![Part::Image {
+            mime: "image/png".into(),
+            data: vec![1],
+        }],
+        ..Prompt::default()
+    }
+}
+
+/// What the box of `chat` gets, as the page takes it.
+fn box_gets(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Prompt {
+    wait_until(cx, |cx| chat.read(cx).has_returned());
+    chat.update(cx, |c, cx| c.take_returned(cx)).unwrap()
+}
+
+#[gpui::test]
+fn a_message_to_a_conversation_open_elsewhere_comes_back_to_the_box(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let elsewhere = open(&f, Kind::Chat, cx);
+    turn(&elsewhere, "say hello", cx);
+    let id = elsewhere.read_with(cx, |s, _| s.id.clone().unwrap());
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, cx| {
+        c.has_box = true;
+        c.open_past(&adapters::CLAUDE, id, cx);
+    });
+    assert!(chat.update(cx, |c, cx| c.send(picture("say lost"), cx)));
+    let back = box_gets(&chat, cx);
+    assert_eq!((&*back.text, back.parts.len()), ("say lost", 1));
+}
+
+#[gpui::test]
+fn what_a_stop_gives_back_waits_for_the_box_over_a_restart(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    is_at_work(&chat, cx);
+    for message in [picture("say one"), picture("")] {
+        assert!(chat.update(cx, |c, cx| c.queue(message, cx)));
+    }
+    stop(&chat, cx);
+    is_at_work(&chat, cx);
+    assert!(chat.update(cx, |c, cx| c.queue("say two", cx)));
+    stop(&chat, cx);
+    wait_until(cx, |_| copies(&f) == 2);
+
+    restart_known(&f, &chat, cx);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    cx.update(|cx| chat::restore(&chat, cx));
+    let back = box_gets(&chat, cx);
+    assert_eq!((&*back.text, back.parts.len()), ("say one\n\nsay two", 2));
+    let key = chat.read_with(cx, |c, _| c.ui_key("chat.queue"));
+    assert!(cx.read(|cx| ui_state::value(&key, cx).is_none()));
+}
+
+#[gpui::test]
+fn without_a_box_what_a_stop_gives_back_waits_in_the_queue(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    is_at_work(&chat, cx);
+    assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    stop(&chat, cx);
+    assert_eq!(cx.read(|cx| queue(&chat, cx)[0].text.clone()), "say later");
+    assert!(!cx.read(|cx| chat.read(cx).busy(cx)));
+
+    let run = current(&chat, cx);
+    let key = run.read_with(cx, |s, _| s.queue[0].queue_key);
+    run.update(cx, |s, cx| s.edit_queue(key, QueueEdit::Send, cx));
+    wait_until(cx, |cx| said(&chat, "later", cx));
+}
+
+#[gpui::test]
+fn a_steer_and_a_stop_lose_nothing(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    is_at_work(&chat, cx);
+    assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    send(&chat, "say now", cx);
+    let run = current(&chat, cx);
+    let going = run.read_with(cx, |s, _| s.queue.iter().map(|s| s.queue_key).max());
+    run.update(cx, |s, cx| {
+        s.edit_queue(going.unwrap(), QueueEdit::Send, cx)
+    });
+    assert!(run.read_with(cx, |s, _| s.is_steering()));
+    chat.update(cx, |c, cx| c.stop(cx));
+    cx.run_until_parked();
+    let key = chat.read_with(cx, |c, _| c.ui_key("chat.queue"));
+    let kept = cx.read(|cx| ui_state::value(&key, cx).unwrap().to_string());
+    // An agent that took it before the stop has it in the chat.
+    let now = |i: &Item| matches!(i, Item::User(text) if text == "say now");
+    let has = run.read_with(cx, |s, _| s.items.iter().any(now));
+    assert!(kept.contains("say later"), "{kept}");
+    assert!(kept.contains("say now") != has, "{kept}");
+}
+
+#[gpui::test]
+fn a_chat_begun_with_a_file_alone_comes_back(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    assert!(chat.update(cx, |c, cx| c.send(picture(""), cx)));
+    done(&chat, cx);
+    chat.read_with(cx, |c, cx| {
+        assert!(c.conversation(cx).is_some());
+        assert_eq!(c.topic(cx), Some("image.png"));
+    });
+    let id = restart_known(&f, &chat, cx);
+
+    let chat = restored(&f, cx);
+    chat.read_with(cx, |c, cx| {
+        assert_eq!(c.conversation(cx), Some(id.as_str()))
+    });
+}
+
+/// Takes the last of what waits out of the queue and writes `text` over it.
+fn change(chat: &Entity<Chat>, text: &str, cx: &mut TestAppContext) {
+    let key = current(chat, cx).read_with(cx, |s, _| s.queue.back().unwrap().queue_key);
+    chat.update(cx, |c, cx| {
+        assert!(c.take_queued(key, cx));
+        c.edit_text(text.into(), cx);
+    });
+}
+
+#[gpui::test]
+fn a_message_that_is_changed_outlives_the_app_once_with_its_files(cx: &mut TestAppContext) {
+    for prompt in [picture("say later"), picture(""), "say later".into()] {
+        let f = boot_fake(cx, Fake::Claude);
+        let chat = chat_in(&f, Mode::Ask, cx);
+        is_at_work(&chat, cx);
+        assert!(chat.update(cx, |c, cx| c.queue(prompt.clone(), cx)));
+        change(&chat, "say changed", cx);
+        wait_until(cx, |_| copies(&f) == prompt.parts.len());
+
+        restart(&chat, cx);
+        let chat = restored(&f, cx);
+        wait_until(cx, |cx| !queue(&chat, cx).is_empty());
+        let queue = chat.read_with(cx, |_, cx| queue(&chat, cx));
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].text, "say changed");
+        assert_eq!(queue[0].parts, prompt.parts);
+    }
+}
+
+#[gpui::test]
+fn a_stop_gives_back_what_is_changed_and_nothing_goes(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    is_at_work(&chat, cx);
+    for text in ["say one", "say two"] {
+        assert!(chat.update(cx, |c, cx| c.queue(text, cx)));
+    }
+    change(&chat, "say changed", cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    stop(&chat, cx);
+    assert_eq!(box_gets(&chat, cx).text, "say one\n\nsay changed");
+    chat.update(cx, |c, cx| {
+        assert!(c.editing(cx).is_none());
+        c.put_back_edited(cx);
+        assert!(!c.busy(cx));
+    });
+}
+
+#[gpui::test]
+fn a_removed_message_that_cannot_wait_again_comes_to_the_box_whole(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    is_at_work(&chat, cx);
+    let prompt = Prompt {
+        text: "say later".into(),
+        parts: vec![Part::File {
+            path: "/notes.txt".into(),
+            text: Some("notes".into()),
+        }],
+        ..Prompt::default()
     };
-    wait_until(cx, |cx| reopened_chat(cx).is_some());
-    let reopened = cx.read(reopened_chat).unwrap();
-    wait_until(cx, |cx| {
-        reopened.read(cx).current().is_some_and(|s| {
-            let s = s.read(cx);
-            s.state == State::Idle && s.resume_at == Some(at * 1000)
-        })
+    let key = chat.update(cx, |c, cx| {
+        assert!(c.queue(prompt.clone(), cx));
+        let key = c.current().unwrap().read(cx).queue[0].queue_key;
+        c.edit_queue(key, QueueEdit::Remove, cx).unwrap();
+        c.terminal = true;
+        assert!(c.edit_queue(key, QueueEdit::Restore, cx).is_err());
+        c.removed_to_box(key, cx);
+        key
     });
-    assert!(tab0.read_with(cx, |c, cx| c.queued(cx).is_empty()));
-    assert_eq!(
-        reopened.read_with(cx, |c, cx| c.queued(cx).join("")),
-        "say later"
-    );
+    let back = chat.update(cx, |c, cx| c.take_returned(cx)).unwrap();
+    assert_eq!((back.text, back.parts), (prompt.text, prompt.parts));
+    chat.update(cx, |c, cx| c.removed_to_box(key, cx));
+    assert!(!chat.read_with(cx, |c, _| c.has_returned()));
+}
 
-    // Second restart: tab 1 is reused and not restored, so `open_waiting` moves the queue itself.
-    let slot = reopened.read_with(cx, |c, _| c.number);
-    wait_until(cx, |_| {
-        detached_core::chat_index::index(&f.core)
-            .get(&id)
-            .and_then(|e| e.home.as_ref())
-            .and_then(|h| h.tab)
-            == Some(slot)
+#[gpui::test]
+fn what_waits_for_its_owner_is_changed_and_removed_without_being_sent(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    is_at_work(&chat, cx);
+    assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    stop(&chat, cx);
+    wait_until(cx, |cx| queue(&chat, cx).len() == 1);
+    change(&chat, "say changed", cx);
+    let key = chat.update(cx, |c, cx| {
+        c.put_back_edited(cx);
+        c.current().unwrap().read(cx).queue[0].queue_key
     });
-    let home = detached_core::chat_index::index(&f.core)
-        .get(&id)
-        .and_then(|e| e.home.clone())
-        .unwrap();
-    detached_core::chat_index::place(&f.core, "other-tab-1", &f.repo, home).unwrap();
-    restart(&reopened, cx);
-    wait_until(cx, |cx| reopened_chat(cx).is_some());
-    let again = cx.read(reopened_chat).unwrap();
-    wait_until(cx, |cx| {
-        again.read(cx).current().is_some_and(|s| {
-            let s = s.read(cx);
-            s.state == State::Idle && s.resume_at == Some(at * 1000)
-        })
+    chat.update(cx, |c, cx| {
+        c.edit_queue(key, QueueEdit::Remove, cx).unwrap();
+        c.edit_queue(key, QueueEdit::Restore, cx).unwrap();
+        assert!(!c.busy(cx));
     });
-    assert_eq!(
-        again.read_with(cx, |c, cx| c.queued(cx).join("")),
-        "say later"
-    );
+    let queue = chat.read_with(cx, |_, cx| queue(&chat, cx));
+    assert_eq!(queue, [Prompt::from("say changed")]);
+}
+
+#[gpui::test]
+fn a_message_that_was_not_heard_before_a_crash_goes_again_on_restart(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "say hello", cx);
+    done(&chat, cx);
+    send(&chat, "lost once; say Refunds go", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    chat.update(cx, |c, cx| c.restart(cx));
+    wait_until(cx, |cx| said(&chat, "Refunds go", cx));
+}
+
+#[gpui::test]
+fn what_is_said_again_in_the_same_words_is_not_taken_for_heard(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    // The log of some agents does not say where a turn ends.
+    let before = [Item::User("continue".into()), Item::Text("Done".into())];
+    s.update(cx, |s, _| {
+        *s.items = before.to_vec();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(!again.is_heard(&s.items));
+        s.items.push(Item::User("continue".into()));
+        assert!(again.is_heard(&s.items));
+
+        // The first one stands there without an answer, as after an error.
+        let ended = Item::PastTurn(Default::default());
+        let unanswered = [ended.clone(), Item::User("continue".into())];
+        *s.items = unanswered.to_vec();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(!again.is_heard(&unanswered));
+
+        // The conversation was made shorter since.
+        *s.items = [&before[..], &before[..]].concat();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(again.is_heard(&unanswered));
+        assert!(!again.is_heard(&[ended]));
+
+        *s.items = before.to_vec();
+        s.history = s.items.len();
+        s.discard_replayed();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(!again.is_heard(&before));
+    });
+}
+
+#[gpui::test]
+fn a_file_alone_is_known_by_its_name(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    let picture = |name: &str| {
+        let mut prompt = picture("");
+        prompt.chips = vec![prompt.parts[0].chip().named(Some(name.into()))];
+        prompt
+    };
+    s.update(cx, |s, _| {
+        *s.items = vec![Item::Attached(picture("Image 1").chips())];
+        s.items.push(Item::PastTurn(Default::default()));
+        let sent = s.to_give(picture("Image 2").into());
+        s.items.push(Item::Attached(picture("Image 3").chips()));
+        assert!(!sent.is_heard(&s.items));
+        s.items.push(Item::Attached(picture("Image 2").chips()));
+        assert!(sent.is_heard(&s.items));
+    });
+}
+
+#[gpui::test]
+fn what_was_stopped_does_not_go_again_after_a_crash(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    s.update(cx, |s, cx| {
+        s.prompt("unheard once; say one".into(), cx);
+    });
+    let once = f.dir.path().join("claude-config/once");
+    wait_until(cx, |_| once.exists());
+    s.update(cx, |s, cx| {
+        assert_eq!(s.unheard().count(), 1);
+        s.cancel(cx);
+        s.close(End::Crashed("gone".into()), cx);
+        assert_eq!(s.unheard().count(), 0);
+    });
+}
+
+#[gpui::test]
+fn a_message_that_the_next_agent_got_after_a_crash_is_not_given_back(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    send(&chat, "say hello", cx);
+    done(&chat, cx);
+    let run = current(&chat, cx);
+    chat.update(cx, |c, cx| {
+        c.send("say Refunds go", cx);
+        // Before the snapshots of the turn are taken.
+        run.update(cx, |s, cx| s.close(End::Crashed("gone".into()), cx));
+        c.restart(cx);
+    });
+    wait_until(cx, |cx| said(&chat, "Refunds go", cx));
+    cx.run_until_parked();
+    chat.read_with(cx, |c, _| assert!(!c.has_returned()));
+}
+
+#[gpui::test]
+fn receipts_are_kept_until_the_chat_is_closed(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    let from_afar = |text: &str, receipt: &str| Submission::new(text.into(), Some(receipt.into()));
+    chat.update(cx, |c, cx| {
+        c.submit(from_afar("say hello", "one"), cx).ok().unwrap()
+    });
+    done(&chat, cx);
+    chat.read_with(cx, |c, cx| {
+        assert!(ui_state::has(&c.ui_key("chat.heard"), "one", cx));
+        assert!(ui_state::value(&c.ui_key("chat.queue"), cx).is_none());
+    });
+    cx.update(|cx| chat::close(&chat, cx));
+    chat.read_with(cx, |c, cx| {
+        assert!(ui_state::value(&c.ui_key("chat.heard"), cx).is_none());
+    });
 }

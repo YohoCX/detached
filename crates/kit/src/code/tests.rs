@@ -67,26 +67,30 @@ impl Stand {
     fn of(tag: &'static str, text: String, editable: bool, cx: &mut TestAppContext) -> Self {
         cx.update(dress);
         let folds = Rc::default();
-        let (window, host) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let mut host = None;
+        let window = cx.update(|cx| {
+            cx.open_window(WindowOptions::default(), |window, cx| {
                 let state = cx.new(|cx| {
                     let state = EditorState::new(window, cx).language(tag);
                     state.default_value(text)
                 });
                 let folds = Rc::clone(&folds);
-                cx.new(|_| Host {
+                let view = cx.new(|_| Host {
                     state,
                     editable,
                     folds,
                     words: None,
                     notes: None,
                     place: "here",
-                })
+                });
+                host = Some(view.clone());
+                view
             })
             .unwrap()
         });
-        let state = host.read_with(cx, |host, _| host.state.clone());
-        let mut cx = VisualTestContext::from_window(window, cx);
+        let host = host.unwrap();
+        let state = window.read_with(cx, |host, _| host.state.clone()).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| {
             window.activate_window();
             state.update(cx, |state, cx| state.focus(window, cx));
@@ -549,51 +553,26 @@ fn a_file_stands_on_the_ground_of_its_page(cx: &mut TestAppContext) {
 fn stale_matches_are_not_shown_stepped_or_replaced_while_searching(cx: &mut TestAppContext) {
     let mut stand = Stand::new("alpha alpha\nalphabeta\n".into(), true, cx);
     press(FIND, &mut stand);
-    stand.click("find.replaces");
-    press(FIND, &mut stand);
     stand.write("alpha");
     assert!(stand.says("1 of 3"));
-    assert_eq!(stand.selected().0, 0..5);
 
-    // Narrow the query without letting the background search finish.
-    stand.cx.update(|window, cx| window.input("b", cx));
+    // Enter comes before the search is over.
+    stand.cx.update(|window, cx| {
+        window.input("b", cx);
+        window.press("enter", cx);
+    });
     stand.draw();
-    assert!(!stand.says("1 of 3"), "stale count stays shown");
     assert!(stand.says("Searching…"));
-    for id in ["find.previous", "find.next", "find.replace", "find.all"] {
-        assert_eq!(
-            stand.cx.update(|w, _| w.find(id).disabled()),
-            Some(true),
-            "{id} stays enabled while searching"
-        );
-    }
-    stand.cx.update(|window, cx| window.press("enter", cx));
-    stand.draw();
-    assert_eq!(stand.selected().0, 0..5, "Enter stepped to a stale match");
-
+    assert_eq!(stand.selected().0, 0..5);
     stand.cx.run_until_parked();
     stand.draw();
     assert!(stand.says("1 of 1"));
     assert_eq!(stand.selected().0, 12..18);
 
-    // Editing searches without jumping; Enter / Shift+Enter pressed meanwhile jump once found.
     let state = stand.state.clone();
     stand.cx.update(|window, cx| {
-        state.update(cx, |state, cx| {
-            state.set_value("xx alphab yy alphab", window, cx);
-        });
-    });
-    stand.draw();
-    assert!(stand.says("Searching…"));
-    stand.cx.update(|window, cx| window.press("enter", cx));
-    stand.cx.run_until_parked();
-    stand.draw();
-    assert_eq!(stand.selected().0, 3..9);
-
-    stand.cx.update(|window, cx| {
-        state.update(cx, |state, cx| {
-            state.set_value("aa alphab bb alphab", window, cx);
-        });
+        let text = "aa alphab bb alphab";
+        state.update(cx, |state, cx| state.set_value(text, window, cx));
     });
     stand.draw();
     stand

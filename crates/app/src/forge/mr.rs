@@ -141,6 +141,8 @@ mod tests {
             has_conflicts: false,
             blocking: None,
             merge_methods: vec![],
+            squash: false,
+            delete_source_branch: false,
             can_delete_source_branch: false,
             auto_merge: false,
             pipeline: None,

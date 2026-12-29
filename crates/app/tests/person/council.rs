@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
+use detached_core::council;
 use detached_core::git::testutil::Sandbox;
+use gpui_kit::Role;
+use gpui_kit::test::ElementSnapshot;
 
 use crate::common;
 use crate::common::mission::{Topic, topic};
@@ -53,10 +56,41 @@ everywhere!(
             sb.git(&topic.trees[1], &["checkout", "-qb", "sums"]);
         });
         me.press("Retry payments");
+        // The sheet starts with the first repository that is known to have changes.
+        me.sees("2 repositories, 2 files");
         me.press("Start a Council");
         me.press_by("What to review", "api");
+        // The page behind has a control called "web" too.
+        let menu = |e: &ElementSnapshot| e.role() == Some(Role::Menu);
+        me.comes_to("no menu opens", |look| look.things.iter().any(menu));
         me.press_by("api", "web");
         me.comes_to("the branch stayed", |look| look.buttons("sums") == 1);
+    }
+);
+
+everywhere!(
+    a_council_compares_with_the_main_branch_of_the_repository,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            for step in [
+                "branch -qm main trunk",
+                "update-ref refs/remotes/origin/trunk trunk",
+                "remote set-head origin trunk",
+            ] {
+                sb.git(&topic.repos[0], &step.split(' ').collect::<Vec<_>>());
+            }
+            topic.seed.projects[0].default_branch = "trunk".into();
+            topic.forge.reset(topic.seed.clone());
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.press("Add a tool");
+        me.press("Council");
+        me.press("Start");
+        me.comes_to("trunk was not found", |look| look.buttons("trunk") == 1);
+        me.sees_no("Not a valid object name");
     }
 );
 
@@ -150,6 +184,22 @@ everywhere!(what_a_council_found_is_put_off_and_dismissed, |place| {
     me.press_tab("Review · retry");
     me.press("Reopen");
     me.sees("new · open");
+});
+
+everywhere!(a_next_round_pressed_twice_begins_once, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("new · open");
+    me.press("Add a tool");
+    me.press("Council");
+    me.press("retry · 1 round");
+    me.press_again_at_once("Next round");
+    me.sees("Against the round before");
+    me.comes_to_rest();
+    let round = council::run::dir(&me.sb.state, &topic.trees[0], "retry", "any").unwrap();
+    let rounds = std::fs::read_dir(round.parent().unwrap()).unwrap();
+    assert_eq!(rounds.count(), 2);
 });
 
 everywhere!(a_finding_leads_to_its_code, |place| {

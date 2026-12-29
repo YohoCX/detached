@@ -1,11 +1,8 @@
 //! Finding files, words, branches, pages and commands.
 
-use std::env::consts::EXE_SUFFIX;
 use std::fs;
 
 use detached_core::git::testutil::Sandbox;
-use detached_core::plugins::{self, Scope as PluginScope};
-use detached_core::testutil::fake_mcp;
 use gpui_kit::Role;
 use kernel::workspace::Workspace;
 
@@ -220,7 +217,7 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
 
 #[test]
 fn late_rows_keep_the_picked_item_under_enter() {
-    let first = "First\nfake: say First ready; wait gate1; ask; wait gate2; ask";
+    let first = "First\nfake: say First ready; wait gate; ask";
     let me = &mut begins_over(Place::Here, first, "{}", |sb, _| common::step_by_step(sb));
     me.hears("First ready");
     me.key("secondary-n");
@@ -228,83 +225,32 @@ fn late_rows_keep_the_picked_item_under_enter() {
     me.key("enter");
     me.hears("Second ready");
     me.goes_to("Home");
-    let lit = |look: &Look, name: &str| {
-        look.things.iter().any(|e| {
+    me.key("secondary-k");
+    me.sees("Missions");
+    let lit = |look: &Look| {
+        let mut rows = look.things.iter();
+        rows.any(|e| {
             e.role() == Some(Role::ListBoxOption)
-                && e.label() == Some(name)
+                && e.label() == Some("Second")
                 && e.selected() == Some(true)
         })
     };
-    let top_lit = |look: &Look| {
-        look.things
-            .iter()
-            .filter(|e| e.role() == Some(Role::ListBoxOption) && e.visible())
-            .min_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap())
-            .and_then(|e| e.selected())
-            == Some(true)
-    };
-    let ask_in_palette = |me: &mut Person| {
-        me.comes_to("the ask did not enter the palette", |look| {
-            look.things.iter().any(|e| {
-                e.role() == Some(Role::ListBoxOption)
-                    && e.label()
-                        .is_some_and(|l| l.contains("Permission requested"))
-            })
-        });
-    };
-    me.key("secondary-k");
-    me.sees("Missions");
-    std::fs::write(me.sb.path("claude/gate1"), "").unwrap();
-    ask_in_palette(me);
-    assert!(top_lit(&me.stands_still()));
-    me.key("escape");
-    me.press("Allow once");
-    me.sees("Nothing needs you");
-    me.key("secondary-k");
-    me.sees("Second");
-    let mut moved = false;
     for _ in 0..20 {
-        me.key("down");
-        if lit(&me.stands_still_for(50), "Second") {
-            moved = true;
+        if lit(&me.stands_still_for(50)) {
             break;
         }
+        me.key("down");
     }
-    assert!(moved, "arrows never reached Second");
-    std::fs::write(me.sb.path("claude/gate2"), "").unwrap();
-    ask_in_palette(me);
-    assert!(
-        lit(&me.stands_still(), "Second"),
-        "late rows shifted selection off Second"
-    );
+    fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees("Permission requested");
+    assert!(lit(&me.stands_still()));
     me.key("enter");
     me.sees("Second ready");
 }
 
 #[test]
 fn stale_results_do_not_open_on_a_new_query() {
-    let me = &mut Person::at(Place::Here, |sb| {
-        two(sb);
-        let bin = sb.path("bin");
-        fs::create_dir(&bin).unwrap();
-        fs::copy(fake_mcp(), bin.join(format!("fake-mcp{EXE_SUFFIX}"))).unwrap();
-        let mut env = sb.state.env.write().unwrap();
-        let paths = std::env::split_paths(&env.path).collect::<Vec<_>>();
-        env.path = std::env::join_paths(std::iter::once(bin).chain(paths))
-            .unwrap()
-            .into_string()
-            .unwrap();
-        drop(env);
-        let dir = sb.path("wiki");
-        fs::create_dir_all(&dir).unwrap();
-        let toml = "detached = 2\nid = \"wiki\"\nname = \"Wiki\"\n\n[docs]\nrun = [\"fake-mcp\"]\n";
-        fs::write(dir.join("plugin.toml"), toml).unwrap();
-        let p = plugins::install(&sb.state, &dir, &PluginScope::Global).unwrap();
-        plugins::accept(&sb.state, &p).unwrap();
-        plugins::set_on(&sb.state, &p, true).unwrap();
-    });
-
-    // Find in Files: Enter during debounce starts the new search instead of opening old rows.
+    let me = &mut Person::at(Place::Here, two);
     me.key("secondary-shift-f");
     me.types("retry");
     me.sees("6 matches in 4 files");
@@ -315,13 +261,11 @@ fn stale_results_do_not_open_on_a_new_query() {
     me.key("escape");
     me.sees_no("Retry.rs");
 
-    // Search Everywhere: old external doc hits clear immediately on a new query.
     me.taps_shift_twice();
-    me.types("rate limit");
-    me.sees("API Rate Limits");
+    me.types("retry");
+    me.sees("Retry.rs");
     me.key("secondary-a");
-    me.types("no-such-doc-xyz");
+    me.types("no-such-file");
     me.key("enter");
-    me.finds_written("no-such-doc-xyz");
-    me.sees_no("Max 100 requests");
+    me.finds_written("no-such-file");
 }

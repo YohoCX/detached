@@ -52,6 +52,8 @@ struct ActiveHook {
 struct Hooks {
     fired_pipelines: CapMap<(String, String, String, u64), (), DEDUP_CAP>,
     seen_mrs: CapMap<(String, String, u64), SeenMr, DEDUP_CAP>,
+    /// Those whose `mr.opened` has run: a list may bring a request before its maker hears of it.
+    opened_mrs: CapMap<(String, String, u64), (), DEDUP_CAP>,
     mr_primed: CapMap<(String, bool), (), DEDUP_CAP>,
     mr_max_seen: CapMap<(String, String), u64, DEDUP_CAP>,
     fired_finishes: CapMap<String, (), DEDUP_CAP>,

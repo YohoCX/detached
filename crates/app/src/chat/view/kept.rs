@@ -30,6 +30,8 @@ pub(super) struct Kept {
 pub(super) struct Sent {
     /// None for a draft that made room for a returned message.
     pub(super) receipt: Option<String>,
+    #[serde(default)]
+    pub(super) now: bool,
     pub(super) text: String,
     pub(super) pasted: Vec<String>,
     pub(super) files: Vec<KeptPart>,
@@ -88,7 +90,7 @@ pub(super) fn keep_copy(a: &mut Attached, cx: &mut App) -> Option<KeptPart> {
         if whole {
             let (part, to) = (a.part.clone(), draft_file(cx));
             a.saved = Some(to.clone());
-            let saved = blocking::run(cx, move || save_part(part, &to));
+            let saved = blocking::save(cx, move || save_part(part, &to));
             kernel::spawn(cx, async move |cx| {
                 if let Err(e) = saved.await {
                     let e = format!("Could not keep a file of your draft: {e}");
@@ -179,7 +181,12 @@ impl ChatView {
         }
     }
 
-    fn read_again(&mut self, ids: Vec<usize>, files: Vec<KeptPart>, cx: &mut Context<Self>) {
+    pub(super) fn read_again(
+        &mut self,
+        ids: Vec<usize>,
+        files: Vec<KeptPart>,
+        cx: &mut Context<Self>,
+    ) {
         let read = blocking::run(cx, move || {
             let gone = |_| "Its copy is gone. Attach it again.".to_string();
             let files = files.into_iter();

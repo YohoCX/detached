@@ -7,7 +7,7 @@ use detached_core::sessions::acceptance::{Action, Outcome, Row, Selection};
 use detached_core::types::{DeleteResult, RemoteBranch};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{App, AsyncApp, Entity, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
@@ -142,7 +142,8 @@ pub(super) fn run_edit(
     let scope_id = scope.id().clone();
     crate::spawn_window(window, cx, async move |cx| {
         let done = done.await;
-        cx.update(|window, cx| {
+        let app: &mut AsyncApp = cx;
+        app.update(|cx| {
             state.update(cx, |s, cx| {
                 s.busy = false;
                 s.refresh(cx);
@@ -151,12 +152,18 @@ pub(super) fn run_edit(
             if !scope_id.is_local() {
                 invalidate::status_in(cx, &scope_id, &repo).detach();
             }
+        });
+        let why = done.as_ref().err().map(|e| e.to_string());
+        let told = cx.update(|window, cx| {
             then(done, window, cx);
             if let Some(next) = state.update(cx, |s, _| s.next.pop_front()) {
                 next(window, cx);
             }
-        })
-        .ok();
+        });
+        if let (Err(_), Some(why)) = (told, why) {
+            let app: &mut AsyncApp = cx;
+            app.update(|cx| kernel::activity::say(why, true, cx));
+        }
     })
     .detach();
 }
@@ -234,8 +241,9 @@ pub(super) fn set_upstream(
 
 pub(super) fn delete_remote(
     state: &Entity<BranchState>,
-    b: &RemoteBranch,
-    full: &str,
+    b: RemoteBranch,
+    asks: bool,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let (scope, repo) = {
@@ -245,13 +253,23 @@ pub(super) fn delete_remote(
     let Some(repo) = repo else {
         return;
     };
-    let (remote, name, full) = (b.remote.clone(), b.name.clone(), full.to_string());
+    let (remote, name) = (b.remote.clone(), b.name.clone());
+    let full = format!("{remote}/{name}");
     let activity = Activity::global(cx);
-    let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
+    let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name, asks });
     let state = state.downgrade();
-    kernel::spawn(cx, async move |cx| {
+    crate::spawn_window(window, cx, async move |cx| {
         let done = done.await;
         state.update(cx, |s, cx| s.refresh(cx)).ok();
+        if let Ok(BranchResult::Deleted(DeleteResult::NotMerged { commits })) = done {
+            let ask = |window: &mut Window, cx: &mut App| {
+                if let Some(state) = state.upgrade() {
+                    sheets::remote_not_merged(state, b, commits, window, cx);
+                }
+            };
+            _ = cx.update(ask);
+            return;
+        }
         activity.update(cx, |a, cx| match done {
             Ok(_) => a.say(format!("Deleted {full} on the remote"), false, cx),
             Err(e) => {

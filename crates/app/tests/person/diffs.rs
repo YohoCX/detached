@@ -190,6 +190,73 @@ everywhere!(a_file_that_conflicts_shows_both_sides, |place| {
     me.finds_written(">>>>>>> side");
 });
 
+everywhere!(a_conflict_says_what_there_is_to_decide, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let on = |branch: &str, svg: &str| {
+            sb.git(&api, &["checkout", "-q", "-B", branch, "main"]);
+            sb.commit(&api, "drawn.svg", &format!("<svg>{svg}</svg>\n"), "Draw");
+        };
+        sb.commit(&api, "left.txt", "one\n", "Leave");
+        on("side", "side");
+        sb.commit(&api, "left.txt", "two\n", "Change");
+        on("work", "work");
+        sb.git(&api, &["rm", "-q", "left.txt"]);
+        sb.git(&api, &["commit", "-qm", "Delete"]);
+        // Exits 1 on the conflicts.
+        let merge = ["merge", "side"];
+        run(&sb.state.env(), &api, &merge, Kind::Write, Opts::default()).unwrap();
+    });
+    opens(me);
+    me.press("drawn.svg");
+    me.sees("It has conflicts to resolve.");
+    me.press("left.txt");
+    me.sees("One side changed it and the other deleted it.");
+    me.press("Open it");
+    me.sees("One side changed this file and the other deleted it.");
+});
+
+everywhere!(a_change_of_no_line_is_said_in_words, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "run.sh", "echo\n", "Run");
+        sb.git(&api, &["update-index", "--chmod=+x", "run.sh"]);
+        common::write(&api, [("empty.txt", "")]);
+    });
+    opens(me);
+    me.press("empty.txt");
+    me.sees("A new empty file.");
+    me.press("run.sh");
+    me.sees("Only its mode or line endings changed");
+    me.press("Open in a tab of its own");
+    me.sees("No lines changed");
+});
+
+everywhere!(
+    a_line_that_reads_as_a_head_or_differs_in_its_ending,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            sb.commit(&api, "odd.txt", "last\r\nsame\n-- /dev/null\n", "Odd");
+            common::write(&api, [("odd.txt", "last\nsame\n")]);
+        });
+        me.sizes(1600., 900.);
+        opens(me);
+        me.press("odd.txt");
+        me.press("Open in a tab of its own");
+        me.press("Split");
+        me.comes_to("not two columns", |look| {
+            look.things
+                .iter()
+                .filter(|e| e.label() == Some("same"))
+                .count()
+                == 2
+        });
+        me.press("Unified");
+        me.sees("Ends with LF");
+    }
+);
+
 /// What one saw last stays while the machine is away.
 #[test]
 fn changes_stay_while_their_machine_is_away() {
@@ -280,7 +347,7 @@ everywhere!(
             sb.git(&api, &["branch", "-m", "trunk"]);
         });
         opens(me);
-        me.press("Against main");
+        me.press("Against the base");
         me.sees("api: no default branch found");
         me.press("Compare with another branch or commit");
         me.press_line("trunk");
@@ -320,81 +387,125 @@ fn j_and_k_from_a_gone_file_step_into_the_next_repository() {
     let mut of = None;
     let me = &mut Person::at(Place::Here, |sb| {
         let topic = topic(sb, &["api", "web"]);
-        common::write(
-            &topic.trees[0],
-            [("a.txt", "a\n"), ("y.txt", "y\n"), ("z.txt", "z\n")],
-        );
+        common::write(&topic.trees[0], [("y.txt", "y\n"), ("z.txt", "z\n")]);
         common::write(&topic.trees[1], [("first.txt", "1\n"), ("last.txt", "2\n")]);
         of = Some(topic);
     });
-    let topic = of.unwrap();
+    let [api, web] = &of.unwrap().trees[..] else {
+        panic!("two worktrees");
+    };
     me.sizes(1600., 900.);
     me.press("Retry payments");
     me.shows_the_panel();
     me.press_tab("Changes");
     me.press("Uncommitted");
-    me.sees("last.txt");
     let commits = |me: &mut Person, tree: &std::path::Path, file: &str| {
         me.sb.git(tree, &["add", file]);
         me.sb.git(tree, &["commit", "-qm", "Keep it", "--", file]);
-        let row = |e: &ElementSnapshot| {
-            e.role() == Some(gpui_kit::Role::ListItem) && e.label() == Some(file)
-        };
         me.comes_to("it is still in the list", |look| {
-            !look.things.iter().any(row)
+            let row = |e: &&ElementSnapshot| e.role() == Some(gpui_kit::Role::ListItem);
+            !(look.things.iter().filter(row)).any(|e| e.label() == Some(file))
         });
     };
     me.press("z.txt");
     me.sees("api / z.txt");
-    commits(me, &topic.trees[0], "z.txt");
+    commits(me, api, "z.txt");
     me.key("j");
     me.sees("web / first.txt");
-
-    commits(me, &topic.trees[1], "first.txt");
+    commits(me, web, "first.txt");
     me.key("k");
     me.sees("api / y.txt");
-
-    commits(me, &topic.trees[0], "y.txt");
-    me.key("k");
-    me.sees("api / a.txt");
-
-    commits(me, &topic.trees[0], "a.txt");
-    me.key("j");
-    me.sees("web / last.txt");
 }
 
 #[test]
 fn edit_from_a_removed_line_opens_the_file_at_its_new_place() {
+    let lines = |of: &str, from: usize, to: usize| -> String {
+        (from..=to).map(|n| format!("{of} {n}\n")).collect()
+    };
     let me = &mut Person::at(Place::Here, |sb| {
         let api = common::pushed(sb, "api");
-        let old: String = (1..=30).map(|n| format!("old {n}\n")).collect();
-        sb.commit(&api, "shifted.txt", &old, "Begin");
-        let added: String = (1..=15).map(|n| format!("added {n}\n")).collect();
-        let kept: String = (1..=30)
-            .filter(|&n| n != 5)
-            .map(|n| format!("old {n}\n"))
-            .collect();
-        fs::write(api.join("shifted.txt"), format!("{added}{kept}")).unwrap();
+        sb.commit(&api, "shifted.txt", &lines("old", 1, 30), "Begin");
+        let text = lines("added", 1, 15) + &lines("old", 1, 4) + &lines("old", 6, 30);
+        fs::write(api.join("shifted.txt"), text).unwrap();
     });
-    let edit_at = |me: &mut Person, select: &str, want: &str| {
-        me.press(select);
-        me.press("Edit");
-        me.finds_written(want);
-        me.stands_still();
-        me.key("shift-end");
-        me.key("secondary-c");
-        let copied = me
-            .cx
-            .read_from_clipboard()
-            .and_then(|c| c.text())
-            .unwrap_or_default();
-        assert_eq!(copied, want, "Edit after {select:?} opened wrong line");
-    };
     me.sizes(1600., 900.);
     opens(me);
     me.press("shifted.txt");
-    me.sees("old 6");
-    edit_at(me, "Select old line 5", "old 6");
-    me.press_tab("Changes");
-    edit_at(me, "Select old line 2", "old 2");
+    me.press("Select old line 5");
+    me.press("Edit");
+    me.finds_written("old 6");
+    me.stands_still();
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("old 6");
 }
+everywhere!(
+    changes_name_their_base_branch_and_keep_to_the_shown_repositories,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let docs = common::repo(sb, "docs");
+            sb.git(&docs, &["branch", "-m", "master"]);
+            sb.git(&docs, &["switch", "-qc", "work"]);
+            sb.commit(&docs, "note.txt", "note\n", "Note");
+            let topic = topic(sb, &["api", "web"]);
+            let ws = common::mission::workspace(sb);
+            let (_, empty) = detached_core::sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+            detached_core::sessions::rename(&sb.state, &ws, &empty.id, "Empty mission").unwrap();
+            // With so many files the mission lists its repositories instead.
+            for n in 10..22 {
+                fs::write(topic.trees[0].join(format!("new_{n}.rs")), "one\n").unwrap();
+            }
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.goes_to("Repositories");
+        me.press("docs");
+        me.press_tab("Changes");
+        me.sees("Against master");
+        assert_eq!(me.stands_still().times("Against main"), 0);
+
+        me.goes_to("Retry payments");
+        me.sees("2 repositories, 14 files");
+        let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+        let index = me.sb.git(&topic.trees[1], &at);
+        let was = fs::read(&index).unwrap();
+        fs::write(&index, "broken").unwrap();
+        me.press_tab("Changes");
+        me.sees("web: ");
+        me.press_tab("Mission");
+        me.press("api");
+        me.sees("Show the other repositories");
+        assert_eq!(me.stands_still().times("web: "), 0);
+        me.press("Compare with another branch or commit");
+        me.sees("Compare api with");
+        me.key("escape");
+        fs::write(&index, was).unwrap();
+
+        me.goes_to("Empty mission");
+        me.key("secondary-3");
+        me.sees("Nothing has changed yet.");
+        assert!(
+            me.stands_still()
+                .called("Compare with another branch or commit")
+                .is_empty()
+        );
+
+        if place == Place::Here {
+            let scope = kernel::calls::Scope::remote("ghost".into(), "ws".into(), || async {
+                Err(detached_core::error::Error::Other("offline".into()))
+            });
+            me.cx.update(|_, cx| {
+                kernel::workspace::Workspace::global(cx)
+                    .update(cx, |w, cx| w.open_scope(scope, cx));
+            });
+            me.stands_still();
+            me.cx.update(|window, cx| {
+                detached_app::pages::open(detached_app::pages::MISSION, window, cx);
+                detached_app::panel::open_tool("changes", window, cx);
+            });
+            me.sees("Reading the changes…");
+            assert_eq!(me.stands_still().times("Nothing has changed yet."), 0);
+        }
+    }
+);

@@ -3,11 +3,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use detached_core::api;
 use detached_core::error::{Error, Result};
 use detached_core::sessions::Workset;
 use detached_core::state::{AppState, Cancel};
 use detached_core::types::MrFilter;
+use detached_core::{api, chat_index};
 use futures::channel::mpsc;
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, select};
 use futures::{SinkExt, Stream, StreamExt, stream};
@@ -28,15 +28,37 @@ use crate::update;
 use crate::workset::load;
 use crate::workspace::Workspace;
 
+/// Begins at once what changes only the app's own settings, so the quit waits for it. Another call comes back.
+pub(super) fn keep(
+    call: Call,
+    scope: &ScopeId,
+    cx: &App,
+) -> std::result::Result<Task<Result<Reply>>, Box<Call>> {
+    Ok(match call {
+        Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
+        Call::EditSettings(edit) if !edit.is_of_account() => settings::edit(edit, cx),
+        Call::EditEnv(edit) => {
+            let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
+            blocking::save(cx, move || {
+                crate::secrets::edit(&core, &ws, edit).map(|()| Reply::Written)
+            })
+        }
+        call => return Err(Box::new(call)),
+    })
+}
+
 pub(super) fn dispatch_write(
     call: Call,
     scope: &ScopeId,
     remote: bool,
     cx: &mut App,
 ) -> Task<Result<Reply>> {
+    let call = match keep(call, scope, cx) {
+        Ok(done) => return done,
+        Err(call) => *call,
+    };
     match call {
         Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
-        Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
         call @ (Call::EditPlugin(_)
         | Call::PluginFileKeep { .. }
@@ -49,12 +71,6 @@ pub(super) fn dispatch_write(
         Call::EditAgents(edit) => crate::agents::edit(edit, cx),
         Call::OpenAgentTerminal { cwd, id, install } => {
             crate::agents::open_terminal(cwd, id, install, scope, cx)
-        }
-        Call::EditEnv(edit) => {
-            let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
-            blocking::run(cx, move || {
-                crate::secrets::edit(&core, &ws, edit).map(|()| Reply::Written)
-            })
         }
         Call::EditFinish(edit) => {
             let core = crate::core(cx).clone();
@@ -121,7 +137,7 @@ pub(super) fn dispatch_write(
         Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
         Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
         Call::RetitleChat { id, title } => {
-            let done = crate::session::retitle(id, title, cx);
+            let done = crate::session::retitle(id, title, chat_index::retitle, cx);
             cx.spawn(async move |_| done.await.map(|_| Reply::Written))
         }
         call @ (Call::StartCouncil(_)
@@ -558,6 +574,10 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
             let ws = (!workspace.is_empty()).then_some(workspace.as_str());
             detached_core::skills::Skills::load_in(core, ws, repo.as_deref()).map(Reply::Skills)
         }
+        Call::Docs { repo } => Ok(Reply::Docs(detached_core::docs::Docs::load(
+            &core.env(),
+            Path::new(&repo),
+        ))),
         Call::EnvOverrides { checkout } => {
             crate::secrets::overrides(core, workspace, &checkout).map(Reply::EnvOverrides)
         }

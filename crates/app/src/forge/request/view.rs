@@ -232,7 +232,7 @@ impl Render for Form {
         let create = button("mr.submit", "Create")
             .main()
             .busy(self.pending)
-            .disabled(!self.ready(cx))
+            .grey(self.lacks(cx))
             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
         let name = match several {
             true => "New merge requests",

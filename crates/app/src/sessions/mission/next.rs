@@ -9,6 +9,8 @@ pub(in crate::sessions) enum Checks {
     None,
     /// Not read yet.
     Unread,
+    /// The server did not answer.
+    Unknown,
     Running {
         done: usize,
         total: usize,
@@ -29,6 +31,8 @@ pub(in crate::sessions) enum At {
     },
     /// Changed, and its server did not say whether it has a merge request.
     Unread,
+    /// Nothing tells what it changed.
+    Uncompared,
     Open {
         checks: Checks,
         conflict: bool,
@@ -86,7 +90,7 @@ fn act(at: &At) -> Option<Act> {
         At::Unchanged => return None,
         At::Changed { hosted: true, .. } => Act::Open,
         At::Changed { .. } => Act::Ready,
-        At::Unread => Act::Blocked,
+        At::Unread | At::Uncompared => Act::Blocked,
         At::Open { conflict: true, .. } => Act::Resolve,
         At::Open {
             checks: Checks::Failed(_),
@@ -98,6 +102,10 @@ fn act(at: &At) -> Option<Act> {
         } => Act::Run,
         At::Open { review: true, .. } => Act::Review,
         At::Open {
+            checks: Checks::Unknown,
+            ..
+        }
+        | At::Open {
             blocked: Some(_), ..
         } => Act::Blocked,
         At::Open { .. } => Act::Ready,
@@ -185,6 +193,14 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
                 blocked: Some(why), ..
             },
         ) => place(capitalize(why)),
+        (
+            Act::Blocked,
+            At::Open {
+                checks: Checks::Unknown,
+                ..
+            },
+        ) => place("The checks could not be read".into()),
+        (Act::Blocked, At::Uncompared) => place("The changes could not be read".into()),
         (Act::Blocked, _) => place("Merge requests could not be read".into()),
         (
             Act::Ready,
@@ -247,6 +263,10 @@ mod tests {
             one(At::Unread),
             is("Merge requests could not be read", Act::Blocked)
         );
+        assert_eq!(
+            one(At::Uncompared),
+            is("The changes could not be read", Act::Blocked)
+        );
         let running = Checks::Running { done: 3, total: 8 };
         assert_eq!(
             one(open(running)),
@@ -288,6 +308,10 @@ mod tests {
         assert_eq!(
             one(open(Checks::Unread)),
             is("Reading the checks", Act::Run)
+        );
+        assert_eq!(
+            one(open(Checks::Unknown)),
+            is("The checks could not be read", Act::Blocked)
         );
         assert_eq!(one(At::Merged), is("Merged", Act::Finish));
         let unpushed = At::Unpushed {

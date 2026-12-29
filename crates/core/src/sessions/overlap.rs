@@ -8,7 +8,7 @@ use crate::git::{diff, log, merge_tree, status};
 use crate::state::AppState;
 use crate::types::Side;
 
-use super::{ComparisonBase, Member, read_worksets, real};
+use super::{ComparisonBase, Member, Placed, read_worksets, real};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Overlap {
@@ -33,16 +33,9 @@ struct MemberInfo {
     paths: HashSet<String>,
 }
 
-#[derive(Clone, Copy)]
-struct Peer<'a> {
-    id: &'a str,
-    workspace: &'a str,
-    name: &'a str,
-    member: &'a Member,
-}
-
 struct Entry<'a> {
-    peer: Peer<'a>,
+    of: &'a Placed,
+    member: &'a Member,
     head: Option<String>,
     dirty: bool,
     paths: HashSet<String>,
@@ -71,37 +64,26 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
     }
     let attached = repos.iter().map(|r| real(Path::new(r))).collect();
     let (sets, _) = read_worksets(core, None, attached, false)?;
-    let Some((current_ws, current)) = sets.iter().find(|(_, s)| s.id == session && s.visible())
-    else {
+    let Some(current) = (sets.iter()).find(|(_, s)| s.id == session && s.visible()) else {
         return Ok(vec![]);
     };
     let key = |m: &Member| real(Path::new(&m.repo));
-    let mut by_repo: HashMap<PathBuf, Vec<Peer<'_>>> = HashMap::new();
-    for m in current
+    let mut by_repo: HashMap<PathBuf, Vec<(&Placed, &Member)>> = HashMap::new();
+    for m in (current.1)
         .members
         .iter()
         .filter(|m| m.claims_path() && m.state.usable())
     {
-        by_repo.entry(key(m)).or_default().push(Peer {
-            id: &current.id,
-            workspace: current_ws,
-            name: &current.name,
-            member: m,
-        });
+        by_repo.entry(key(m)).or_default().push((current, m));
     }
-    for (ws, other) in sets.iter().filter(|(_, s)| s.id != session && s.visible()) {
-        for m in other
+    for other in (sets.iter()).filter(|(_, s)| s.id != session && s.visible()) {
+        for m in (other.1)
             .members
             .iter()
             .filter(|m| m.claims_path() && m.state.usable())
         {
             if let Some(group) = by_repo.get_mut(&key(m)) {
-                group.push(Peer {
-                    id: &other.id,
-                    workspace: ws,
-                    name: &other.name,
-                    member: m,
-                });
+                group.push((other, m));
             }
         }
     }
@@ -116,26 +98,28 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
     Ok(warnings)
 }
 
-fn repo_overlaps(env: &Env, members: &[Peer<'_>], warnings: &mut Vec<Overlap>) {
-    let Some(current) = members.first().copied() else {
+fn repo_overlaps(env: &Env, members: &[(&Placed, &Member)], warnings: &mut Vec<Overlap>) {
+    let Some((current, current_member)) = members.first().copied() else {
         return;
     };
-    let current_info = inspect_member(env, current.member);
+    let current_info = inspect_member(env, current_member);
     if current_info.paths.is_empty() {
         return;
     }
     let mut active = vec![Entry {
-        peer: current,
+        of: current,
+        member: current_member,
         head: current_info.head,
         dirty: current_info.dirty,
         paths: current_info.paths,
         rev: None,
     }];
-    for &peer in &members[1..] {
-        let info = inspect_member(env, peer.member);
+    for &(of, member) in &members[1..] {
+        let info = inspect_member(env, member);
         if !info.paths.is_empty() {
             active.push(Entry {
-                peer,
+                of,
+                member,
                 head: info.head,
                 dirty: info.dirty,
                 paths: info.paths,
@@ -147,13 +131,13 @@ fn repo_overlaps(env: &Env, members: &[Peer<'_>], warnings: &mut Vec<Overlap>) {
         return;
     }
 
-    let repo = Path::new(&current.member.repo);
+    let repo = Path::new(&current_member.repo);
     let mut temp = merge_tree::TempObjects::new(env, repo).ok();
     for entry in &mut active {
         entry.rev = match (&entry.head, entry.dirty, temp.as_mut()) {
             (Some(head), false, Some(_)) => Some(head.clone()),
             (Some(head), true, Some(t)) => t
-                .snapshot_worktree(Path::new(&entry.peer.member.path), head)
+                .snapshot_worktree(Path::new(&entry.member.path), head)
                 .ok(),
             _ => None,
         };
@@ -182,7 +166,7 @@ fn repo_overlaps(env: &Env, members: &[Peer<'_>], warnings: &mut Vec<Overlap>) {
         }
     }
 
-    let names: Vec<&str> = active.iter().map(|e| e.peer.name).collect();
+    let names: Vec<&str> = active.iter().map(|e| &*e.of.1.name).collect();
     let order = suggest_merge_order(&names, &hunks);
     for (j, check) in vs_current {
         let (paths, conflicts) = match check {
@@ -193,12 +177,12 @@ fn repo_overlaps(env: &Env, members: &[Peer<'_>], warnings: &mut Vec<Overlap>) {
             PairCheck::Fallback(paths) => (paths, vec![]),
             PairCheck::Clean => continue,
         };
-        let peer = active[j].peer;
+        let (workspace, set) = active[j].of;
         warnings.push(Overlap {
-            repo: current.member.repo.clone(),
-            session: peer.name.to_owned(),
-            session_id: Some(peer.id.to_owned()),
-            workspace: Some(peer.workspace.to_owned()),
+            repo: current_member.repo.clone(),
+            session: set.name.clone(),
+            session_id: Some(set.id.clone()),
+            workspace: Some(workspace.clone()),
             paths,
             conflicts,
             merge_order: order.clone(),

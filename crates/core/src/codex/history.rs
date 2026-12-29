@@ -4,22 +4,19 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::backend::{History, Part, Past, Tool, Update};
+use super::wire;
+use crate::backend::{History, Past, Tool, Update};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 use crate::{chat_index, jsonl, os, proc};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-pub(crate) fn home(core: &AppState) -> Option<PathBuf> {
+pub fn home(core: &AppState) -> Option<PathBuf> {
     let env = core.env();
     let var = proc::parent(&env);
-    var("CODEX_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            var(key).map(PathBuf::from).map(|p| p.join(".codex"))
-        })
+    let dir = |key: &str| var(key).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    dir("CODEX_HOME").or_else(|| Some(dir(home)?.join(".codex")))
 }
 
 pub(crate) fn rollouts(
@@ -221,15 +218,8 @@ fn metadata(
                 row => row?,
             };
             if let Some(message) = user(&row) {
-                title = Some(
-                    message
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(200)
-                        .collect(),
-                );
+                let line = message.lines().map(str::trim).find(|line| !line.is_empty());
+                title = line.map(|line| line.chars().take(200).collect());
                 break;
             }
         }
@@ -260,6 +250,28 @@ fn user(row: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// The message of `row`: in the parts it was `sent` in when those are its own, else its words and
+/// pictures.
+fn said(message: &str, row: &Value, sent: Value) -> Vec<Update> {
+    let mut parts = sent.as_array().cloned().unwrap_or_default();
+    // The agent puts tags of its own around a picture.
+    let tag = |text: &str| text.starts_with("<image") || text == "</image>";
+    parts.retain(|part| !part["text"].as_str().is_some_and(tag));
+    let texts: String = parts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    if texts != message || parts.is_empty() {
+        parts = vec![json!({"type": "text", "text": message})];
+        parts.retain(|_| !message.is_empty());
+        for key in ["images", "local_images"] {
+            let images = row["payload"][key].as_array().into_iter().flatten();
+            parts.extend(images.map(|url| json!({"type": "image", "url": url})));
+        }
+    }
+    wire::message(&parts.into())
+}
+
 pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
     let missing = || Error::Other("The transcript is unavailable.".into());
     let path = rollouts(&home(core).ok_or_else(missing)?, &mut vec![], true, |sid| {
@@ -269,16 +281,15 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
     .ok_or_else(missing)?;
     let mut out = vec![];
     let mut turns = vec![];
+    // The parts of the last message, which come before the row that shows it.
+    let mut sent = Value::Null;
     for row in jsonl::records(open(&path)?) {
         let row = row?;
         let p = &row["payload"];
         if let Some(message) = user(&row) {
             turns.push(out.len());
-            let shown = match Part::chip_of_text(message) {
-                Some(chip) => Update::Attached(vec![chip]),
-                None => Update::User(message.into()),
-            };
-            out.extend([shown, Update::Break]);
+            out.extend(said(message, &row, sent.take()));
+            out.push(Update::Break);
         } else if row["type"] == "event_msg" && p["type"] == "thread_rolled_back" {
             let keep = turns
                 .len()
@@ -289,6 +300,7 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
             }
         } else if row["type"] == "response_item" {
             match p["type"].as_str() {
+                Some("message") if p["role"] == "user" => sent = p["content"].clone(),
                 Some("message") if p["role"] == "assistant" => {
                     let text = p["content"]
                         .as_array()

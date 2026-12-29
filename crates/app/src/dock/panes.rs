@@ -19,7 +19,7 @@ use crate::actions::{self, Registration};
 mod close;
 mod split;
 
-use close::{close, close_half, close_node};
+use close::{close, close_half};
 pub(super) use close::{close_panels, confirm_close, confirm_live, confirm_unsaved};
 pub(crate) use split::open_companion;
 pub(super) use split::{adjust_split, open_beside, stack};
@@ -538,7 +538,10 @@ fn keep(a: &DockArea, id: PanelId, cx: &mut App) {
 }
 
 fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
-    let menu = [
+    let close = item("pane.close", "Close")
+        .keys(crate::keymap::keys_for("pane.close", cx))
+        .on_click(move |w, cx| close_half(Some(node), w, cx));
+    [
         ("Second tool under this one", "pane.splitDown"),
         ("Over the whole window", "pane.maximize"),
     ]
@@ -549,11 +552,8 @@ fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
             actions::dispatch(w, cx, id);
         });
         menu.item(act.keys(crate::keymap::keys_for(id, cx)))
-    });
-    let close = item("pane.close", "Close")
-        .keys(crate::keymap::keys_for("pane.close", cx))
-        .on_click(move |w, cx| close_node(node, w, cx));
-    menu.item(close)
+    })
+    .item(close)
 }
 
 /// What stands at the right of a half's tabs, under an id of its own.
@@ -623,7 +623,7 @@ const ACTIONS: [(&str, Run); 16] = [
     ("pane.maximize", |w, cx| {
         super::toggle_fill(super::Fill::Window, w, cx)
     }),
-    ("pane.close", close_half),
+    ("pane.close", |w, cx| close_half(None, w, cx)),
     ("tab.close", close),
     ("pane.resizeLeft", |w, cx| super::widen(1., w, cx)),
     ("pane.resizeRight", |w, cx| super::widen(-1., w, cx)),

@@ -178,12 +178,12 @@ impl DiffView {
     }
 
     /// The working text with its conflict markers.
-    fn conflicted<'a>(&self, cx: &'a App) -> Option<&'a String> {
+    fn conflicted<'a>(&self, cx: &'a App) -> Option<(&'a String, bool)> {
         match self.patch.read(cx).of.as_ref()? {
             FilePatch::Sides(FileDiff {
-                right: Content::Conflicted { text },
+                right: Content::Conflicted { text, deleted },
                 ..
-            }) => Some(text),
+            }) => Some((text, *deleted)),
             _ => None,
         }
     }
@@ -255,7 +255,7 @@ impl DiffView {
         let all = starts(&patch.changes);
         let on = self.at.and_then(|at| all.iter().position(|l| *l == at));
         match (all.len(), on) {
-            (0, _) => "No changes".into(),
+            (0, _) => "No lines changed".into(),
             (n, Some(ix)) => format!("{} of {n}", ix + 1),
             (n, None) => kit::fmt::count(n, "change", "changes"),
         }
@@ -424,7 +424,7 @@ impl DiffView {
     /// What needs the window: the editor of a conflict, presses on numbers and the keyboard.
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.conflict)
-            && let Some(text) = self.conflicted(cx).cloned()
+            && let Some(text) = self.conflicted(cx).map(|(text, _)| text.clone())
         {
             let code = self
                 .code
@@ -454,7 +454,7 @@ impl DiffView {
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare(window, cx);
-        let conflicted = self.conflicted(cx).is_some();
+        let conflicted = self.conflicted(cx).map(|(_, deleted)| deleted);
         let view = cx.entity();
         div()
             .key_context(keymap::DIFF)
@@ -475,7 +475,7 @@ impl Render for DiffView {
                 }
             })
             .child(self.head(cx))
-            .children(conflicted.then(head::conflicts))
+            .children(conflicted.map(head::conflicts))
             .child(
                 div()
                     .id("diff.body")

@@ -97,6 +97,20 @@ everywhere!(waiting_messages_are_changed_and_moved, |place| {
 });
 
 #[test]
+fn a_changed_message_comes_to_the_box_when_its_agent_is_stopped() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::Here, words, "{}");
+    me.sees("Payments wait");
+    me.types("Refunds too");
+    me.key("enter");
+    me.press("Refunds too");
+    me.types(" and fees");
+    me.press("Stop");
+    me.finds_written("Refunds too and fees");
+    me.sees_no("Edit queued message");
+}
+
+#[test]
 fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
     let words = "Retry payments\nfake: say Payments wait; wait gate";
     let me = &mut begins_to(Place::OtherMachine, words, "{}");
@@ -111,7 +125,7 @@ fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
 }
 
 #[test]
-fn identical_queued_messages_keep_their_own_delivery_and_files() {
+fn identical_queued_messages_keep_their_own_files() {
     let words = "Retry payments\nfake: say Payments wait; wait gate";
     let me = &mut begins_to(Place::OtherMachine, words, "{}");
     me.sees("Payments wait");
@@ -124,12 +138,86 @@ fn identical_queued_messages_keep_their_own_delivery_and_files() {
     me.sees("Image 1");
     me.press_by("Image 1", "Remove");
     me.sees("Removed: Check it");
-    assert_eq!(me.stands_still().times("Not sent"), 0);
-    me.loses_the_line();
     me.press("Undo");
-    me.finds_written("Check it");
     me.sees("Image 1");
 }
+
+#[test]
+
+fn a_change_that_its_machine_does_not_answer_is_not_put_in_the_box() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.says("Refunds too");
+    me.press("Refunds too");
+    me.types(" and fees");
+    me.answers_are_lost(true);
+    me.press("Save");
+    me.sees("The host did not confirm the outcome");
+    me.sees("Edit queued message");
+    me.answers_are_lost(false);
+    me.press("Save");
+    me.sees_no("Edit queued message");
+    me.press("Remove");
+    me.sees("Undo");
+    me.answers_are_lost(true);
+    me.press("Undo");
+    me.stands_still();
+    me.sees("Undo");
+}
+
+#[test]
+fn a_changed_message_that_cannot_go_comes_to_the_box_with_its_files() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.types("Look");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.press("Look");
+    me.types(" here");
+    me.loses_the_line_at("enter");
+    me.finds_written("Look here");
+    me.has_the_line_again();
+    me.goes_to("Retry payments");
+    me.finds_written("Look here");
+    me.press("Remove Image 2");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.press("Stop");
+    me.sees("Not sent");
+    me.sees("You: Look\nimage.png");
+}
+
+everywhere!(
+    a_message_that_failed_is_sent_again_with_its_files,
+    |place| {
+        let me = &mut begins_over(place, TALK, "{}", |sb, _| common::step_by_step(sb));
+        me.sees("Payments wait");
+        me.types("Look\nfake: first death die; parts");
+        me.pastes_a_picture();
+        me.sees_no("Reading");
+        me.key("enter");
+        me.press("Restart");
+        me.sees_no("Restart");
+        me.press("Try again");
+        me.hears("text,text,image:image/png");
+    }
+);
+
+everywhere!(a_message_that_was_sent_is_changed_with_its_files, |place| {
+    let me = &mut begins_to(place, TALK, "{}");
+    me.sees("Payments wait");
+    me.types("Look");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.sees("Attached: Image 1");
+    me.press_by("Look", "Edit");
+    me.finds_written("Look");
+    me.sees("Image 2");
+});
 
 const TALK: &str = "Retry payments\nfake: say Payments wait";
 
@@ -380,3 +468,112 @@ everywhere!(a_notice_covers_no_button_of_the_chat, |place| {
     me.press("Try now");
     me.sees_no("Try now");
 });
+
+everywhere!(what_is_written_while_a_mission_is_prepared_waits, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        std::fs::write(sb.path("repos/api/.git/worktrees"), "").unwrap();
+    });
+    me.press("api");
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.key("enter");
+    me.sees("Could not prepare api: ");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.types("At this");
+    me.key("enter");
+    me.sees("You: At this\nImage 1");
+    me.types("Then this\nfake: say Seen");
+    me.key("enter");
+    me.sees("You: Then this");
+    std::fs::remove_file(me.sb.path("repos/api/.git/worktrees")).unwrap();
+    me.press("Try again");
+    me.hears("Seen");
+});
+
+#[test]
+fn of_two_alike_the_one_that_is_changed_is_changed() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    for n in ["1", "2"] {
+        me.types("Refunds too");
+        me.key("enter");
+        me.sees(n);
+    }
+    me.sees_no("Sending…");
+    me.press_by("2", "Refunds too");
+    me.types(" and fees");
+    me.press("Save");
+    me.sees("Refunds too and fees");
+    me.stands_still();
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("Send now");
+    me.press("Stop");
+    me.sees("Not sent");
+    me.sees_over("You: Refunds too", "You: Refunds too and fees");
+}
+
+#[test]
+fn a_message_the_agent_has_is_not_sent_again_after_its_machine_restarts() {
+    let me = &mut begins_to(Place::OtherMachine, TALK, "{}");
+    me.sees("Payments wait");
+    me.news_is_late();
+    me.goes_to("Retry payments");
+    me.answers_are_lost(true);
+    me.types("Refunds too\nfake: say They go");
+    me.key("enter");
+    me.sees("It may not have arrived");
+    // Its app may read the answer later than the agent gives it.
+    me.over_there(|me| {
+        me.goes_to("Retry payments");
+        me.hears("They go");
+    });
+    me.answers_are_lost(false);
+    me.starts_anew_there();
+    me.goes_to("Retry payments");
+    let once = me.stands_still().times("They go");
+    me.press("Try again");
+    me.sees_no("It may not have arrived");
+    me.sees_no("Sending…");
+    assert_eq!(me.stands_still().times("They go"), once);
+    me.says("fake: say Next");
+    me.hears("Next");
+}
+
+#[test]
+fn a_message_its_machine_lost_in_a_crash_is_sent_again() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.says("Refunds too");
+    me.sees("1");
+    me.sees_no("Sending…");
+    me.crashes_there_without("chat.queue");
+    me.goes_to("Retry payments");
+    me.sees("It may not have arrived");
+    me.press("Try again");
+    me.sees_no("It may not have arrived");
+    me.over_there(|me| me.sees("Refunds too"));
+}
+
+#[test]
+fn a_message_after_one_that_did_not_arrive_stays_in_the_box() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate; say They go";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.calls_are_lost(true);
+    me.says("Refunds too");
+    me.sees("Sending…");
+    me.says("Then this");
+    me.waits(13);
+    me.sees("It may not have arrived");
+    me.calls_are_lost(false);
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.hears("They go");
+    me.stands_still();
+    me.finds_written("Then this");
+    me.sees_no("You: Then this");
+}

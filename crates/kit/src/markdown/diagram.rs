@@ -18,27 +18,11 @@ use crate::tokens::{radius, space};
 
 pub(super) type Diagram = Result<Arc<Image>, SharedString>;
 
-struct Mermaid {
-    start: usize,
-    source: String,
-}
-
 pub(super) fn block(node: &Node, cx: &MarkdownParseContext) -> Option<MarkdownNode> {
     match node {
         Node::Code(c) if c.lang.as_deref() == Some("mermaid") => {
-            let start = node
-                .position()
-                .map_or(0, |at| cx.offset() + at.start.offset);
-            Some(
-                MarkdownNode::new(
-                    "mermaid",
-                    Mermaid {
-                        start,
-                        source: c.value.clone(),
-                    },
-                )
-                .text(c.value.clone()),
-            )
+            let start = node.position().map_or(0, |at| at.start.offset) + cx.offset();
+            Some(MarkdownNode::new("mermaid", (start, c.value.clone())).text(c.value.clone()))
         }
         _ => None,
     }
@@ -92,10 +76,8 @@ pub(super) fn diagram(
     node: &MarkdownNode,
     cx: &mut App,
 ) -> AnyElement {
-    let Some(mermaid) = node.data::<Mermaid>() else {
-        return div().into_any_element();
-    };
-    let (start, source) = (mermaid.start, mermaid.source.clone());
+    let (start, source) = node.data::<(usize, String)>().cloned().unwrap_or_default();
+    let place = div().id(("md.mermaid", start)).w_full();
     let c = colors(cx);
     let (whole, drawn) = this.upgrade().map_or((false, None), |m| {
         let m = m.read(cx);
@@ -107,34 +89,28 @@ pub(super) fn diagram(
             this.update(cx, |m, cx| m.draw(source, c, cx)).ok();
         });
     }
-    let body = if let Some((_, Ok(image))) = drawn {
-        div()
+    if let Some((_, Ok(image))) = drawn {
+        let picture = div()
             .id("md.diagram")
             .test_support()
             .aria_label("Diagram")
             .flex()
             .justify_center()
-            .child(img(image).max_w(relative(1.)))
-            .into_any_element()
-    } else {
-        let fault = drawn.and_then(|(_, d)| d.err());
-        column()
-            .gap(space::XS)
-            .child(
-                div()
-                    .id("md.diagram.source")
-                    .test_support()
-                    .p(space::MD)
-                    .rounded(radius::CARD)
-                    .bg(c.code)
-                    .child(code(source).wraps()),
-            )
-            .children(fault.map(|e| code(e).tone(Tone::Bad).wraps()))
-            .into_any_element()
-    };
-    div()
-        .id(("md.mermaid", start))
-        .w_full()
-        .child(body)
-        .into_any_element()
+            .child(img(image).max_w(relative(1.)));
+        return place.child(picture).into_any_element();
+    }
+    let fault = drawn.and_then(|(_, d)| d.err());
+    let source = column()
+        .gap(space::XS)
+        .child(
+            div()
+                .id("md.diagram.source")
+                .test_support()
+                .p(space::MD)
+                .rounded(radius::CARD)
+                .bg(c.code)
+                .child(code(source).wraps()),
+        )
+        .children(fault.map(|e| code(e).tone(Tone::Bad).wraps()));
+    place.child(source).into_any_element()
 }

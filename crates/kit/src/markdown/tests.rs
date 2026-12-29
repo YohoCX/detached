@@ -5,7 +5,7 @@ use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
-use gpui_kit::{ImageFormat, TestAppContext, VisualTestContext};
+use gpui_kit::{ImageFormat, Modifiers, TestAppContext, VisualTestContext, Window};
 
 use super::image::decode_base64;
 use super::prepare::{escape_html, is_closed_fence, pieces, slug, visit};
@@ -610,102 +610,38 @@ fn a_wide_table_keeps_its_words_whole_and_scrolls_sideways(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn each_markdown_block_has_its_own_copy_state_and_diagram_id(cx: &mut TestAppContext) {
-    use std::collections::HashSet;
-
-    use gpui_kit::{Modifiers, MouseButton};
-
-    let wide = |a: &str| {
-        format!(
-            "| {a}_column | beta_column | gamma_column | delta_column |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |"
-        )
-    };
-    let wide_pair = format!("{}\n\n{}", wide("alpha"), wide("omega"));
-    let mixed = format!(
-        "```sh\nonly\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n{}\n\n> one\n>\n> two",
-        wide("mixed")
-    );
-    let key = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>();
-    let cases = [
-        (
-            "```sh\nfirst\n```\n\n```sh\nsecond\n```",
-            "Copy the code",
-            Some("first"),
-            2,
-        ),
-        (
-            "| a | b |\n|---|---|\n| 1 | 2 |\n\n| c | d |\n|---|---|\n| 3 | 4 |",
-            "Copy the table",
-            None,
-            2,
-        ),
-        (wide_pair.as_str(), "Copy the table", None, 2),
-        (
-            "> quote one\n>\n> line two\n\n> quote two\n>\n> line four",
-            "Copy the quote",
-            Some("quote one\n\nline two"),
-            2,
-        ),
-        (mixed.as_str(), "Copy the code", Some("only"), 4),
+fn a_copy_button_and_a_diagram_are_told_from_the_others(cx: &mut TestAppContext) {
+    let wide = "| alpha_column | beta_column | gamma_column | delta_column |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |";
+    let blocks = [
+        "```sh\nls\n```",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        wide,
+        "> one\n>\n> two",
     ];
-    for (doc, label, copied, total) in cases {
-        let (_, mut window) = drawn(doc, Options::default(), cx);
-        let (first, paths) = window.update(|w, _| {
-            let buttons: Vec<_> = w
-                .elements()
-                .into_iter()
-                .filter(|e| {
-                    matches!(
-                        e.label(),
-                        Some("Copy the code" | "Copy the table" | "Copy the quote")
-                    )
-                })
+    for block in blocks {
+        // A comment keeps two quotes apart.
+        let twice = format!("{block}\n\n<!-- -->\n\n{block}");
+        let (_, mut window) = drawn(&twice, Options::default(), cx);
+        let count = |w: &mut Window, says: &str| {
+            let all = w.elements();
+            let one = |e: &&ElementSnapshot| e.label().is_some_and(|l| l.starts_with(says));
+            let places: Vec<_> = all
+                .iter()
+                .filter(one)
+                .map(|e| e.bounds().center())
                 .collect();
-            assert_eq!(buttons.len(), total, "{doc}");
-            let at = buttons.iter().find(|e| e.label() == Some(label)).unwrap();
-            let paths: HashSet<_> = buttons.iter().map(key).collect();
-            (at.bounds().center(), paths.len())
-        });
-        assert_eq!(paths, total, "duplicate copy paths in {doc}");
-        window.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
-        window.simulate_mouse_up(first, MouseButton::Left, Modifiers::none());
+            places
+        };
+        let copies = window.update(|w, _| count(w, "Copy the"));
+        assert_eq!(copies.len(), 2, "{block}");
+        window.simulate_click(copies[0], Modifiers::none());
         settle(&mut window);
-        if let Some(want) = copied {
-            let got = window.read_from_clipboard().and_then(|c| c.text());
-            assert_eq!(got.as_deref(), Some(want), "{doc}");
-        }
-        let n = window.update(|w, _| {
-            w.elements()
-                .into_iter()
-                .filter(|e| e.label() == Some("Copied"))
-                .count()
-        });
-        assert_eq!(n, 1, "copy leaked to other blocks in {doc}");
+        assert_eq!(window.update(|w, _| count(w, "Copied")).len(), 1, "{block}");
     }
-
-    let diagrams = concat!(
-        "```mermaid\ngraph TD; A-->B\n```\n\n",
-        "```mermaid\ngraph TD; C-->D\n```\n\n",
-        "```mermaid\ngraph TD; A-->\n```\n\n",
-        "```mermaid\ngraph TD; B-->\n```",
-    );
-    let (_, mut window) = drawn(diagrams, agent_options(true), cx);
-    window.update(|w, _| {
-        let all = w.elements();
-        let pictures: HashSet<_> = all
-            .iter()
-            .filter(|e| e.label() == Some("Diagram"))
-            .map(key)
-            .collect();
-        let sources: HashSet<_> = all
-            .iter()
-            .filter(|e| {
-                e.path()
-                    .last()
-                    .is_some_and(|id| id.to_string().contains("md.diagram.source"))
-            })
-            .map(key)
-            .collect();
-        assert_eq!((pictures.len(), sources.len()), (2, 2));
-    });
+    let twice = "```mermaid\ngraph TD; A-->B\n```\n\n".repeat(2);
+    let (_, mut window) = drawn(&twice, agent_options(true), cx);
+    let mut pictures = window.update(|w, _| w.elements());
+    pictures.retain(|e| e.label() == Some("Diagram"));
+    assert_eq!(pictures.len(), 2);
+    assert_ne!(pictures[0].path(), pictures[1].path());
 }

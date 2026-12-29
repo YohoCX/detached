@@ -54,6 +54,17 @@ pub struct Sandbox {
     pub state: AppState,
 }
 
+/// The docker of this computer is not the tests': in this folder it fails.
+#[cfg(unix)]
+fn no_docker(dir: &Path) -> PathBuf {
+    let bin = dir.join("no-docker");
+    std::fs::create_dir(&bin).unwrap();
+    for name in ["docker", "podman", "docker-compose"] {
+        std::os::unix::fs::symlink("/usr/bin/false", bin.join(name)).unwrap();
+    }
+    bin
+}
+
 impl Sandbox {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Sandbox {
@@ -69,14 +80,17 @@ impl Sandbox {
         std::fs::create_dir(&home).unwrap();
         let global = home.join(".gitconfig");
         // No template: without the sample hooks a repo is a third of the files to write and delete.
+        // No upkeep: a commit leaves it running, and its lock comes and goes among the objects.
         std::fs::write(
             &global,
-            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n\ttemplateDir =\n",
+            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n\ttemplateDir =\n[maintenance]\n\tauto = false\n",
         )
         .unwrap();
-        let path = std::env::var("PATH").unwrap();
         let git = GIT.clone();
         let s = |p: &Path| p.display().to_string();
+        let path = std::env::var("PATH").unwrap();
+        #[cfg(unix)]
+        let path = format!("{}:{path}", s(&no_docker(dir.path())));
         let mut vars = vec![
             ("HOME".into(), s(&home)),
             ("USERPROFILE".into(), s(&home)),

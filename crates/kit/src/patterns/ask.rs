@@ -10,7 +10,7 @@ use gpui_kit::{
 use crate::basis::{
     Icon, code, column, fills, heading, raised, ring_inside, row, small, target, tiny, unfocused,
 };
-use crate::controls::{Button, tick};
+use crate::controls::{Button, once, tick};
 use crate::theme::colors;
 use crate::tokens::{radius, space, width};
 
@@ -237,13 +237,9 @@ impl RenderOnce for Choice {
                 self.digit
                     .map(|n| div().flex_none().child(tiny(n.to_string()).faint())),
             )
-            .when_some(self.on_click, |b, f| {
-                let many = self.many;
-                b.on_click(move |click, window, cx| {
-                    if many || click.click_count() < 2 {
-                        f(click, window, cx);
-                    }
-                })
+            .when_some(self.on_click, |b, f| match self.many {
+                true => b.on_click(f),
+                false => b.on_click(once(f)),
             })
     }
 }

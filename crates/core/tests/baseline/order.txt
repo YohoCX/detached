@@ -6,7 +6,7 @@ files chat 1
 files history 2
 files remote 1
 history shell 3
-jira chat 2
+jira chat 1
 jira forge 2
 keymap shell 1
 keymap terminal 1
@@ -27,7 +27,7 @@ repos terminal 1
 search chat 6
 search sessions 2
 search shell 3
-search waiting 4
+search waiting 3
 settings remote 1
 settings repos 1
 settings sessions 1

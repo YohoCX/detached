@@ -8,13 +8,14 @@ use detached_core::types::PipelineStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
+    SharedString, Styled, Subscription, Window,
 };
 use kernel::doc::Doc;
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
 use kit::controls::{button, dot, icon_button};
-use kit::patterns::{ListRow, Section, empty, list_row, section};
+use kit::patterns::{ListRow, Section, banner, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::mission::acts::{accept, can_run_check, open_log, run_again};
@@ -86,14 +87,14 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
             return Some(ask);
         }
         Err(Unusable::Broken(why)) if row.commit.is_ok() => {
-            let doc = Doc::Process {
-                repo: row.checkout.clone(),
-            };
+            let repo = row.checkout.clone();
             let broken = list_row(SharedString::from(id), "Repository's check")
                 .leading(forge::mark(&PipelineStatus::Failed, cx))
                 .aside("cannot run")
                 .under(why.clone())
-                .on_click(move |_, w, cx| panel::open_doc(doc.clone(), w, cx));
+                .on_click(move |_, w, cx| {
+                    panel::open_doc(Doc::Process { repo: repo.clone() }, w, cx);
+                });
             return Some(broken);
         }
         Ok(Status::Unconfigured) | Err(_) => return None,
@@ -105,16 +106,17 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
     let id = SharedString::from(format!("checks.allow.{}", row.repo));
     let allow = settings::let_agents_work(id, &row.repo, |cx| cx.refresh_windows(), cx);
     let allow = allow.filter(|_| !matches!(row.gate, Ok(Status::Passed)));
-    let own = match &row.gate {
-        Ok(Status::Failed(why)) => own.under(why.clone()),
+    let own = match (&row.gate, &row.barred) {
+        (Ok(Status::Failed(why)), _) => own.under(why.clone()),
         _ if allow.is_some() => own.under("Agents may not work here yet"),
+        (Ok(Status::Needed), Some(why)) => own.under(why.clone()),
         _ => own,
     };
     if let Some(allow) = allow {
         return Some(own.offers(allow));
     }
     let (facts, checkout) = (facts.clone(), row.checkout.clone());
-    Some(match row.can_check() {
+    Some(match can_run_check(row, cx) {
         true => own.action(icon_button("run", Icon::Refresh, "Run it").on_click(
             move |_, _, cx| {
                 let this = |row: &Row| row.checkout == checkout && row.can_check();
@@ -225,7 +227,9 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
             continue;
         }
         match &row.gate {
-            Ok(Status::Needed) if settings::agents_may_work(&row.repo, cx) => {
+            Ok(Status::Needed)
+                if row.barred.is_none() && settings::agents_may_work(&row.repo, cx) =>
+            {
                 out.not_run += 1;
                 out.can_run_all |= row.can_check();
             }
@@ -382,18 +386,13 @@ impl ChecksTool {
         let all = icon_button(("checks.all", at), Icon::History, all)
             .on_click(move |_, w, cx| forge::show_runs(path.clone(), w, cx));
         let again = runs.iter().any(|run| run.retryable).then(|| {
-            let path = repo.path.clone();
+            let path = [repo.path.clone()];
             let again = button(("checks.again", at), "Run again").quiet();
-            again.on_click(
-                cx.listener(move |this, click: &gpui_kit::ClickEvent, _, cx| {
-                    if click.click_count() < 2
-                        && let Some(repo) =
-                            this.facts.read(cx).repos.iter().find(|r| r.path == path)
-                    {
-                        run_again(repo, cx);
-                    }
-                }),
-            )
+            again.on_click(cx.listener(move |this, _, _, cx| {
+                for repo in this.facts.read(cx).repos_at(&path) {
+                    run_again(repo, cx);
+                }
+            }))
         });
         Some(head.action(row().gap(space::XS).children(again).child(all)))
     }
@@ -401,10 +400,31 @@ impl ChecksTool {
 
 impl Render for ChecksTool {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let repos = self.facts.read(cx).repos.iter().enumerate();
-        let runs: Vec<_> = repos
+        let repos = &self.facts.read(cx).repos;
+        let sections = repos.iter().enumerate();
+        let runs: Vec<_> = sections
             .filter_map(|(at, repo)| self.repo(at, repo, cx))
             .collect();
+        let known = |r: &RepoFacts| (r.path.clone(), r.name.clone(), r.runs_known(cx));
+        let (why, told) = forge::bare(repos.iter().map(known).collect());
+        let why = match Workspace::get(cx).loaded() {
+            true => why,
+            false => forge::Bare::Reading,
+        };
+        let again = || {
+            button("checks.retry", "Try again").on_click(cx.listener(|this, _, _, cx| {
+                this.facts.update(cx, |facts, cx| facts.refresh(cx));
+            }))
+        };
+        let told = told.filter(|_| !runs.is_empty() || matches!(why, forge::Bare::Empty));
+        let told = told.map(|why| {
+            let bar = banner("checks.trouble", why).tone(Tone::Bad);
+            bar.button(again())
+        });
+        let none = runs.is_empty().then(|| {
+            let none = empty("No checks have run for this branch.");
+            why.say("checks", again(), none)
+        });
         let more = list_row("checks.all", "All runs")
             .leading(Icon::History.size(ICON_SMALL))
             .on_click(|_, w, cx| panel::open_tool("pipelines", w, cx));
@@ -414,9 +434,8 @@ impl Render for ChecksTool {
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
-            .when(runs.is_empty(), |d| {
-                d.child(empty("No checks have run for this branch."))
-            })
+            .children(told)
+            .children(none)
             .child(scroll(
                 "checks.runs",
                 column()

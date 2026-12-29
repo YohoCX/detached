@@ -393,7 +393,6 @@ impl Session {
             mirrored_revision: 0,
             mirrored_queue: vec![],
             mirrored_keys: None,
-            mirrored_receipts: None,
             mirrored_worker: false,
             mirrored_turn_began_ms: None,
             mirrored_metrics: None,
@@ -437,11 +436,13 @@ impl Session {
             given: None,
             prompt_states: BTreeMap::new(),
             prompt_rows: BTreeMap::new(),
-            kept: vec![],
             images: false,
             unsent: None,
             gives_back: false,
-            returned: None,
+            returned: vec![],
+            heard: vec![],
+            replayed: vec![],
+            editing: None,
             refused: false,
             picked: vec![],
             open: None,
@@ -733,7 +734,11 @@ impl Session {
         let resume = take(&mut self.resume);
         let assembly = self.assembly_resume.take();
         let given = self.given.take();
-        let given = given.filter(|given| resume && !given.is_heard(&self.items));
+        let (heard, given) = match given {
+            Some(given) if given.is_heard(&self.items) => (given.receipt, None),
+            given => (None, given),
+        };
+        self.heard.extend(heard);
         self.forget_heard();
         if assembly
             .as_ref()

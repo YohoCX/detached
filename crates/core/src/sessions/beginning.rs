@@ -55,8 +55,8 @@ pub fn plan_beginning(core: &AppState, ws: &str, start: &Beginning) -> Result<Pl
         _ => Ok(free_branch(core, &start.repos, UNNAMED)?),
     };
     let named = match &branch {
-        Ok(branch) => branch.clone(),
-        Err(_) => free_branch(core, &start.repos, UNNAMED)?,
+        Ok(branch) if start.branch.is_some() => branch.clone(),
+        _ => unnamed(&crate::backend::random()),
     };
     let from = |repo: &String| {
         let from = goes_from(core, ws, repo, &named, start.bases.get(repo));
@@ -76,16 +76,18 @@ fn goes_from(
     base: Option<&String>,
 ) -> Result<Option<String>> {
     let (env, at) = (core.env(), Path::new(repo));
-    if let Some(base) = base.filter(|base| worktree::sha(&env, at, base).is_err()) {
-        let base = base.trim_start_matches("refs/remotes/");
-        return Err(Error::Other(format!("There is no {base} here")));
-    }
     let request = Request {
         repo: repo.into(),
         branch: branch.into(),
         base: base.cloned(),
     };
-    let made = preview(core, ws, &request)?;
+    let made = preview(core, ws, &request).map_err(|e| match base {
+        Some(base) if worktree::sha(&env, at, base).is_err() => {
+            let base = base.trim_start_matches("refs/remotes/");
+            Error::Other(format!("There is no {base} here"))
+        }
+        _ => e,
+    })?;
     let from = match made.from() {
         Some("HEAD") => {
             let read = |args: &[&str]| out(&env, at, args, Kind::Read);
@@ -132,14 +134,18 @@ pub fn begin_worktrees(
             Some(branch) => branch,
             None => free_branch(core, &start.repos, &unnamed(id))?,
         };
+        let env = core.env();
+        // A base chosen for a new branch says nothing of one that is there.
+        let is_new = |repo: &str| !worktree::has_branch(&env, Path::new(repo), &branch);
         let repos = new.into_iter().map(|repo| AssembleRepo {
             repo: repo.clone(),
             branch: None,
-            base: start.bases.get(repo).cloned(),
+            base: start.bases.get(repo).filter(|_| is_new(repo)).cloned(),
         });
+        let repos = repos.collect();
         let act = AssembleAct {
             branch: Some(branch),
-            repos: repos.collect(),
+            repos,
             scope: None,
         };
         let plan = preview_assembly(core, ws, id, &act)?;
@@ -162,20 +168,25 @@ pub(super) fn free_branch(core: &AppState, repos: &[String], name: &str) -> Resu
             "for-each-ref",
             "--format=%(refname)",
             &format!("refs/heads/{branch}"),
-            &format!("refs/remotes/origin/{branch}"),
+            &format!("refs/remotes/*/{branch}"),
+            &format!("refs/remotes/*/{branch}/**"),
         ];
         let read = |repo: &String| out(&env, Path::new(repo), &refs, Kind::Read);
         repos.iter().map(read).collect()
     };
-    // Git keeps no `feature/…` beside a branch `feature`.
-    let alone = found("feature")?
-        .iter()
-        .flat_map(|refs| refs.lines())
-        .any(|r| r.ends_with("/feature") && !r.contains("/feature/"));
-    let name = match alone {
-        true => name.replacen('/', "-", 1),
-        false => name.to_owned(),
-    };
+    // Git keeps no `fix/…` beside a branch `fix`.
+    let mut name = name.to_owned();
+    for (at, _) in name.clone().match_indices('/') {
+        let (end, under) = (format!("/{}", &name[..at]), format!("/{}/", &name[..at]));
+        let alone = |r: &str| r.ends_with(&end) && !r.contains(&under);
+        if found(&name[..at])?
+            .iter()
+            .flat_map(|refs| refs.lines())
+            .any(alone)
+        {
+            name.replace_range(at..=at, "-");
+        }
+    }
     let mut branch = name.clone();
     let mut n = 2;
     while !found(&branch)?.concat().is_empty() {
@@ -325,6 +336,60 @@ mod tests {
             ComparisonBase::Unavailable(why) => why,
         };
         assert_eq!([of(0), of(1)], ["origin/develop", "origin/HEAD"]);
+    }
+
+    #[test]
+    fn a_base_chosen_for_a_new_branch_is_nothing_to_one_that_is_there() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        let folder = repo.display().to_string();
+        sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        sb.git(&repo, &["branch", "try"]);
+        sb.git(&repo, &["tag", "v1"]);
+        let path = repo.display().to_string();
+        let mut start = Beginning {
+            repos: vec![path.clone()],
+            branch: Some("try".into()),
+            name: "Faster search".into(),
+            bases: [(path.clone(), "nowhere".into())].into(),
+        };
+        let plan = |start: &Beginning| plan_beginning(&sb.state, &ws, start).unwrap();
+        assert_eq!(plan(&start).from, [Ok(None)]);
+
+        start.bases.insert(path, "v1".into());
+        let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+        let cancel = Cancel::default();
+        let made = begin_worktrees(&sb.state, &ws, &set.id, &start, &cancel, &|_| {}).unwrap();
+        let base = made.members[0].base_ref();
+        assert!(
+            matches!(&base, ComparisonBase::Selected { reference, .. } if reference == "origin/HEAD"),
+            "{base:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_with_the_stand_in_name_blocks_no_mission() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        let folder = repo.display().to_string();
+        sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        let start = Beginning {
+            repos: vec![repo.display().to_string()],
+            branch: None,
+            name: "Faster search".into(),
+            bases: BTreeMap::new(),
+        };
+        let request = Request {
+            repo: start.repos[0].clone(),
+            branch: UNNAMED.into(),
+            base: None,
+        };
+        let path = preview(&sb.state, &ws, &request).unwrap().path;
+        fs::create_dir_all(path).unwrap();
+        let plan = plan_beginning(&sb.state, &ws, &start).unwrap();
+        assert_eq!(plan.from, [Ok(Some("main".into()))]);
     }
 
     #[test]
@@ -492,5 +557,31 @@ mod tests {
         assert_eq!(free(), "feature-login");
         sb.git(&repos[0], &["branch", "feature-login"]);
         assert_eq!(free(), "feature-login-2");
+    }
+
+    #[test]
+    fn free_branch_avoids_any_remote_and_any_prefix_conflict() {
+        let sb = Sandbox::new();
+        let repos = ["api", "web"].map(|name| sb.clone_pair(name));
+        let paths = repos.each_ref().map(|r| r.display().to_string());
+        sb.git(&repos[1], &["branch", "fix"]);
+        sb.git(&repos[0], &["branch", "topic/a"]);
+        sb.git(
+            &repos[1],
+            &["update-ref", "refs/remotes/upstream/chore/login", "HEAD"],
+        );
+        for (ask, want) in [
+            ("chore/login", "chore/login-2"),
+            ("fix/login", "fix-login"),
+            ("topic/a/b", "topic/a-b"),
+            ("topic", "topic-2"),
+        ] {
+            assert_eq!(free_branch(&sb.state, &paths, ask).unwrap(), want, "{ask}");
+        }
+        sb.git(&repos[0], &["branch", "feature"]);
+        assert_eq!(
+            free_branch(&sb.state, &paths, "chore/other").unwrap(),
+            "chore/other"
+        );
     }
 }

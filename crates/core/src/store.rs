@@ -10,10 +10,13 @@ use crate::git::git_common_dir;
 use crate::hash::Sha256;
 use crate::state::AppState;
 
+mod disk;
 mod private;
 mod tiers;
 mod tracked;
 mod trust;
+pub use disk::{atomic, fresh, under_free_name};
+pub(crate) use disk::{file_lock, flush, parent_dir, persist_atomic};
 pub use private::PrivateItem;
 pub use tiers::Tiers;
 pub(crate) use trust::{TRUST, remember};
@@ -309,9 +312,16 @@ impl RepoStore {
             return Err(Error::Other("Accept this item before moving it".into()));
         }
         let to = self.path(state, item.kind, scope, &item.name)?;
+        let was = accepted_items(&state.get_settings()).remove(&*to.to_string_lossy());
         remember(state, &to, &item.hash)?;
         fs::create_dir_all(to.parent().unwrap())?;
-        copy_move(&item.path, &to, &files, &links, &self.local.join("trash"))
+        let moved = copy_move(&item.path, &to, &files, &links, &self.local.join("trash"));
+        let trusted = match (&moved, was) {
+            (Ok(()), _) => revoke(state, &item.path.to_string_lossy()),
+            (Err(_), Some(hash)) => accept_hash(state, &to, &hash),
+            (Err(_), None) => revoke(state, &to.to_string_lossy()),
+        };
+        moved.and(trusted)
     }
 }
 
@@ -663,50 +673,6 @@ fn create(path: &Path, files: &Files) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn parent_dir(path: &Path) -> &Path {
-    path.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-}
-
-pub(crate) fn file_lock(path: &Path) -> Result<std::fs::File> {
-    fs::create_dir_all(parent_dir(path))?;
-    let file = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    file.lock()?;
-    Ok(file)
-}
-
-pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(parent_dir(path))?;
-    std::io::Write::write_all(&mut tmp, bytes)?;
-    persist_atomic(tmp, path)
-}
-
-pub(crate) fn persist_atomic(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
-    // On Windows, replacing a file fails transiently while a reader or scanner holds it open.
-    for delay in [5, 10, 20, 40, 80, 160, 160, 160] {
-        match tmp.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(e)
-                if cfg!(windows)
-                    && (e.error.kind() == std::io::ErrorKind::PermissionDenied
-                        || e.error.raw_os_error() == Some(32)) =>
-            {
-                tmp = e.file;
-                std::thread::sleep(std::time::Duration::from_millis(delay));
-            }
-            Err(e) => return Err(e.error.into()),
-        }
-    }
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,6 +870,36 @@ mod tests {
                 Some(file("review"))
             );
         }
+    }
+
+    #[test]
+    fn a_move_leaves_trust_only_where_the_item_is() {
+        let (sb, store) = setup();
+        let path = |scope| store.path(&sb.state, Kind::Roles, scope, "one.md").unwrap();
+        let trusted = || {
+            let all = accepted_items(&sb.state.get_settings()).into_keys();
+            all.map(PathBuf::from).collect::<Vec<_>>()
+        };
+        store
+            .write(&sb.state, Kind::Roles, "one.md", &file("one"))
+            .unwrap();
+        let (local, shared) = (path(Scope::Local), path(Scope::Shared));
+        let item = store.list(&sb.state, Kind::Roles).unwrap().remove(0);
+        put(&shared, "one");
+        assert!(store.move_item(&sb.state, &item).is_err());
+        assert_eq!(trusted(), [local], "nobody accepted the other one");
+        fs::remove_file(&shared).unwrap();
+        store.move_item(&sb.state, &item).unwrap();
+        assert_eq!(trusted(), [&*shared]);
+        store
+            .write(&sb.state, Kind::Roles, "one.md", &file("two"))
+            .unwrap();
+        let other = store.list(&sb.state, Kind::Roles).unwrap().remove(0);
+        assert!(store.move_item(&sb.state, &other).is_err());
+        assert!(
+            accepted(&sb.state, &shared, &item.hash),
+            "a refused move takes no trust"
+        );
     }
 
     #[test]

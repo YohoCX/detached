@@ -80,22 +80,18 @@ impl JiraView {
         }
     }
 
-    /// Returns the marked card if it is visible; otherwise marks the first visible card and stops.
-    fn visible_selected(&mut self, data: &BoardData, cx: &mut Context<Self>) -> Option<String> {
-        let cols = self.visible_columns(data, cx);
-        if let Some(key) = self.selected_key.as_deref()
-            && cols.iter().any(|c| c.issues.iter().any(|i| i.key == key))
-        {
-            return Some(key.to_string());
+    /// The marked card. When the filters hide it, marks the first of the others and gives none.
+    pub(in super::super) fn visible_selected(
+        &mut self,
+        data: &BoardData,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let marked = self.selected_key.clone();
+        let now = self.sync_board_selection(data, cx)?;
+        if marked.as_ref() == Some(&now) {
+            return marked;
         }
-        let first = cols
-            .iter()
-            .flat_map(|c| c.issues.iter())
-            .next()
-            .map(|i| i.key.clone());
-        if let Some(key) = first {
-            self.select_board_card(key, cx);
-        }
+        self.select_board_card(now, cx);
         None
     }
 
@@ -164,6 +160,11 @@ impl JiraView {
             return;
         }
         let key = key.to_string();
+        if self.board.moving.contains_key(&key) {
+            return;
+        }
+        self.board.moving.insert(key.clone(), target_col.clone());
+        cx.notify();
         let scope = self.scope.clone();
         let source = self.source.clone();
         let fetch = scope.jira_read(
@@ -179,6 +180,10 @@ impl JiraView {
         );
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = fetch.await;
+            _ = this.update(cx, |this, cx| {
+                this.board.moving.remove(&key);
+                cx.notify();
+            });
             this.update_in(cx, |this, window, cx| match result {
                 Ok(transitions) => {
                     let matched = matching_transitions(&target_col, &transitions);

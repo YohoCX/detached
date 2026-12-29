@@ -11,6 +11,7 @@ use detached_core::app_log;
 pub use detached_core::app_log::Level;
 use detached_core::os;
 use detached_core::state::AppState;
+use futures::channel::oneshot;
 use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity, WindowId,
 };
@@ -49,6 +50,11 @@ pub enum ToastAction {
     Url(String),
     Doc(Doc),
     Session(String),
+    /// Opens `of`, as the feature called `what` registered it.
+    Open {
+        what: &'static str,
+        of: String,
+    },
     /// Takes the mission back out of History.
     BringBack {
         scope: crate::calls::ScopeId,
@@ -154,6 +160,16 @@ impl EventEmitter<OpEnded> for Activity {}
 impl EventEmitter<NoticeTick> for Activity {}
 
 pub(crate) fn init(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let core = crate::try_core(cx).cloned();
+        let (done, wait) = oneshot::channel();
+        std::thread::spawn(move || {
+            core.inspect(|core| core.stop_scripts());
+            let _ = done.send(());
+        });
+        async move { _ = wait.await }
+    })
+    .detach();
     let data_dir = crate::try_core(cx).map(|c| c.data_dir.clone());
     let activity = cx.new(|_| Activity {
         loaded: data_dir.is_none(),

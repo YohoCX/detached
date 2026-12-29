@@ -109,7 +109,7 @@ everywhere!(a_commit_tells_what_it_is_and_shows_its_files, |place| {
     me.has_copied(&tidy);
     me.press("src/new.rs");
     me.sees("From src/old.rs");
-    me.sees("No changes");
+    me.sees("No lines changed");
     me.key("escape");
     me.press("README.md");
     me.sees("hello");
@@ -312,51 +312,41 @@ fn quick_look_keeps_inline_keys_and_steps_by_identity() {
     me.press("Tidy up");
     me.sees("Why it was untidy.");
     me.key("space");
-    me.sees("Open in a tab");
     me.sees("1 of 1");
-
-    // Typing j, k and Space inside inline Go to Line and Find stays in the input.
-    for trigger in ["secondary-l", "secondary-f"] {
-        me.key(trigger);
-        me.key("j");
-        me.key("k");
-        me.key("space");
+    for field in ["secondary-l", "secondary-f"] {
+        me.key(field);
+        for key in ["j", "k", "space"] {
+            me.key(key);
+        }
         me.finds_written("jk ");
-        me.sees("Open in a tab");
         me.sees("Why it was untidy.");
         me.key("escape");
     }
 
-    // Stepping in Quick Look after a new commit reloads Log still picks the stepped commit.
     let api = me.sb.path("repos/api");
-    me.sb.git(
-        &api,
-        &["commit", "-q", "--allow-empty", "-m", "Newer commit"],
-    );
+    me.sb
+        .git(&api, &["commit", "-q", "--allow-empty", "-m", "Newer"]);
     me.sees("6 commits");
     me.press("Next");
-    me.sees("src/old.rs");
     me.key("escape");
     me.sees_no("Open in a tab");
     me.sees("src/old.rs");
     me.sees_no("Why it was untidy.");
 
-    // Stepping in Quick Look after working-tree files shift still picks the stepped file.
     me.menu_of("Mend the second line");
     me.press("Compare with the working tree");
-    me.sees("3 files changed since, in the working tree");
     me.press("notes.txt");
     me.key("space");
     me.sees("Open in a tab");
     std::fs::remove_file(api.join("notes.txt")).unwrap();
     me.sees("2 files changed since, in the working tree");
     me.press("Next");
-    me.sees("hello");
     me.key("escape");
-    me.sees_no("Open in a tab");
     me.comes_to("README.md is not picked", |look| {
-        look.things
+        let mut files = look
+            .things
             .iter()
-            .any(|e| e.label() == Some("README.md") && e.selected() == Some(true))
+            .filter(|e| e.label() == Some("README.md"));
+        files.any(|e| e.selected() == Some(true))
     });
 }

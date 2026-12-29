@@ -7,7 +7,7 @@ mod review;
 mod shown;
 
 use detached_core::asks::Danger;
-use detached_core::backend::{Prompt, Question, Tool};
+use detached_core::backend::{Question, Tool};
 use detached_core::said::Rule;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -122,8 +122,7 @@ impl ChatView {
         let taken = match self.waiting(cx).first() {
             Some(&at) => self.own_digit(at, event, window, cx),
             None => {
-                let shown = self.waiting_ask.as_ref();
-                let entry = shown.and_then(|id| Waiting::get(cx).ask(id)).cloned();
+                let entry = Waiting::get(cx).ask(&self.waiting_ask.id).cloned();
                 entry.is_some_and(|entry| self.waiting_picks.digit(&entry, event, cx))
             }
         };
@@ -368,27 +367,20 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Moves unfinished words from `Tell it what to do` into the message box once its ask is gone.
+    /// Words for an ask that is gone go on in the message box.
     pub(super) fn keep_telling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(telling) = &self.telling else {
+        let runs = &self.session.read(cx).sessions;
+        let waits = |ask: &str| {
+            runs.iter()
+                .any(|s| card::ask_item(s.read(cx), ask).is_some())
+        };
+        let Some(telling) = self.telling.take_if(|telling| !waits(&telling.ask)) else {
             return;
         };
-        let waits = self.waiting(cx).into_iter().any(|(s, i)| {
-            let run = self.session.read(cx).sessions[s].read(cx);
-            Asked::of(&run.items[i]).is_some_and(|a| a.id == telling.ask)
-        });
-        if waits {
-            return;
-        }
-        let Some(telling) = self.telling.take() else {
-            return;
-        };
-        let focused = telling.input.read(cx).focus_handle(cx).is_focused(window);
-        let text = telling.input.read(cx).value().trim().to_owned();
-        if !text.is_empty() {
-            self.put_back(Prompt::from(text), window, cx);
-        }
-        if focused {
+        let input = telling.input.read(cx);
+        let had_focus = input.focus_handle(cx).is_focused(window);
+        self.put_back(input.value().trim().into(), window, cx);
+        if had_focus {
             self.focus(window, cx);
         }
     }
@@ -400,12 +392,9 @@ impl ChatView {
         if text.is_empty() || self.send_paused(cx) {
             return;
         }
-        let Some(telling) = self.telling.take() else {
-            return;
-        };
         let answer = AskAnswer::Permission(Answer::Rejected);
         Self::reply(&self.session, &telling.ask, answer, cx);
-        self.give(text, cx);
+        self.give(text, vec![], cx);
         self.untell(window, cx);
     }
 

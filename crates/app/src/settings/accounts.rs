@@ -97,7 +97,7 @@ impl Service {
             GitLab | GitLabOwn => format!(
                 "{base}/-/user_settings/personal_access_tokens?name=Detached&scopes=api,write_repository"
             ),
-            Jira if base.ends_with(".atlassian.net") => {
+            Jira if jira::flavor_of(base, "") == JiraFlavor::Cloud => {
                 "https://id.atlassian.com/manage-profile/security/api-tokens".into()
             }
             Jira => format!("{base}/secure/ViewProfile.jspa"),
@@ -292,8 +292,9 @@ impl Page {
     }
 
     fn open(&mut self, entry: Option<&Entry>, window: &mut Window, cx: &mut Context<Self>) {
-        if entry.is_none() && self.draft.is_some() {
-            self.form = self.draft.take();
+        let same = |f: &mut Form| f.id.as_deref() == entry.map(|e| e.id.as_str());
+        if let Some(draft) = self.draft.take_if(same) {
+            self.form = Some(draft);
             return cx.notify();
         }
         let service = entry.map_or(GitHub, |e| e.service);
@@ -341,14 +342,18 @@ impl Page {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.form, self.draft) = (None, None);
+        self.form = None;
+        self.draft.take_if(|f| !f.busy);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Closes the sheet and keeps what was typed for a new account.
+    /// Closes the sheet and keeps what was typed for a new account, or is on its way.
     fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft = self.form.take().filter(|f| f.id.is_none() && !f.busy);
+        if let Some(form) = self.form.take_if(|f| f.id.is_none() || f.busy) {
+            self.draft = Some(form);
+        }
+        self.form = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -376,6 +381,7 @@ impl Page {
             return cx.notify();
         }
         form.busy = true;
+        let own = form.address.entity_id();
         let id = form.id.clone();
         let saved: Task<detached_core::error::Result<String>> = match form.service.provider() {
             Some(provider) => {
@@ -406,20 +412,28 @@ impl Page {
             }
         };
         crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let saved = saved.await;
-            _ = this.update_in(cx, |page, window, cx| match saved {
+            let is_own = |f: &mut Form| f.address.entity_id() == own;
+            match saved.await {
                 Ok(id) => {
-                    page.checks.remove(&id);
-                    page.close(window, cx);
-                    page.reload(cx);
+                    _ = this.update_in(cx, |page, window, cx| {
+                        page.checks.remove(&id);
+                        page.draft.take_if(is_own);
+                        if page.form.as_mut().is_some_and(is_own) {
+                            page.close(window, cx);
+                        }
+                        page.reload(cx);
+                    });
                 }
-                Err(e) => {
-                    if let Some(form) = &mut page.form {
-                        (form.busy, form.fault) = (false, Some(e.to_string().into()));
+                Err(e) => crate::tell(&this, cx, e.to_string(), |page, why, cx| {
+                    let forms = [&mut page.form, &mut page.draft].into_iter().flatten();
+                    for form in forms.filter(|f| f.address.entity_id() == own) {
+                        (form.busy, form.fault) = (false, Some(why.to_owned().into()));
                     }
                     cx.notify();
-                }
-            });
+                    page.form.as_mut().is_some_and(is_own)
+                        && crate::window::in_sight(cx.entity_id(), cx)
+                }),
+            }
         })
         .detach();
         cx.notify();

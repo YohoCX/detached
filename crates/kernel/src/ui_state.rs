@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use detached_core::error::Result;
 use detached_core::settings::{FileProblem, read_json};
-use detached_core::store;
+use detached_core::{logger, store};
 use gpui::{App, Global, Subscription, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ pub struct UiState {
     on_disk: Arc<Mutex<u64>>,
     dirty: bool,
     pending: Option<Task<()>>,
+    /// The last write failed, and the person was told.
+    failed: bool,
     quitting: bool,
     _quit: Option<Subscription>,
 }
@@ -34,17 +37,18 @@ impl Global for UiState {}
 
 impl UiState {
     /// Writes the values as they are now, unless newer ones are on disk by the time it runs.
-    fn write(&self) -> impl FnOnce() + use<> {
+    fn write(&self) -> impl FnOnce() -> Result<()> + use<> {
         let (file, values) = (self.file.clone(), self.values.clone());
         let (version, on_disk) = (self.version, self.on_disk.clone());
         move || {
             let mut on_disk = on_disk.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(file) = file
                 && *on_disk < version
-                && write(&file, &values).is_ok()
             {
+                write(&file, &values)?;
                 *on_disk = version;
             }
+            Ok(())
         }
     }
 }
@@ -162,20 +166,25 @@ fn schedule_write(cx: &mut App) {
     }
     s.version += 1;
     if s.quitting {
-        s.pending = None;
-        return s.write()();
+        return flush(cx);
     }
     let task = crate::spawn(cx, async move |cx| {
         cx.background_executor().timer(DEBOUNCE).await;
         let done = cx.update(|cx| {
             let write = cx.try_global::<UiState>()?.write();
-            Some(blocking::run(cx, write))
+            Some(blocking::save(cx, write))
         });
         if let Some(done) = done {
-            done.await;
+            let written = done.await;
             cx.update(|cx| {
-                if cx.has_global::<UiState>() {
-                    cx.global_mut::<UiState>().pending = None;
+                let s = cx.default_global::<UiState>();
+                s.pending = None;
+                let told = std::mem::replace(&mut s.failed, written.is_err());
+                if let Err(e) = written
+                    && !told
+                {
+                    let e = format!("Could not save drafts and the layout to ui.json: {e}");
+                    crate::activity::say(e, true, cx);
                 }
             });
         }
@@ -183,14 +192,15 @@ fn schedule_write(cx: &mut App) {
     cx.default_global::<UiState>().pending = Some(task);
 }
 
-/// Writes any pending UI state to disk synchronously.
+/// Writes what is not on disk yet, before it returns.
 pub fn flush(cx: &mut App) {
     if !cx.has_global::<UiState>() {
         return;
     }
     let s = cx.global_mut::<UiState>();
-    if s.pending.take().is_some() {
-        s.write()();
+    s.pending = None;
+    if let Err(e) = s.write()() {
+        logger::warn("ui.json", format!("Could not save it: {e}"));
     }
 }
 
@@ -322,7 +332,7 @@ fn renamed(key: &str) -> Option<String> {
         .find_map(|(old, new)| Some(format!("{new}{}", key.strip_prefix(old)?)))
 }
 
-fn write(file: &Path, values: &Map<String, Value>) -> detached_core::error::Result<()> {
+fn write(file: &Path, values: &Map<String, Value>) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(values)?;
     store::atomic(file, &bytes)
 }
@@ -370,7 +380,7 @@ mod tests {
             let slow = cx.global::<UiState>().write();
             set("size.repos", 400.0, cx);
             flush(cx);
-            slow();
+            slow().unwrap();
             init(dir.path(), cx);
             assert_eq!(get::<f64>("size.repos", cx), Some(400.0));
         });
@@ -523,6 +533,32 @@ mod tests {
         assert_eq!(saved["a"], 3);
         assert_eq!(saved["b"], 2);
         assert_eq!(saved["c"], 4);
+    }
+
+    #[gpui::test]
+    fn a_write_that_failed_is_told_of_and_made_at_the_quit(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        cx.update(|cx| {
+            crate::activity::init(cx);
+            init(dir.path(), cx);
+        });
+        std::fs::create_dir(&file).unwrap();
+        for n in 0..2 {
+            cx.update(|cx| set("a", n, cx));
+            cx.executor().advance_clock(DEBOUNCE);
+            crate::wait_until(cx, |cx| cx.global::<UiState>().pending.is_none());
+        }
+        cx.read(|cx| {
+            let log = &crate::activity::Activity::global(cx).read(cx).log;
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0].count, 1);
+            assert!(log[0].text.contains("ui.json"), "{}", log[0].text);
+        });
+        std::fs::remove_dir(&file).unwrap();
+        cx.update(|cx| cx.shutdown());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["a"], 1);
     }
 
     #[gpui::test]

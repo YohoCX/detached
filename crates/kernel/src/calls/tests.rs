@@ -7,7 +7,7 @@ use detached_core::backend::Part;
 use detached_core::git::runner::{self, Kind, Opts};
 use detached_core::git::testutil::Sandbox;
 use detached_core::said::Refusal;
-use detached_core::types::LogRefs;
+use detached_core::types::{CheckoutTarget, LogRefs};
 use gpui::{Global, TestAppContext};
 
 use super::serve::check_cancel;
@@ -427,6 +427,20 @@ fn an_accepted_write_survives_a_lost_ack_and_reconnect_without_replay(cx: &mut T
 }
 
 #[gpui::test]
+fn a_setting_changed_right_before_the_quit_is_kept(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let was = core.get_settings();
+    cx.update(|cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        let edit = settings::SettingsEdit::AgentEnvironments(false);
+        scope.edit_settings(cx, edit).detach();
+        cx.shutdown();
+    });
+    assert!(core.get_settings() != was);
+}
+
+#[gpui::test]
 fn dropping_app_during_in_flight_writes_resolves_to_unknown(cx: &mut TestAppContext) {
     let mut local = cx.new_app();
     let _local_dir = crate::boot(&mut local);
@@ -796,4 +810,21 @@ fn a_file_goes_as_its_text_a_picture_or_a_link() {
         assert_eq!(file.outside, !name.starts_with("repo"), "{name}");
     }
     assert!(Attachment::load(dir.path(), &repo).is_err());
+}
+
+#[gpui::test]
+fn a_checkout_is_seen_while_it_runs(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let done = cx.update(|cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        let to = BranchEdit::Checkout(CheckoutTarget::Local {
+            name: "main".into(),
+        });
+        let done = super::repos::edit_branch("/nowhere".into(), to, scope.id(), cx);
+        let ops = &Activity::global(cx).read(cx).ops;
+        let seen: Vec<_> = ops.iter().map(|op| &*op.label).collect();
+        assert_eq!(seen, ["Checkout"]);
+        done
+    });
+    assert!(cx.foreground_executor().block_test(done).is_err());
 }

@@ -18,6 +18,7 @@ use kit::markdown::Markdown;
 use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 use crate::terminal;
+use crate::util::Chosen;
 
 mod page;
 mod rows;
@@ -205,7 +206,7 @@ struct View {
     current: Option<(Plugin, Tab)>,
     rows_res: Option<Entity<Resource<Vec<Row>>>>,
     rows: Option<Interest<Vec<Row>>>,
-    selected: Option<(usize, Row)>,
+    selected: Option<Chosen<Row>>,
     detail_md: Option<(String, Entity<Markdown>)>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -579,11 +580,9 @@ impl View {
                     res.update(cx, |r, cx| r.refresh(cx));
                 }
                 v.list.refresh(cx);
-                if let Err(e) = result {
-                    kernel::activity::say(e.to_string(), true, cx);
-                }
                 cx.notify();
             });
+            super::told(result, cx);
         })
         .detach();
         cx.notify();

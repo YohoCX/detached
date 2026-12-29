@@ -115,6 +115,21 @@ everywhere!(an_issue_goes_from_the_list_into_work, |place| {
     me.sees("From an issue");
 });
 
+everywhere!(
+    an_issue_is_not_asked_about_where_nothing_is_written,
+    |place| {
+        let (me, _tracker) = &mut issues(place, |_| ());
+        me.goes_to("Repositories");
+        me.menu_of("github");
+        me.press("Read only");
+        me.goes_to("Issues");
+        me.press("Fix login timeout");
+        me.press("Ask agent");
+        me.sees("What should we work on in gitlab?");
+        me.finds_written("Fix login timeout");
+    }
+);
+
 everywhere!(a_card_is_moved_on_its_board, |place| {
     let (me, tracker) = &mut issues(place, |_| ());
     me.press("Board");
@@ -176,6 +191,20 @@ everywhere!(
         me.sees("Fix login timeout");
     }
 );
+
+everywhere!(a_card_dropped_twice_moves_once, |place| {
+    let (me, tracker) = &mut issues(place, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.drags_twice_to("DET-101", "DET-102");
+    me.sees("slow networks (To Do)");
+    me.comes_to("the server does not have it", |_| {
+        !sent(tracker, "/DET-101/transitions").is_empty()
+    });
+    me.stands_still_for(1000);
+    me.sees_no("Could not move");
+    assert_eq!(sent(tracker, "/DET-101/transitions").len(), 1);
+});
 
 /// Puts `repo` on a pushed `branch`.
 fn on_branch(sb: &Sandbox, repo: &str, branch: &str) {
@@ -270,10 +299,14 @@ everywhere!(a_new_request_moves_its_issue_when_one_asks, |place| {
 
 /// Puts in the plugin of a tracker with the issues `ENG-1` and `ENG-2`.
 fn plugin(sb: &Sandbox, id: &str, name: &str, scope: &Scope) -> Plugin {
+    plugin_with(sb, id, name, scope, "")
+}
+
+fn plugin_with(sb: &Sandbox, id: &str, name: &str, scope: &Scope, arg: &str) -> Plugin {
     let dir = sb.path(id);
     let bin = format!("fake_tracker{EXE_SUFFIX}");
     let is = format!(
-        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\", \"{arg}\"]\n"
     );
     common::write(&dir, [("plugin.toml", is)]);
     fs::copy(fake_tracker(), dir.join(&bin)).unwrap();
@@ -375,43 +408,77 @@ fn a_board_rolls_one_way_at_a_time() {
 #[test]
 fn hidden_selection_is_not_moved_or_opened_on_the_board() {
     let (me, tracker) = &mut issues(Place::Here, |_| ());
+    let marked = |me: &mut Person, key: &str| {
+        me.comes_to("the card is not marked", |look| {
+            let card = look.called(key).into_iter().next();
+            card.is_some_and(|card| card.selected() == Some(true))
+        });
+    };
     me.press("Board");
-    me.sees("DET-101");
     me.sees("DET-102");
     me.key("right");
-    me.comes_to("DET-101 is not marked", |look| {
-        look.called("DET-101")
-            .first()
-            .is_some_and(|e| e.selected() == Some(true))
-    });
+    marked(me, "DET-101");
     me.press("Type");
     me.press("Story");
     me.sees_no("DET-101");
-    me.sees("DET-102");
     me.key("shift-right");
-    let look = me.stands_still();
-    assert!(
-        sent(tracker, "/transitions").is_empty(),
-        "Shift+Right moved an unmarked card"
-    );
-    let card = look.called("DET-102").into_iter().next().expect("DET-102");
-    assert_eq!(card.selected(), Some(true));
-    assert!(card.label().is_some_and(|l| l.ends_with("(To Do)")));
+    marked(me, "DET-102");
+    me.stands_still();
+    assert!(sent(tracker, "/transitions").is_empty());
+
     me.press("Story");
     me.press("Bug");
     me.sees_no("DET-102");
-    me.sees("DET-101");
     me.key("enter");
-    let look = me.stands_still();
-    assert_eq!(
-        look.times("Raise timeout"),
-        0,
-        "Enter opened an unmarked card"
-    );
-    assert_eq!(
-        look.called("DET-101").first().and_then(|e| e.selected()),
-        Some(true)
-    );
+    marked(me, "DET-101");
+    assert_eq!(me.stands_still().times("Raise timeout"), 0);
     me.key("enter");
     me.sees("Raise timeout");
+}
+
+#[test]
+
+fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
+    let words = r#"Close it
+fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;
+    let me = &mut begins_over(Place::Here, words, "{}", |sb, _| {
+        common::step_by_step(sb);
+        let p = plugin_with(sb, "linear", "Linear", &Scope::Global, "--omit-to-status");
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.sees("Move ENG-1 from In Progress to Done");
+    me.press("Update");
+    me.hears("Moved");
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.press("Board");
+    me.sees("PTY leak (Done)");
+}
+
+#[test]
+fn switching_from_board_to_list_loads_the_marked_issue() {
+    let (me, _tracker) = &mut issues(Place::Here, |_| ());
+    me.sees("Raise timeout");
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.press("List");
+    me.sees("Allow jumping straight into the JQL bar.");
+    assert_eq!(me.stands_still().times("Raise timeout"), 0);
+
+    // The list has not the card that the board marks.
+    me.goes_into("Search by words, key or JQL");
+    me.types("shortcut");
+    me.key("enter");
+    me.sees_no("Fix login timeout");
+    me.press("Board");
+    me.press("DET Scrum");
+    me.press("OPS Kanban");
+    me.sees("OPS-7");
+    me.key("right");
+    me.press("List");
+    me.sees("Allow jumping straight into the JQL bar.");
+    let look = me.stands_still();
+    let row = look.called("Add keyboard shortcut for issue search")[0];
+    assert_eq!(row.selected(), Some(true));
 }

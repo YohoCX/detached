@@ -281,6 +281,47 @@ fn settings_say_that_their_machine_is_away() {
 }
 
 #[test]
+fn a_relay_added_as_its_form_closes_is_kept() {
+    let me = &mut Person::by_a_new_computer(|_| ());
+    let old = SecretKey::generate().public();
+    let mut last = None;
+    for id in [old, SecretKey::generate().public()] {
+        let words = remote::fingerprint_for(&id.to_string());
+        let fingerprint = words.clone();
+        me.cx.update(|_, cx| {
+            let probe = move |_| {
+                Ok(remote::RelayProbe {
+                    id,
+                    fingerprint: fingerprint.clone(),
+                    latency_ms: 18,
+                })
+            };
+            remote::set_relay_probe(probe, cx);
+            let enroll = |_, _, _, _: &mut _| Task::ready(Ok(()));
+            kernel::remote::serve_relay_enroll(enroll, cx);
+        });
+        me.opens_settings("Connections", "Network");
+        me.press("Add your own");
+        me.types(&enrollment_code("relay.example.dev", &[0x42; 32]));
+        me.key("enter");
+        me.sees(&words[0]);
+        me.press_and_at_once("Same words", &["escape", "escape"]);
+        last = Some(id);
+    }
+    // The server was made anew at the same address.
+    let kept = me.cx.update(|_, cx| kernel::core(cx).clone());
+    me.comes_to("the new relay is not kept", |_| {
+        let kept = kept.get_settings();
+        let kept = kept.block::<serde_json::Value>(remote::RELAY_BLOCK);
+        let owned = kept.unwrap_or_default()["owned"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        owned.len() == 1 && owned[0].to_string().contains(&last.unwrap().to_string())
+    });
+}
+
+#[test]
 fn others_are_let_in_and_relays_added_in_the_settings() {
     let me = &mut Person::by_a_new_computer(|_| ());
     let id = SecretKey::generate().public();
@@ -331,6 +372,7 @@ fn others_are_let_in_and_relays_added_in_the_settings() {
     me.comes_to("it is enrolled", |_| {
         enrolled.try_recv() == Ok(("https://relay.example.dev/".into(), code.clone()))
     });
+    me.sees("Remove");
     me.restarts();
     me.key("secondary-,");
     me.press("Connections");

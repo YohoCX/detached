@@ -8,13 +8,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use ureq::Agent;
 use ureq::http::{Request, Uri};
 
 use super::allow::{self, Origin};
 use super::env::{self, EnvData};
-use super::redact::{MIN_SECRET_LEN, Redactor};
+use super::redact::{MIN_SECRET_LEN, Redactor, marker, quote_marks};
 use super::{Caller, Host};
 use crate::base64;
 use crate::error::{Error, Result};
@@ -73,15 +74,23 @@ impl Host<'_> {
     pub(super) fn send(&mut self, params: Value) -> Result<Value> {
         let params: Params =
             serde_json::from_value(params).map_err(|e| Error::Other(format!("host/send: {e}")))?;
-        let envs = env::load_all(self.state, self.at())?;
+        let is_agent = matches!(self.caller, Caller::Agent { .. });
         let name = params.environment.as_deref().unwrap_or_default();
+        let (envs, unread) = match env::load_all(self.state, self.at()) {
+            // What cannot be read cannot be hidden from an agent.
+            Err(e) if !is_agent && name.is_empty() => (Vec::new(), Some(e)),
+            envs => (envs?, None),
+        };
         let env = envs.iter().find(|env| env.name == name);
         if env.is_none() && !name.is_empty() {
             return Err(Error::Other(format!("There is no environment `{name}`")));
         }
-        let request = prepare(&params, env, matches!(self.caller, Caller::Agent { .. }))?;
+        let mut request = prepare(&params, env, is_agent).map_err(|e| unread.unwrap_or(e))?;
+        if is_agent {
+            request.find_written(others(&envs, env, &request.sent));
+        }
         let origin = Origin::parse(&request.url)?;
-        self.authorize(&request, &origin)?;
+        self.authorize(&request, &origin, env)?;
 
         let others = others(&envs, env, &request.sent);
         let mut redactor = Redactor::new(&request.sent, &others);
@@ -102,7 +111,12 @@ impl Host<'_> {
     }
 
     /// The person's own run opens a place for a secret; an agent asks the owner for a new one.
-    fn authorize(&mut self, request: &Prepared, origin: &Origin) -> Result<()> {
+    fn authorize(
+        &mut self,
+        request: &Prepared,
+        origin: &Origin,
+        env: Option<&EnvData>,
+    ) -> Result<()> {
         if request.sent.is_empty() {
             return Ok(());
         }
@@ -116,14 +130,16 @@ impl Host<'_> {
         if let Caller::Agent { ask, .. } = &mut self.caller {
             // The owner could not see where these go.
             for name in &request.address {
-                if !allow::is_allowed(self.state, &repo, name, origin)? {
+                if !allow::is_allowed(self.state, &repo, &whose(name, env), origin)? {
                     return Err(Error::Other(format!(
                         "The address is in the secret {name}: the owner has to run this request once in its file"
                     )));
                 }
             }
             for name in request.sent.keys() {
-                if !allow::is_allowed(self.state, &repo, name, origin)? && !ask(name, &shown)? {
+                let whole = whose(name, env);
+                let name = whole.trim_end_matches(" of ");
+                if !allow::is_allowed(self.state, &repo, &whole, origin)? && !ask(name, &shown)? {
                     return Err(Error::Other(format!(
                         "The owner refused to send {name} to {shown}"
                     )));
@@ -131,10 +147,55 @@ impl Host<'_> {
             }
         }
         for name in request.sent.keys() {
-            allow::allow(self.state, &repo, name, origin, hidden)?;
+            allow::allow(self.state, &repo, &whose(name, env), origin, hidden)?;
         }
         Ok(())
     }
+}
+
+/// The secret `name` of a request with its environment: `TOKEN of prod`.
+fn whose(name: &str, env: Option<&EnvData>) -> String {
+    let own = env.filter(|env| env.secrets.contains_key(name));
+    let (env, name) = match own {
+        Some(env) => (env.name.as_str(), name),
+        None => name.split_once('/').unwrap_or(("", name)),
+    };
+    format!("{name} of {env}")
+}
+
+impl Prepared {
+    /// Adds those of the secrets `known` that an agent wrote out by their value.
+    fn find_written(&mut self, mut known: BTreeMap<String, String>) {
+        let place = host_of(&self.url);
+        known.retain(|_, value| {
+            let named = self.sent.values().any(|sent| sent == value);
+            let is_word = value.chars().all(|c| c.is_ascii_lowercase());
+            let address = Origin::parse(value);
+            let is_address = address.is_ok_and(|o| o.as_str() == value.trim_end_matches('/'));
+            // A place learns nothing from its own address.
+            let is_place = place.is_some() && host_of(value) == place;
+            !(named || is_word || is_address || is_place)
+        });
+        let redactor = Redactor::new(&BTreeMap::new(), &known);
+        let headers = self.headers.iter().flat_map(|(name, value)| [name, value]);
+        let parts = headers.chain([&self.url]).chain(&self.body);
+        let shown: Vec<_> = parts.map(|part| redactor.text(part)).collect();
+        let address = redactor.text(&self.url[..address_end(&self.url)]);
+        for (name, value) in known {
+            let mark = marker(&name);
+            if address.contains(&mark) {
+                self.address.push(name.clone());
+            }
+            if shown.iter().any(|part| part.contains(&mark)) {
+                self.sent.insert(name, value);
+            }
+        }
+    }
+}
+
+fn host_of(address: &str) -> Option<String> {
+    let uri: Uri = address.trim().parse().ok()?;
+    Some(uri.host()?.to_ascii_lowercase())
 }
 
 /// Secrets that are not sent, but that a server may still answer with: a name of another
@@ -161,8 +222,8 @@ fn others(
 fn prepare(params: &Params, env: Option<&EnvData>, is_agent: bool) -> Result<Prepared> {
     let mut sent = BTreeMap::new();
     let mut basic = Vec::new();
-    let mut fill = |text: &str| -> Result<Filled> {
-        let filled = fill(text, env)?;
+    let mut fill = |text: &str, form: bool| -> Result<Filled> {
+        let filled = fill(text, env, form)?;
         for (name, value, _) in &filled.secrets {
             if is_agent && value.chars().count() < MIN_SECRET_LEN {
                 return Err(Error::Other(format!(
@@ -174,16 +235,16 @@ fn prepare(params: &Params, env: Option<&EnvData>, is_agent: bool) -> Result<Pre
         Ok(filled)
     };
 
-    let url = fill(&params.url)?;
+    let url = fill(&params.url, false)?;
     let address = in_address(&url);
     let mut headers = Vec::with_capacity(params.headers.len());
     for (name, value) in &params.headers {
-        let name = fill(name)?.text;
+        let name = fill(name, false)?.text;
         // The answer must come in an encoding that can be searched for secrets.
         if name.eq_ignore_ascii_case("accept-encoding") {
             continue;
         }
-        let mut value = fill(value)?;
+        let mut value = fill(value, false)?;
         if name.eq_ignore_ascii_case("authorization")
             && let Some(rest) = strip_basic_prefix(&value.text)
         {
@@ -195,12 +256,25 @@ fn prepare(params: &Params, env: Option<&EnvData>, is_agent: bool) -> Result<Pre
         }
         headers.push((name, value.text));
     }
-    let body = params.body.as_deref().map(&mut fill).transpose()?;
+    let is_form = headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type")
+            && (value.trim().to_ascii_lowercase()).starts_with("application/x-www-form-urlencoded")
+    });
+    let body = match params.body.as_deref() {
+        // A name that stands for whole pairs is filled as it is.
+        Some(body) if is_form => {
+            let pairs = body.split('&').map(|pair| fill(pair, pair.contains('=')));
+            let pairs: Result<Vec<_>> = pairs.map(|pair| Ok(pair?.text)).collect();
+            Some(pairs?.join("&"))
+        }
+        Some(body) => Some(fill(body, false)?.text),
+        None => None,
+    };
     Ok(Prepared {
         method: params.method.trim().to_ascii_uppercase(),
         url: url.text,
         headers,
-        body: body.map(|body| body.text),
+        body,
         sent,
         address,
         basic,
@@ -213,7 +287,8 @@ struct Filled {
     secrets: Vec<(String, String, usize)>,
 }
 
-fn fill(text: &str, env: Option<&EnvData>) -> Result<Filled> {
+/// With `form`, values are written as a form has them.
+fn fill(text: &str, env: Option<&EnvData>, form: bool) -> Result<Filled> {
     let mut out = String::with_capacity(text.len());
     let mut secrets = Vec::new();
     let mut rest = text;
@@ -230,11 +305,16 @@ fn fill(text: &str, env: Option<&EnvData>) -> Result<Filled> {
         };
         out.push_str(before);
         let env = env.ok_or_else(|| Error::Other(format!("No environment gives `{name}`")))?;
+        let start = out.len();
+        let mut put = |value: &str| match form {
+            true => out.push_str(&crate::forge::enc(value)),
+            false => out.push_str(value),
+        };
         if let Some(value) = env.secrets.get(name) {
-            secrets.push((name.to_owned(), value.clone(), out.len()));
-            out.push_str(value);
+            secrets.push((name.to_owned(), value.clone(), start));
+            put(value);
         } else if let Some(value) = env.values.get(name) {
-            out.push_str(value);
+            put(value);
         } else {
             return Err(Error::Other(format!("{} has no `{name}`", env.name)));
         }
@@ -243,13 +323,18 @@ fn fill(text: &str, env: Option<&EnvData>) -> Result<Filled> {
     Ok(Filled { text: out, secrets })
 }
 
+/// Where the scheme, the host and the port of `url` end.
+fn address_end(url: &str) -> usize {
+    let scheme = url.find("://").map_or(0, |at| at + 3);
+    let path = url[scheme..].find(['/', '?', '#']);
+    path.map_or(url.len(), |at| scheme + at)
+}
+
 /// The secrets that have a part in the scheme, the host or the port.
 fn in_address(url: &Filled) -> Vec<String> {
     let text = &url.text;
     let scheme = text.find("://").map_or(0, |at| at + 3);
-    let end = text[scheme..]
-        .find(['/', '?', '#'])
-        .map_or(text.len(), |at| scheme + at);
+    let end = address_end(text);
     let host = text[scheme..end]
         .rfind('@')
         .map_or(scheme, |at| scheme + at + 1);
@@ -449,7 +534,9 @@ fn format_answer(answer: Answer, redactor: &Redactor) -> Value {
     if answer.cut {
         body.truncate(whole_characters(&body));
     }
+    let is_json = || serde_json::from_slice::<IgnoredAny>(&answer.body).is_ok();
     let (body, base64) = match String::from_utf8(body) {
+        Ok(text) if is_json() => (quote_marks(&text), false),
         Ok(text) => (text, false),
         Err(e) => (base64::encode(e.as_bytes()), true),
     };

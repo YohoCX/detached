@@ -50,14 +50,9 @@ pub fn create_mr_for(repo: String, window: &mut Window, cx: &mut App) {
 /// Opens the form for the work of a mission in `repos`, each with a tick.
 pub(crate) fn create_mrs_for(repos: Vec<String>, window: &mut Window, cx: &mut App) {
     with_chip(window, cx, |this, window, cx| {
-        if this.show_pending(window, cx) {
-            return;
+        if !repos.is_empty() && !this.show_pending(window, cx) {
+            this.open_form(repos, window, cx);
         }
-        let mut repos = repos.into_iter();
-        let Some(first) = repos.next() else {
-            return activity::say("No new commits for a merge request", false, cx);
-        };
-        this.open_form(first, repos.collect(), window, cx);
     });
 }
 
@@ -88,7 +83,13 @@ impl MrChip {
             .insert(window.window_handle().window_id(), this.clone());
         let create = actions::register(cx, "mr.create", move |window, cx| {
             if dock::repo_ambiguous(cx) {
-                crate::search::choose_checkout("Create Merge Request", create_mr_for, window, cx);
+                crate::search::choose_checkout(
+                    "Create Merge Request",
+                    false,
+                    create_mr_for,
+                    window,
+                    cx,
+                );
                 return;
             }
             let target = dock::active_repo(cx);
@@ -185,25 +186,18 @@ impl MrChip {
         if Repo::get(cx, &repo).is_some_and(|r| r.status.is_none()) {
             return self.open_once_read(repo, window, cx);
         }
-        self.open_form(repo, Vec::new(), window, cx);
+        self.open_form(vec![repo], window, cx);
     }
 
-    fn open_form(
-        &mut self,
-        first: String,
-        rest: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let asked = |path: &String| *path == first || rest.contains(path);
+    fn open_form(&mut self, asked: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let at_hand = Workspace::get(cx).repos_at_hand().iter();
-        let mut repos: Vec<_> = (at_hand.filter(|r| !r.read_only || asked(&r.path)))
+        let mut repos: Vec<_> = (at_hand.filter(|r| !r.read_only || asked.contains(&r.path)))
             .map(|r| r.path.clone())
             .collect();
-        if !repos.contains(&first) {
-            repos.push(first.clone());
+        if !repos.contains(&asked[0]) {
+            repos.push(asked[0].clone());
         }
-        let form = cx.new(|cx| Form::new(first, rest, repos, window, cx));
+        let form = cx.new(|cx| Form::new(asked, repos, window, cx));
         self.show(&form, window, cx);
     }
 
@@ -245,56 +239,5 @@ impl Render for MrChip {
             .tip(tip)
             .on_click(move |_, window, cx| show_mr(cx, window, repo.clone(), number))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use detached_core::git::testutil::Sandbox;
-    use gpui_kit::{TestAppContext, WindowOptions};
-
-    use super::*;
-
-    struct Host(Entity<MrChip>);
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.0.clone()
-        }
-    }
-
-    #[gpui_kit::test]
-    fn create_mrs_for_empty_list_does_not_panic(cx: &mut TestAppContext) {
-        let Sandbox { dir: _dir, state } = Sandbox::new();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            kit::init(cx);
-            kernel::init(Arc::new(state), cx);
-            window::register(cx);
-        });
-        let handle = cx.update(|cx| {
-            cx.open_window(WindowOptions::default(), |window, cx| {
-                let chip = cx.new(|cx| MrChip::new(window, cx));
-                cx.new(|_| Host(chip))
-            })
-            .unwrap()
-        });
-        handle
-            .update(cx, |_, window, cx| {
-                create_mrs_for(Vec::new(), window, cx);
-                assert_eq!(window::afloat(window, cx), None);
-                let notices = &activity::Activity::global(cx).read(cx).notices;
-                assert!(
-                    notices
-                        .iter()
-                        .any(|n| n.title == "No new commits for a merge request"),
-                    "{notices:?}"
-                );
-            })
-            .unwrap();
-        cx.update(kernel::end);
-        cx.run_until_parked();
     }
 }

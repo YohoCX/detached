@@ -84,13 +84,13 @@ pub(super) enum PaneEvent {
     Close,
 }
 
-struct Running {
-    mark: Option<MarkId>,
-    waiting: Option<String>,
-}
-
 enum Now {
     Still,
+    /// Another one may be shown meanwhile.
+    Runs {
+        mark: Option<MarkId>,
+        waiting: Option<String>,
+    },
     Failed(SharedString),
 }
 
@@ -149,11 +149,11 @@ impl Shown {
 pub(super) struct ResultPane {
     file: Option<FileKey>,
     mark: Option<MarkId>,
-    running: Option<Running>,
-    follow: bool,
     now: Now,
     shown: Option<Shown>,
     part: usize,
+    /// The marks whose last run gave way to another.
+    stopped: Vec<MarkId>,
 }
 
 impl EventEmitter<PaneEvent> for ResultPane {}
@@ -163,23 +163,28 @@ impl ResultPane {
         Self {
             file: None,
             mark: None,
-            running: None,
-            follow: false,
             now: Now::Still,
             shown: None,
             part: 0,
+            stopped: vec![],
         }
     }
 
-    fn running_here(&self) -> Option<&Running> {
-        self.running.as_ref().filter(|run| run.mark == self.mark)
+    pub(super) fn keep_stopped(&mut self) {
+        if let Now::Runs { mark, .. } = &self.now {
+            self.stopped.extend(mark.clone());
+        }
+    }
+
+    /// Whether the one shown is the one that runs.
+    fn runs_here(&self) -> bool {
+        matches!(&self.now, Now::Runs { mark, .. } if *mark == self.mark)
     }
 
     /// Shows the latest result of `file`, if there is one.
     pub(super) fn open(&mut self, file: FileKey, cx: &mut Context<Self>) -> bool {
         self.file = Some(file);
-        self.running = None;
-        self.follow = false;
+        self.stopped.clear();
         self.now = Now::Still;
         let latest = self.results(cx).last().map(|(mark, _)| mark.clone());
         self.show(latest, cx);
@@ -187,67 +192,62 @@ impl ResultPane {
     }
 
     pub(super) fn start(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
-        self.follow = true;
-        self.step(mark, cx);
-    }
-
-    /// Moves the running mark to a step of the current run, showing it while still followed.
-    pub(super) fn step(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
-        self.running = Some(Running {
+        let follows = !matches!(self.now, Now::Runs { .. }) || self.runs_here();
+        self.now = Now::Runs {
             mark: mark.clone(),
             waiting: None,
-        });
-        if self.follow {
-            self.now = Now::Still;
+        };
+        self.stopped.retain(|m| Some(m) != mark.as_ref());
+        if follows {
             self.show(mark, cx);
-        } else {
-            cx.notify();
         }
     }
 
     pub(super) fn wait(&mut self, question: Option<String>, cx: &mut Context<Self>) {
-        if let Some(run) = &mut self.running
-            && run.waiting != question
+        if let Now::Runs { waiting, .. } = &mut self.now
+            && *waiting != question
         {
-            run.waiting = question;
+            *waiting = question;
             cx.notify();
         }
     }
 
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
-        self.running = None;
-        self.follow = false;
         self.now = Now::Still;
         cx.notify();
     }
 
+    /// Keeps the result of the one that runs.
+    pub(super) fn keep(&mut self, result: RunResult, cx: &mut Context<Self>) {
+        if let (
+            Some(file),
+            Now::Runs {
+                mark: Some(mark), ..
+            },
+        ) = (&self.file, &self.now)
+        {
+            let all = &mut cx.default_global::<Results>().0;
+            let all = all.entry(file.clone()).or_default();
+            all.retain(|(other, _)| other != mark);
+            all.push((mark.clone(), Rc::new(result)));
+        }
+        if self.runs_here() {
+            self.show(self.mark.clone(), cx);
+        }
+    }
+
     pub(super) fn finish(&mut self, outcome: Result<RunResult>, cx: &mut Context<Self>) {
-        let ran = self.running.take().and_then(|run| run.mark);
-        let same = ran == self.mark;
         match outcome {
             Ok(result) => {
-                if let (Some(file), Some(mark)) = (&self.file, &ran) {
-                    let all = &mut cx.default_global::<Results>().0;
-                    let all = all.entry(file.clone()).or_default();
-                    all.retain(|(other, _)| other != mark);
-                    all.push((mark.clone(), Rc::new(result)));
-                }
-                if same {
-                    self.now = Now::Still;
-                    self.show(ran, cx);
-                } else {
-                    cx.notify();
-                }
+                self.keep(result, cx);
+                self.stop(cx);
             }
-            Err(Error::Cancelled) => {
-                if same {
-                    self.now = Now::Still;
-                }
-                cx.notify();
-            }
+            Err(Error::Cancelled) => self.stop(cx),
             Err(error) => {
+                if let Now::Runs { mark, .. } = &self.now {
+                    self.mark = mark.clone();
+                }
                 self.now = Now::Failed(error.to_string().into());
-                self.mark = ran;
                 self.shown = None;
                 cx.notify();
             }
@@ -271,8 +271,9 @@ impl ResultPane {
     }
 
     pub(super) fn pick(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
-        self.follow = self.running.as_ref().is_some_and(|run| run.mark == mark);
-        self.now = Now::Still;
+        if !matches!(self.now, Now::Runs { .. }) {
+            self.now = Now::Still;
+        }
         self.show(mark, cx);
     }
 
@@ -280,24 +281,25 @@ impl ResultPane {
         let mut results = self.results(cx).iter();
         let result = results.find(|(other, _)| Some(other) == mark.as_ref());
         self.shown = result.map(|(_, result)| Shown::of(result));
+        if mark.as_ref().is_some_and(|m| self.stopped.contains(m)) {
+            self.shown = None;
+        }
         self.mark = mark;
         self.part = 0;
         cx.notify();
     }
 
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let runs = self.running_here().is_some();
+        let runs = self.runs_here();
+        let running = match &self.now {
+            Now::Runs { mark, .. } => mark.as_ref(),
+            _ => None,
+        };
         let (title, state) = self.state(cx);
         let mut marks: Vec<_> = self.results(cx).iter().map(|(m, _)| m.clone()).collect();
-        for mark in [
-            self.running.as_ref().and_then(|run| run.mark.clone()),
-            self.mark.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !marks.contains(&mark) {
-                marks.push(mark);
+        for mark in self.stopped.iter().chain(running).chain(&self.mark) {
+            if !marks.contains(mark) {
+                marks.push(mark.clone());
             }
         }
         let picked = marks.iter().position(|m| Some(m) == self.mark.as_ref());
@@ -357,16 +359,17 @@ impl ResultPane {
             (title.into(), spinner.into_any_element())
         };
         let done = |title: SharedString, tone, word| (title, dot(tone, word).into_any_element());
-        if let Some(run) = self.running_here() {
-            return match run.waiting {
+        match (&self.now, &self.shown) {
+            (Now::Runs { waiting, .. }, _) if self.runs_here() => match waiting {
                 Some(_) => spins("Waiting for the owner", Tone::Waits),
                 None => spins("Running…", Tone::Runs),
-            };
-        }
-        match (&self.now, &self.shown) {
+            },
             (Now::Failed(_), _) => done("Failed".into(), Tone::Bad, "Failed"),
-            (Now::Still, None) => ("Result".into(), div().into_any_element()),
-            (Now::Still, Some(shown)) => {
+            (_, None) if self.mark.iter().any(|m| self.stopped.contains(m)) => {
+                done("Stopped".into(), Tone::Dim, "Stopped")
+            }
+            (_, None) => ("Result".into(), div().into_any_element()),
+            (_, Some(shown)) => {
                 let last = Last::of(shown.state, &shown.title);
                 done(last.title, last.tone, last.word)
             }
@@ -376,12 +379,11 @@ impl ResultPane {
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let place = div().flex_1().min_w_0().min_h_0();
         let picked = self.part;
-        let runs = self.running_here().is_some();
+        let runs = self.runs_here();
         let Some(shown) = &mut self.shown else {
-            return match runs {
-                true => place.child(empty("Running…")).into_any_element(),
-                false => place.into_any_element(),
-            };
+            return place
+                .children(runs.then(|| empty("Running…")))
+                .into_any_element();
         };
         let strip = (shown.parts.len() > 1).then(|| {
             let items = shown.parts.iter().enumerate().map(|(ix, part)| {
@@ -428,19 +430,21 @@ impl ResultPane {
 
 impl Render for ResultPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let waiting = self.running_here().and_then(|run| run.waiting.as_deref());
-        let bar = match (waiting, &self.now) {
-            (Some(question), _) => Some(
+        let bar = match &self.now {
+            Now::Runs {
+                waiting: Some(question),
+                ..
+            } if self.runs_here() => Some(
                 banner(
                     "plugin.result.waiting",
                     format!("Waiting for the owner: {question}"),
                 )
                 .tone(Tone::Waits),
             ),
-            (None, Now::Failed(error)) => {
+            Now::Failed(error) => {
                 Some(banner("plugin.result.error", error.clone()).tone(Tone::Bad))
             }
-            (None, Now::Still) => None,
+            _ => None,
         };
         column()
             .id("plugin.result")

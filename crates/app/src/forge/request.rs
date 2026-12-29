@@ -15,7 +15,7 @@ use kernel::activity::{self, Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, JiraEdit, Scope};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workset::acceptance;
@@ -134,36 +134,29 @@ fn words_key(of: &[&str], cx: &App) -> String {
 }
 
 /// What was written and not used yet: none of `repos` has a request that is newer than the words.
-fn kept<'a>(
-    key: &str,
-    mut repos: impl Iterator<Item = &'a str>,
-    seen: &BTreeMap<String, u64>,
-    cx: &App,
-) -> Option<Words> {
-    ui_state::get::<Words>(key, cx).filter(|words| repos.all(|r| words.seen.get(r) == seen.get(r)))
+fn kept(key: &str, repos: &[String], seen: &BTreeMap<String, u64>, cx: &App) -> Option<Words> {
+    ui_state::get::<Words>(key, cx)
+        .filter(|words| repos.iter().all(|r| words.seen.get(r) == seen.get(r)))
 }
 
 impl Form {
-    /// For `first` and `rest`, `first` being what it is of; the others of `repos` wait for a tick.
+    /// For `asked`, the first of which is what it is of; the others of `repos` wait for a tick.
     pub fn new(
-        first: String,
-        rest: Vec<String>,
+        asked: Vec<String>,
         repos: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let scope = Workspace::get(cx).scope().clone();
         let set = mission(cx).cloned();
-        let branch = Repo::get(cx, &first)
-            .and_then(Repo::branch)
-            .unwrap_or_default();
+        let branch = |repo| Repo::get(cx, repo)?.branch();
+        let branch = branch(&asked[0]).unwrap_or_default();
         let key = match &set {
             Some(set) => words_key(&[&set.id], cx),
-            None => words_key(&[&first, &branch], cx),
+            None => words_key(&[&asked[0], &branch], cx),
         };
         let seen = set.as_ref().map(|set| seen_mrs(&set.id, cx));
-        let asked = std::iter::once(first.as_str()).chain(rest.iter().map(String::as_str));
-        let kept = kept(&key, asked, &seen.unwrap_or_default(), cx);
+        let kept = kept(&key, &asked, &seen.unwrap_or_default(), cx);
         let suggested = set
             .as_ref()
             .map_or_else(String::new, |set| set.name.clone());
@@ -172,9 +165,9 @@ impl Form {
             None => (Some(suggested.clone()), suggested),
         };
         let words = kept.unwrap_or_default();
-        let left = |repo: &str| !rest.is_empty() && words.without.contains(repo);
+        let left = |repo: &str| asked.len() > 1 && words.without.contains(repo);
         let lines = repos.into_iter().map(|repo| Line {
-            ticked: (repo == first || rest.contains(&repo)) && !left(&repo),
+            ticked: asked.contains(&repo) && !left(&repo),
             target: words.targets.get(&repo).cloned(),
             new: None,
             reading: None,
@@ -182,7 +175,8 @@ impl Form {
             repo,
         });
         let mut lines: Vec<_> = lines.collect();
-        lines.sort_by_key(|line| line.repo != first);
+        let asked = asked[0].clone();
+        lines.sort_by_key(|line| line.repo != asked);
         let title = cx.new(|cx| FieldState::new(window, cx).default_value(title));
         if suggested.is_some() {
             title.update(cx, |title, cx| title.select_all(window, cx));
@@ -205,7 +199,7 @@ impl Form {
             }),
             session: Workspace::get(cx).session_id().to_owned(),
             scope,
-            asked: first,
+            asked,
             lines,
             key,
             draft: words.draft,
@@ -251,23 +245,27 @@ impl Form {
     }
 
     fn way<'a>(&'a self, line: &'a Line, cx: &'a App) -> Way<'a> {
-        let Some(status) = Repo::get(cx, &line.repo).and_then(Repo::status) else {
-            return Way::Reading;
+        let status = match Repo::get(cx, &line.repo).and_then(|r| r.status.as_ref()) {
+            Some(Ok(status)) => status,
+            Some(Err(why)) => return Way::No(why.clone()),
+            None => return Way::Reading,
         };
         let pushed = status.upstream.is_some();
-        if let Some(rows) = self.rows.as_ref().map(|rows| rows.read(cx)) {
-            let all = rows.value.as_ref();
-            if all.is_none() && rows.error.is_none() {
-                return Way::Reading;
+        let rows = self.rows.as_ref().map(|rows| rows.read(cx).known());
+        match rows {
+            Some(Known::Reading) => return Way::Reading,
+            Some(Known::Is(all, _)) => {
+                let row = all.iter().find(|row| row.checkout == line.repo);
+                let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
+                if let Some(row) = row.filter(work) {
+                    return Way::Work(row);
+                }
             }
-            let row = all.and_then(|all| all.iter().find(|row| row.checkout == line.repo));
-            let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
-            if let Some(row) = row.filter(work) {
-                return Way::Work(row);
-            }
+            _ => {}
         }
         if !pushed {
-            return Way::No(NOT_PUSHED.into());
+            let why = rows.and_then(Known::error).unwrap_or(NOT_PUSHED);
+            return Way::No(why.into());
         }
         match &line.new {
             Some((branch, new)) if Some(branch) == status.branch.as_ref() => match new {
@@ -320,13 +318,18 @@ impl Form {
             }
     }
 
-    fn ready(&self, cx: &App) -> bool {
+    /// Why it cannot be sent yet.
+    fn lacks(&self, cx: &App) -> Option<&'static str> {
         let waits =
             |line: &Line| line.ticked && matches!(self.way(line, cx), Way::Reading | Way::Unread);
-        !self.pending
-            && !self.title.read(cx).value().trim().is_empty()
-            && self.lines.iter().any(|line| self.goes(line, cx))
-            && !self.lines.iter().any(waits)
+        match () {
+            _ if self.lines.iter().any(waits) => Some("Reading…"),
+            _ if !self.lines.iter().any(|line| self.goes(line, cx)) => {
+                Some("No repository is ready and chosen")
+            }
+            _ if self.title.read(cx).value().trim().is_empty() => Some("Write a title first"),
+            _ => None,
+        }
     }
 
     /// Whether it could be read; what stands in the way of a request is no failure.
@@ -363,14 +366,15 @@ impl Form {
         let form = cx.entity();
         cx.spawn(async move |_, cx| {
             let failed = match read {
-                Some(read) => !read.await,
-                None => false,
+                Some(read) => Some(!read.await),
+                None => None,
             };
-            form.read_with(cx, |form, cx| {
-                match form.lines.first().map(|line| form.way(line, cx)) {
-                    Some(Way::No(why)) => Err((why, failed)),
-                    _ => Ok(()),
+            form.read_with(cx, |form, cx| match form.way(&form.lines[0], cx) {
+                Way::No(why) => {
+                    let failed = failed.unwrap_or(why != NOT_PUSHED);
+                    Err((why, failed))
                 }
+                _ => Ok(()),
             })
         })
     }
@@ -384,7 +388,7 @@ impl Form {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready(cx) {
+        if self.pending || self.lacks(cx).is_some() {
             return;
         }
         let publish = self.publish(cx);

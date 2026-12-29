@@ -10,7 +10,8 @@ use super::{
 pub(super) enum Row {
     /// How many lines the patch left out here.
     Hidden(usize),
-    Code(Pair),
+    /// In one column a changed line is without the one it is compared with, which stands apart.
+    Code(Pair, Option<usize>),
 }
 
 pub(super) fn rows(file: &File, mode: Mode) -> Vec<Row> {
@@ -21,13 +22,13 @@ pub(super) fn rows(file: &File, mode: Mode) -> Vec<Row> {
         }
         for run in file.0.pairs[pairs.clone()].chunk_by(|a, b| a.changed && b.changed) {
             if mode == Mode::Split || !run[0].changed {
-                rows.extend(run.iter().copied().map(Row::Code));
+                rows.extend(run.iter().map(|&pair| Row::Code(pair, None)));
                 continue;
             }
             let old = run.iter().filter(|pair| pair.old.is_some());
-            rows.extend(old.map(|&pair| Row::Code(Pair { new: None, ..pair })));
+            rows.extend(old.map(|&pair| Row::Code(Pair { new: None, ..pair }, pair.new)));
             let new = run.iter().filter(|pair| pair.new.is_some());
-            rows.extend(new.map(|&pair| Row::Code(Pair { old: None, ..pair })));
+            rows.extend(new.map(|&pair| Row::Code(Pair { old: None, ..pair }, pair.old)));
         }
     }
     rows
@@ -37,7 +38,7 @@ pub(super) fn rows(file: &File, mode: Mode) -> Vec<Row> {
 pub(super) fn places(file: &File, rows: &[Row]) -> [Vec<usize>; 2] {
     let mut places = [Side::Old, Side::New].map(|side| vec![0; file.side(side).lines.len()]);
     for (row, pair) in rows.iter().enumerate().filter_map(|(ix, row)| match row {
-        Row::Code(pair) => Some((ix, pair)),
+        Row::Code(pair, _) => Some((ix, pair)),
         Row::Hidden(_) => None,
     }) {
         for side in [Side::Old, Side::New] {

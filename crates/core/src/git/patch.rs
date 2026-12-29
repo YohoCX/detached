@@ -6,7 +6,7 @@ use imara_diff::{Algorithm, Diff, InternedInput, Token};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::git::diff::file_diff;
+use crate::git::diff::{file_diff, git_made_crlf};
 use crate::state::AppState;
 use crate::types::{Content, DiffSide, FileDiff, Side};
 
@@ -56,7 +56,7 @@ pub fn file_patch(
 ) -> Result<FilePatch> {
     fn text(c: &Content) -> Option<&str> {
         match c {
-            Content::Text { text } | Content::Conflicted { text } => Some(text),
+            Content::Text { text, .. } | Content::Conflicted { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -69,9 +69,32 @@ pub fn file_patch(
     if !diffable {
         return Ok(FilePatch::Sides(d));
     }
+    let from = orig_path.unwrap_or(path);
+    let lf = |text: &str| text.replace("\r\n", "\n");
+    let (one, two);
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b))
+            if a != b
+                && a.contains("\r\n")
+                && *left != Side::Worktree
+                && git_made_crlf(&state.env(), repo, from, left)? =>
+        {
+            (one, two) = (lf(a), lf(b));
+            (Some(&*one), Some(&*two))
+        }
+        sides => sides,
+    };
     Ok(match (a, b) {
+        // Bytes that are no letters all read the same, so equal texts tell nothing.
+        (Some(a), Some(b))
+            if a == b
+                && b.contains(char::REPLACEMENT_CHARACTER)
+                && matches!(d.right, Content::Text { fixed: Some(_), .. }) =>
+        {
+            FilePatch::Sides(d)
+        }
         (Some(a), Some(b)) if a == b => FilePatch::Unchanged(b.into()),
-        _ => FilePatch::Patch(unified(orig_path.unwrap_or(path), path, a, b)),
+        _ => FilePatch::Patch(unified(from, path, a, b)),
     })
 }
 
@@ -237,6 +260,20 @@ mod tests {
     }
 
     #[test]
+    fn endings_that_git_makes_are_no_change_and_a_persons_are() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        sb.commit(&work, "f", "one\ntwo\n", "f");
+        sb.commit(&work, "crlf", "one\r\ntwo\r\n", "crlf");
+        sb.git(&work, &["config", "core.autocrlf", "true"]);
+        std::fs::write(work.join("f"), "one\n2\n").unwrap();
+        std::fs::write(work.join("crlf"), "one\ntwo\n").unwrap();
+        let p = |path| file_patch(&sb.state, &work, path, None, &Side::Head, &Side::Worktree);
+        assert!(patch(p("f").unwrap()).ends_with("@@\n one\n-two\n+2\n"));
+        assert!(patch(p("crlf").unwrap()).contains("-one\r\n"));
+    }
+
+    #[test]
     fn renames_with_and_without_edits_and_equal_sides() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
@@ -330,6 +367,7 @@ mod tests {
         let sides = |left, right| FilePatch::Sides(FileDiff { left, right });
         let text = || Content::Text {
             text: "text now\n".into(),
+            fixed: None,
         };
 
         assert_eq!(
@@ -361,7 +399,11 @@ mod tests {
         match p("f", &Side::Head, &Side::Worktree) {
             FilePatch::Sides(FileDiff {
                 left: Content::Text { .. },
-                right: Content::Conflicted { text },
+                right:
+                    Content::Conflicted {
+                        text,
+                        deleted: false,
+                    },
             }) => assert!(text.contains("<<<<<<<")),
             p => panic!("{p:?}"),
         }
@@ -373,5 +415,24 @@ mod tests {
         assert_eq!(quote("b/", "naïve"), "b/naïve");
         assert_eq!(quote("a/", "x\ty\"z\\"), "\"a/x\\011y\\\"z\\\\\"");
         assert_eq!(quote("", "line\nbreak"), "\"line\\012break\"");
+    }
+
+    #[test]
+    fn non_utf8_byte_changes_are_not_reported_as_unchanged() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        std::fs::write(work.join("cp.txt"), b"a\x80\n").unwrap();
+        sb.git(&work, &["add", "cp.txt"]);
+        sb.git(&work, &["commit", "-qm", "cp"]);
+        let after = |bytes: &[u8]| {
+            std::fs::write(work.join("cp.txt"), bytes).unwrap();
+            let (head, now) = (Side::Head, Side::Worktree);
+            file_patch(&sb.state, &work, "cp.txt", None, &head, &now).unwrap()
+        };
+        assert!(matches!(after(b"a\x81\n"), FilePatch::Sides(_)));
+        let FilePatch::Patch(lines) = after(b"a\x80\nb\n") else {
+            panic!("a changed line is still shown");
+        };
+        assert!(lines.contains("+b"), "{lines}");
     }
 }

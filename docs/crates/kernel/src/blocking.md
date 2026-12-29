@@ -15,6 +15,8 @@ core's cancellable op ids. Every `Resource` load and named call ends here.
   result, then reloads the `Settings` snapshot if core's revision moved.
 - `stream(cx, f, on_batch) -> Task<R>`: `f` gets a sink; items reach `on_batch` in order, at most
   one batch per `FRAME`; the task resolves with `f`'s result after the last batch.
+- `save(cx, f) -> Task<R>`: `run` for what the app keeps on disk, on one thread of its own: one after
+  another, and the quit waits for all of it, 20 s at most (`Saves`). A save waits for no other save.
 - `run_as(cx, ask, f)`: `run`, in a lane of its own when `f` asks a forge.
 - `QueryId::new(cx)`: a fresh core op id (`AppState::ops`); `id` is what the job passes to
   `core.op`. Dropping the handle cancels the op.
@@ -45,5 +47,6 @@ core's cancellable op ids. Every `Resource` load and named call ends here.
 - `crates/kernel/src/blocking.rs`: `runs_off_the_ui_thread_and_resumes_on_it`,
   `runs_sixteen_jobs_at_once`, `streams_every_item_in_order_and_then_the_result`,
   `a_few_jobs_ask_a_forge_at_a_time_and_the_newest_goes_first`,
+  `saves_go_in_order_and_the_quit_waits_for_them`,
   `a_panic_in_the_job_resumes_on_the_ui_thread`, `a_dropped_query_id_cancels_its_query`.
 - `cargo test -p detached-kernel blocking::`.

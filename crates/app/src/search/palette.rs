@@ -31,9 +31,9 @@ use crate::actions::{self, Action, Registration};
 use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
-use crate::util::fuzzy;
+use crate::util::{Chosen, fuzzy};
+use items::mr_number;
 pub(super) use items::{GROUPS, action_group, action_icon};
-use items::{ItemKey, mr_number};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
@@ -41,8 +41,6 @@ use kernel::own::{Own, owned};
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
-
-pub(super) type TabId = gpui_kit::base::dock::PanelId;
 
 #[derive(Clone)]
 enum Item {
@@ -77,7 +75,7 @@ enum Item {
     },
     Session(String, String),
     Archived(String, String),
-    Tab(String, TabId),
+    Tab(String, gpui_kit::base::dock::PanelId),
     Recent(RecentTab),
     Chat(String, String, std::rc::Rc<crate::chat::SessionChat>),
     Waiting(String, Entry),
@@ -99,6 +97,30 @@ enum Item {
 impl Item {
     fn selectable(&self) -> bool {
         !matches!(self, Item::Group(_) | Item::ExternalDocError(_))
+    }
+
+    /// Tells it from the others, as the rows are made anew at each draw.
+    fn key(&self, cx: &App) -> String {
+        let id = match self {
+            Item::File(l) => format!("{}\0{:?}\0{}", l.repo, l.rev, l.path),
+            Item::Branch { repo, label, .. } => format!("{repo}\0{label}"),
+            Item::Mr { repo, number, .. } => format!("{repo}\0{number}"),
+            Item::Action(a, _) => a.id.into(),
+            Item::DockApp { name: id, .. } | Item::Settings { id, .. } => (*id).into(),
+            Item::Page { id, .. } => id.to_string(),
+            Item::Tab(_, id) => format!("{id:?}"),
+            Item::Recent(tab) => format!("{}\0{:?}", tab.session, tab.panel),
+            Item::Chat(_, _, chat) => chat.key(cx),
+            Item::Waiting(_, entry) => crate::waiting::key(entry),
+            Item::ExternalDoc(hit) => format!("{}\0{}", hit.provider, hit.id),
+            Item::Session(id, _)
+            | Item::Archived(id, _)
+            | Item::NewSession { name: id, .. }
+            | Item::Checkout { path: id, .. }
+            | Item::Group(id)
+            | Item::ExternalDocError(id) => id.clone(),
+        };
+        format!("{:?}\0{id}", std::mem::discriminant(self))
     }
 
     /// What the query matches.
@@ -166,8 +188,10 @@ pub struct Palette {
     /// The mode this view last saw open.
     mode: Option<Mode>,
     input: Entity<InputState>,
+    /// The row that is lit now.
     sel: usize,
-    picked: Option<ItemKey>,
+    /// The row somebody lit; without one the first is.
+    picked: Option<Chosen<String>>,
     return_focus: Option<WeakFocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
@@ -214,7 +238,7 @@ impl Palette {
             ),
             cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
-                    this.reset_sel();
+                    this.picked = None;
                     this.scroll = UniformListScrollHandle::new();
                     this.search(cx);
                     this.search_ext_docs(cx);
@@ -304,7 +328,7 @@ impl Palette {
             if matches!(self.mode, None | Some(Mode::Action))
                 || matches!(
                     mode,
-                    Some(Mode::Checkout(_) | Mode::Session | Mode::Tabs | Mode::Vcs)
+                    Some(Mode::Checkout(..) | Mode::Session | Mode::Tabs | Mode::Vcs)
                 )
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -315,7 +339,7 @@ impl Palette {
                 self.scroll = UniformListScrollHandle::new();
             }
             self.mode = mode;
-            self.reset_sel();
+            self.picked = None;
         }
         if mode.is_some() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
@@ -323,8 +347,7 @@ impl Palette {
         if mode == Some(Mode::Tabs) {
             if previous != mode {
                 let rows = self.rows(window, cx);
-                let active = crate::dock::focused_tabs(cx).1;
-                self.picked = rows.get(active).and_then(|r| r.item.key(cx));
+                self.pick(crate::dock::focused_tabs(cx).1, &rows, cx);
             }
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
@@ -352,7 +375,7 @@ impl Palette {
             self.clear_ext_docs();
             self.ext_docs_notified.clear();
             self.mr = None;
-            self.reset_sel();
+            self.picked = None;
         }
         if matches!(
             self.mode,
@@ -370,7 +393,6 @@ impl Palette {
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
-                    this.recent_load = None;
                     this.recent = recent;
                     cx.notify();
                 });
@@ -389,7 +411,7 @@ impl Palette {
             (Some(Mode::Vcs), _) => "Find a git action".into(),
             (Some(Mode::Session), _) => "Go to a mission, chat, tab or !123".into(),
             (Some(Mode::Tabs), _) => "Switch to a tab".into(),
-            (Some(Mode::Checkout(title)), _) => (*title).into(),
+            (Some(Mode::Checkout(title, _)), _) => (*title).into(),
             (None, _) => String::new(),
         };
         if *self.input.read(cx).presentation().placeholder() != placeholder {
@@ -429,7 +451,7 @@ impl Palette {
         }
         if self.asked.as_ref().map(|a| (&a.1, &a.2)) != ask.as_ref().map(|a| (&a.1, &a.2)) {
             self.files.clear();
-            self.reset_sel();
+            self.picked = None;
         }
         self.asked = ask.clone();
         self.seq += 1;
@@ -439,8 +461,9 @@ impl Palette {
             self.files.clear();
             return;
         };
-        let items: Vec<_> = self.files.iter().map(|r| r.item.clone()).collect();
-        self.files = hits(&items, &query);
+        // Until the answer comes, only what fits the new words stays.
+        let had: Vec<_> = self.files.iter().map(|row| row.item.clone()).collect();
+        self.files = hits(&had, &query);
         let scope = Workspace::get(cx).scope();
         let found = scope.quick_open(cx, repos, rev.clone(), query, limit);
         self.file_load = Some(cx.spawn(async move |this, cx| {
@@ -449,7 +472,6 @@ impl Palette {
                 if this.seq != seq {
                     return;
                 }
-                this.file_load = None;
                 let found = found.unwrap_or_else(|error| {
                     kernel::activity::say(error.to_string(), true, cx);
                     vec![]
@@ -653,14 +675,9 @@ impl Palette {
         crate::plugins::attach_ext_doc_hit(scope, hit, window, cx);
     }
 
-    fn reset_sel(&mut self) {
-        self.sel = 0;
-        self.picked = None;
-    }
-
     fn attach_selected_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let sel = self.resolved(&rows, cx);
+        let sel = self.lit(&rows, cx);
         if let Some(Row {
             item: Item::ExternalDoc(hit),
             ..
@@ -708,4 +725,74 @@ impl Palette {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use std::path::Path;
+
+    use super::items::mr_number;
+    use super::row::{checkout_detail, split};
+
+    #[test]
+    fn parses_exact_mr_numbers() {
+        assert_eq!(mr_number(" !123 "), Some(123));
+        assert_eq!(mr_number("#123"), Some(123));
+        for query in ["123", "!0", "#", "!+123", "#123 fix", "!１２３"] {
+            assert_eq!(mr_number(query), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn checkout_detail_strips_repeated_name_and_shortens_home() {
+        let home = Some(Path::new("/Users/me"));
+        assert_eq!(
+            checkout_detail(
+                "catalog/api",
+                "/Users/me/dev/code/javascript/catalog/api",
+                home,
+            ),
+            "~/dev/code/javascript"
+        );
+        assert_eq!(checkout_detail("detached", "/Users/me/detached", home), "~");
+        assert_eq!(
+            checkout_detail("catalog/api", "/Users/me/worktrees/catalog/api/feat", home),
+            "~/worktrees/catalog/api/feat"
+        );
+        assert_eq!(
+            checkout_detail("catalog/api", "/srv/work/catalog/api", None),
+            "/srv/work"
+        );
+        assert_eq!(
+            checkout_detail("catalog/api", r"C:\Users\me\dev\catalog\api", None),
+            r"C:\Users\me\dev"
+        );
+        assert_eq!(
+            checkout_detail("catalog/api", r"C:\catalog\api", None),
+            r"C:\"
+        );
+        assert_eq!(
+            checkout_detail("catalog/api", r"\\files\share\work\catalog\api", None),
+            r"\\files\share\work"
+        );
+        assert_eq!(
+            checkout_detail(
+                "catalog/api",
+                r"C:\Users\me\dev\catalog\api",
+                Some(Path::new(r"C:\Users\me")),
+            ),
+            "~/dev"
+        );
+    }
+
+    #[test]
+    fn split_maps_char_indices_to_the_name_and_the_folder() {
+        assert_eq!(
+            split("src/comp-07.ts", &[0, 4, 5, 13]),
+            [("comp-07.ts", vec![0, 1, 9]), ("src/", vec![0])]
+        );
+        assert_eq!(split("a.ts", &[0]), [("a.ts", vec![0]), ("", vec![])]);
+        // Indices count chars, not bytes.
+        assert_eq!(
+            split("é/ü/ö.ts", &[0, 2, 4, 5]),
+            [("ö.ts", vec![0, 1]), ("é/ü/", vec![0, 2])]
+        );
+    }
+}

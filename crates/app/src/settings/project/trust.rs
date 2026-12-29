@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use detached_core::settings::repo_defaults::{ExceptionEdit, TrustSetting, effective};
+use detached_core::settings::repo_defaults::{ExceptionEdit, TrustPart, TrustSetting, effective};
 use gpui_kit::{
     App, AppContext, Context, ElementId, Entity, ParentElement, SharedString, Styled, Window, div,
     prelude::FluentBuilder,
@@ -38,18 +38,14 @@ pub(crate) fn let_agents_work(
     cx: &App,
 ) -> Option<Button> {
     let repo = project_of(repo.to_owned(), cx);
-    let trust = setting_of(&repo, cx).filter(|trust| !trust.trusted)?;
+    setting_of(&repo, cx).filter(|trust| !trust.trusted)?;
     let then = Rc::new(then);
     let go = move |_: &_, _: &mut Window, cx: &mut App| {
         let scope = Workspace::get(cx).scope().clone();
-        let trust = TrustSetting {
-            trusted: true,
-            ..trust.clone()
-        };
         let edit = SettingsEdit::RepoException {
             workspace: scope.id().workspace.clone(),
             repo: repo.clone(),
-            edit: ExceptionEdit::Trust(Some(trust)),
+            edit: ExceptionEdit::TrustPart(TrustPart::Trusted(true)),
         };
         let (saved, then) = (scope.edit_settings(cx, edit), then.clone());
         kernel::spawn(cx, async move |cx| {
