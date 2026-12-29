@@ -8,6 +8,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div,
 };
+use kernel::diff_notes::Review;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small};
@@ -21,8 +22,12 @@ use crate::actions::Run;
 use crate::files::{Landed, Patch, Pictures, Shown};
 use crate::panel;
 
+/// The note being written; the mission has it as it stands in the field.
 struct Draft {
+    review: Review,
     anchor: Anchor,
+    /// What stood there when the field was opened.
+    before: String,
     line: Line,
     words: Entity<AreaState>,
     _events: Subscription,
@@ -117,30 +122,36 @@ impl Pane {
 
     /// Opens the field under `line`, with what was written there before.
     fn write(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(anchor) = self.anchor(line, cx) else {
+        let (Some(anchor), Some(review)) = (self.anchor(line, cx), notes::review(cx)) else {
             return;
         };
-        self.keep(cx);
         let before = notes::on(&anchor, cx).map_or_else(String::new, |note| note.body);
         let words = cx.new(|cx| {
             AreaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("What should change here?")
-                .default_value(before)
+                .default_value(before.clone())
         });
         go_on(&words, window, cx);
-        let _events = cx.subscribe_in(&words, window, |this, _, e: &FieldEvent, window, cx| {
-            if let FieldEvent::PressEnter {
+        let _events = cx.subscribe_in(&words, window, |this, words, e, window, cx| match e {
+            FieldEvent::Change => {
+                if let Some(draft) = &this.draft {
+                    notes::save(&draft.review, &draft.anchor, &words.read(cx).value(), cx);
+                }
+            }
+            FieldEvent::PressEnter {
                 secondary: true, ..
-            } = e
-            {
-                this.keep(cx);
+            } => {
+                this.close(cx);
                 let lines = this.patch.read(cx).state.focus_handle(cx);
                 window.focus(&lines, cx);
             }
+            _ => {}
         });
         self.draft = Some(Draft {
+            review,
             anchor,
+            before,
             line,
             words,
             _events,
@@ -148,13 +159,17 @@ impl Pane {
         cx.notify();
     }
 
-    /// Keeps what is written as a note; nothing written takes the note away.
-    fn keep(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = self.draft.take() {
-            let words = draft.words.read(cx).value();
-            notes::save(draft.anchor, &words, cx);
-        }
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.draft = None;
         cx.notify();
+    }
+
+    /// Puts back what stood there before.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.draft {
+            notes::save(&draft.review, &draft.anchor, &draft.before, cx);
+        }
+        self.close(cx);
     }
 
     fn head(&self, doc: &DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -293,16 +308,11 @@ fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement +
                 .child(
                     button("changes.note.cancel", "Cancel")
                         .quiet()
-                        .on_click(move |_, _, cx| {
-                            leave.update(cx, |pane, cx| {
-                                pane.draft = None;
-                                cx.notify();
-                            });
-                        }),
+                        .on_click(move |_, _, cx| leave.update(cx, Pane::cancel)),
                 )
                 .child(
                     button("changes.note.keep", "Add the note")
-                        .on_click(move |_, _, cx| keep.update(cx, Pane::keep)),
+                        .on_click(move |_, _, cx| keep.update(cx, Pane::close)),
                 ),
         )
 }

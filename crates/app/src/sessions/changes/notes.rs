@@ -18,7 +18,7 @@ use super::super::tell::tell;
 use crate::window::confirm;
 use detached_core::types::DiffSide;
 
-fn review(cx: &App) -> Option<Review> {
+pub(super) fn review(cx: &App) -> Option<Review> {
     let w = Workspace::get(cx);
     Some(Review::new(w.id()?, w.session_id()))
 }
@@ -45,11 +45,10 @@ pub(super) fn of(doc: &DiffDoc, cx: &App) -> Vec<(Line, Note)> {
 }
 
 /// Keeps `words` on their line; without words the note goes.
-pub(super) fn save(anchor: Anchor, words: &str, cx: &mut App) {
-    match review(cx) {
-        Some(review) if words.trim().is_empty() => review.resolve(&anchor, cx),
-        Some(review) => review.save(anchor, words, cx),
-        None => {}
+pub(super) fn save(review: &Review, anchor: &Anchor, words: &str, cx: &mut App) {
+    match words.trim().is_empty() {
+        true => review.resolve(anchor, cx),
+        false => review.save(anchor.clone(), words, cx),
     }
 }
 

@@ -468,3 +468,32 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
     me.press("Repository's check");
     me.sees("Unavailable");
 });
+
+everywhere!(a_note_being_written_stays_on_its_line, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        fs::write(topic.trees[0].join("new.rs"), "one\n").unwrap();
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.press("retry.rs");
+    me.moves_over("1 added, 1 removed", "Write a note");
+    me.press("Write a note");
+    me.types("Cap it at a minute");
+    me.sees("Send 1 note");
+    me.press("new.rs");
+    me.sees("1 added, 0 removed");
+    me.moves_over("1 added, 0 removed", "Write a note");
+    me.press("Write a note");
+    me.types("Say why");
+    me.sees("Send 2 notes");
+    me.press("Cancel");
+    me.sees("Send 1 note");
+    me.press("retry.rs");
+    me.sees("Cap it at a minute");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.press("Send 1 note");
+    me.sees("Please address these notes on the changes");
+    me.sees("Cap it at a minute");
+});
