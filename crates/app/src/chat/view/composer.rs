@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use kernel::blocking;
 use kernel::calls::Attachment;
+use kernel::chat::KeptPart;
 use kit::basis::small;
 use kit::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Paste};
 use kit::patterns::{Composer, Sent, composer};
@@ -77,9 +78,16 @@ impl ChatView {
 
     /// Reads again the files whose reading ended with the view that began it.
     pub(super) fn read_on(&mut self, cx: &mut Context<Self>) {
+        let unread = self.attached.iter().filter(|a| a.reading);
+        let (ids, copies): (Vec<_>, Vec<_>) = unread
+            .filter_map(|a| Some((a.id, KeptPart::new(&a.part, Some(a.saved.clone()?)))))
+            .unzip();
+        if !ids.is_empty() {
+            self.read_again(ids, copies, cx);
+        }
         for there in [true, false] {
-            let unread = self.attached.iter();
-            let unread = unread.filter(|a| a.reading && a.there == there);
+            let unread = self.attached.iter().filter(|a| a.reading);
+            let unread = unread.filter(|a| a.saved.is_none() && a.there == there);
             let (ids, paths): (Vec<_>, Vec<_>) = unread
                 .filter_map(|a| Some((a.id, a.source.clone()?)))
                 .unzip();

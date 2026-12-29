@@ -179,7 +179,12 @@ impl ChatView {
         }
     }
 
-    fn read_again(&mut self, ids: Vec<usize>, files: Vec<KeptPart>, cx: &mut Context<Self>) {
+    pub(super) fn read_again(
+        &mut self,
+        ids: Vec<usize>,
+        files: Vec<KeptPart>,
+        cx: &mut Context<Self>,
+    ) {
         let read = blocking::run(cx, move || {
             let gone = |_| "Its copy is gone. Attach it again.".to_string();
             let files = files.into_iter();
