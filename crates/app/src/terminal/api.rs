@@ -292,10 +292,6 @@ pub(crate) fn close_in(paths: &[&str], window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(crate) fn docked(id: u64, cx: &App) -> bool {
-    docked_session(id, cx).is_some()
-}
-
 /// The names of the open terminals whose shells run on the machine of `scope`.
 pub(crate) fn hosted_titles(scope: &ScopeId, cx: &App) -> Vec<String> {
     let there = |id| docked_session(id, cx).is_some_and(|s| s.read(cx).same_scope(Some(scope)));

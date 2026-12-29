@@ -327,6 +327,7 @@ fn run_failures_clear_when_state_moves_or_action_succeeds() {
             ahead: Ok(1),
             clean: true,
         }),
+        barred: None,
         gate,
         target: Ok("main".into()),
         behind: Some(Ok(0)),

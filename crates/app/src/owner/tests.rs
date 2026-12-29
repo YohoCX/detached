@@ -459,7 +459,7 @@ fn keeping_work_in_the_background_survives_an_ask_window(cx: &mut TestAppContext
     assert!(windowed.borrow().is_none());
 
     // An ask popup opens and closes after the user chose to keep running.
-    *windowed.borrow_mut() = Some(GraphicalEnvironment::default());
+    *windowed.borrow_mut() = Some(into_graphical(DisplayEnv::default()));
     let ask = cx.update(|cx| {
         cx.open_window(
             WindowOptions {
