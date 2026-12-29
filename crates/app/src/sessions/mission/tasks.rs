@@ -471,9 +471,10 @@ impl Tasks {
             State::Now | State::Done => row,
         };
         let (state, near) = (task.state, neighbours(list, task));
+        let can_defer = state == State::Stuck || state == State::Now && !has_live_worker(task, cx);
         let mission = cx.weak_entity();
         let for_menu = mission.clone();
-        let row = row.right_click(move |_| acts(id, state, near, &for_menu));
+        let row = row.right_click(move |_| acts(id, state, can_defer, forbidden, near, &for_menu));
         if !waits(state) {
             return row;
         }
@@ -543,7 +544,14 @@ fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     [up, same.get(at + 1)].map(|id| id.copied())
 }
 
-fn acts(id: u32, state: State, near: [Option<u32>; 2], of: &WeakEntity<Mission>) -> Menu {
+fn acts(
+    id: u32,
+    state: State,
+    can_defer: bool,
+    forbidden: bool,
+    near: [Option<u32>; 2],
+    of: &WeakEntity<Mission>,
+) -> Menu {
     let to = move |id_: &'static str, words: &'static str, to: State| {
         item(id_, words).on_click(move |_, cx| edit(Edit::set_state(id, to), cx))
     };
@@ -551,8 +559,16 @@ fn acts(id: u32, state: State, near: [Option<u32>; 2], of: &WeakEntity<Mission>)
     let all = match state {
         State::Later => all.item(to("next", "Do it next", State::Next)),
         State::Next => all.item(to("later", "Leave it for later", State::Later)),
+        State::Stuck => all
+            .item(
+                item("retry", "Try again")
+                    .off(forbidden.then(|| Stuck::Forbidden.to_person()))
+                    .on_click(move |_, cx| edit(Edit::start_now(id), cx)),
+            )
+            .item(to("later", "Leave it for later", State::Later)),
+        State::Now if can_defer => all.item(to("later", "Leave it for later", State::Later)),
         State::Done => all.item(to("again", "Not done yet", State::Later)),
-        State::Now | State::Waiting | State::Stuck => all,
+        State::Now | State::Waiting => all,
     };
     let all = match state {
         State::Done => all,
@@ -583,6 +599,21 @@ fn rank(state: State) -> u8 {
         State::Later => 4,
         State::Done => 5,
     }
+}
+
+fn has_live_worker(task: &Task, cx: &App) -> bool {
+    let by = task
+        .by
+        .as_deref()
+        .or_else(|| task.run.as_ref()?.worker.as_deref());
+    let Some(by) = by else {
+        return false;
+    };
+    let scope = Workspace::get(cx).scope().id();
+    kernel::inbox::workers(scope, cx).any(|s| {
+        let s = s.read(cx);
+        s.busy() && (s.id.as_deref() == Some(by) || s.entry_id() == by)
+    })
 }
 
 fn waiting_entry(task: &Task, cx: &App) -> Option<Entry> {

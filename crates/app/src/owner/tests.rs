@@ -577,3 +577,33 @@ fn a_windowless_run_leaves_a_crash_notice_for_the_first_window(cx: &mut TestAppC
             .any(|n| n.title.contains("hit an error"))
     }));
 }
+
+#[gpui_kit::test]
+fn show_handoff_records_a_newer_packaged_version(cx: &mut TestAppContext) {
+    assert_eq!(
+        current_display().version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let (_dir, data) = boot_windowless(cx);
+    let bound = owner::bind(&owner::socket(&data)).unwrap();
+    cx.update(|cx| {
+        kernel::update::Update::global(cx).update(cx, |u, _| {
+            u.install = Some(detached_core::update::Install::Deb);
+            u.feed.version = "0.3.0".into();
+        });
+        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+    });
+    let _ = install_fake_windowing(cx, None);
+    let display = DisplayEnv {
+        version: Some("9.9.9".into()),
+        ..DisplayEnv::default()
+    };
+    send_show(cx, &data, display).unwrap();
+    assert_eq!(
+        cx.read(|cx| kernel::update::Update::global(cx)
+            .read(cx)
+            .installed
+            .clone()),
+        Some("9.9.9".into())
+    );
+}

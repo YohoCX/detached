@@ -387,22 +387,9 @@ fn send_checked(
     generation: Option<Generation>,
 ) -> Task<Result<String>> {
     let to = m.to.clone();
-    let done = deliver_checked(
-        cx,
-        to.clone(),
-        Wake::Message,
-        Message {
-            id: backend::random(),
-            from: from.into(),
-            text: m.text.clone(),
-            reply_to: m.reply_to.clone(),
-            read: false,
-            read_bytes: 0,
-            report: false,
-            worker: None,
-        },
-        generation,
-    );
+    let mut message = Message::new(backend::random(), from.into(), m.text.clone());
+    message.reply_to = m.reply_to.clone();
+    let done = deliver_checked(cx, to.clone(), Wake::Message, message, generation);
     cx.spawn(async move |_| {
         done.await?;
         Ok(format!("Sent to {to}."))
@@ -545,25 +532,15 @@ pub(crate) async fn save_report(
     loop {
         let saved = cx
             .update(|cx| {
-                deliver(
-                    cx,
-                    conductor.into(),
-                    Wake::Report,
-                    Message {
-                        id: format!("report:{worker}"),
-                        from: worker.into(),
-                        text: text.clone(),
-                        reply_to: None,
-                        read: false,
-                        read_bytes: 0,
-                        report: true,
-                        worker: Some(WorkerReport {
-                            brief: String::new(),
-                            outcome,
-                            wake_suppressed: false,
-                        }),
-                    },
-                )
+                let mut message =
+                    Message::new(format!("report:{worker}"), worker.into(), text.clone());
+                message.report = true;
+                message.worker = Some(WorkerReport {
+                    brief: String::new(),
+                    outcome,
+                    wake_suppressed: false,
+                });
+                deliver(cx, conductor.into(), Wake::Report, message)
             })
             .await;
         let Err(e) = saved else { return };
@@ -594,21 +571,9 @@ pub(crate) fn report_as(
     id: String,
     text: String,
 ) -> Task<Result<()>> {
-    deliver(
-        cx,
-        to.into(),
-        Wake::Report,
-        Message {
-            id,
-            from: from.into(),
-            text,
-            reply_to: None,
-            read: false,
-            read_bytes: 0,
-            report: true,
-            worker: None,
-        },
-    )
+    let mut message = Message::new(id, from.into(), text);
+    message.report = true;
+    deliver(cx, to.into(), Wake::Report, message)
 }
 
 pub(crate) fn deliver_plugin(
@@ -617,21 +582,8 @@ pub(crate) fn deliver_plugin(
     to: String,
     text: String,
 ) -> Task<Result<()>> {
-    deliver(
-        cx,
-        to,
-        Wake::Plugin,
-        Message {
-            id: backend::random(),
-            from: format!("plugin:{plugin_id}"),
-            text,
-            reply_to: None,
-            read: false,
-            read_bytes: 0,
-            report: false,
-            worker: None,
-        },
-    )
+    let message = Message::new(backend::random(), format!("plugin:{plugin_id}"), text);
+    deliver(cx, to, Wake::Plugin, message)
 }
 
 fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>> {
@@ -654,6 +606,9 @@ fn deliver_checked(
         cx,
         move |saved| {
             let mut message = message;
+            message
+                .at
+                .get_or_insert_with(|| detached_core::os::now_ms() as i64);
             let from = &message.from;
             if why == Wake::Message
                 && (from == &to || !group(saved, from).is_some_and(|g| g.members.contains(&to)))

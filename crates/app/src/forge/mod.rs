@@ -28,7 +28,7 @@ use kit::controls::{Button, button};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, DocKind, active_repo, register_show_mr};
+use crate::dock::{self, DocKind, active_repo, register_doc, register_show_mr};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::util::now;
@@ -91,8 +91,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             mr.update(cx, |mr, cx| mr.shown(cx));
         }
     });
-    dock::register_doc(cx, "mr", MrDocs);
-    dock::register_doc(cx, "job", JobDocs);
+    register_doc(cx, "mr", MrDocs);
+    register_doc(cx, "job", JobDocs);
+    register_doc(cx, "check-log", JobDocs);
     register_show_mr(cx, mr::show_mr);
     window::foot(cx, Foot::Center, 0, |w, cx| {
         cx.new(|cx| MrChip::new(w, cx)).into()
@@ -214,20 +215,20 @@ impl DocKind for JobDocs {
     }
 
     fn id(&self, doc: &Doc) -> SharedString {
-        let Doc::Job {
-            repo, project, id, ..
-        } = doc
-        else {
-            unreachable!()
-        };
-        format!("doc.job.{repo}.{}:{}.{id}", project.host, project.path).into()
+        match doc {
+            Doc::Job {
+                repo, project, id, ..
+            } => format!("doc.job.{repo}.{}:{}.{id}", project.host, project.path).into(),
+            Doc::CheckLog { repo, id, .. } => format!("doc.check-log.{repo}.{id}").into(),
+            _ => unreachable!(),
+        }
     }
 
     fn title(&self, doc: &Doc, _: Option<&AnyView>, _: &App) -> SharedString {
-        let Doc::Job { name, .. } = doc else {
-            unreachable!()
-        };
-        name.clone().into()
+        match doc {
+            Doc::Job { name, .. } | Doc::CheckLog { name, .. } => name.clone().into(),
+            _ => unreachable!(),
+        }
     }
 
     fn replace(&self, view: &AnyView, old: &Doc, new: &Doc, _: &mut Window, cx: &mut App) -> bool {
@@ -253,6 +254,9 @@ impl DocKind for JobDocs {
                     ..
                 },
             ) => (repo, project, id) == (r, p, i),
+            (Doc::CheckLog { repo, id, .. }, Doc::CheckLog { repo: r, id: i, .. }) => {
+                (repo, id) == (r, i)
+            }
             _ => a == b,
         }
     }

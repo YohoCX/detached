@@ -404,8 +404,9 @@ fn done_words(record: &Record) -> String {
         _ => None,
     });
     match (names.next(), names.count()) {
+        (None, _) => "Finished. Nothing went into History.".into(),
         (Some(name), 0) => format!("Finished: {name}. It is in History."),
-        (_, more) => format!("Finished {} missions. They are in History.", more + 1),
+        (Some(_), more) => format!("Finished {} missions. They are in History.", more + 1),
     }
 }
 

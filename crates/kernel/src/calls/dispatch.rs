@@ -463,6 +463,13 @@ fn dispatch_workspace_read(ctx: &ReadCtx, sessions: Vec<Workset>, call: Call) ->
         Call::CheckScripts { repo } => {
             detached_core::processes::scripts::candidates(repo.as_ref()).map(Reply::CheckScripts)
         }
+        Call::GateLog { repo, id, offset } => detached_core::processes::gate::owner_log(
+            core,
+            (workspace.as_str(), Path::new(&repo)),
+            &id,
+            offset,
+        )
+        .map(Reply::GateLog),
         Call::ReadSharing { repo } => crate::sharing::read(core, &repo).map(Reply::Sharing),
         Call::WorkHistory => {
             detached_core::sessions::finish::list(core, workspace).map(Reply::WorkHistory)

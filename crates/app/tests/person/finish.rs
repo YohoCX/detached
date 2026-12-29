@@ -538,3 +538,35 @@ everywhere!(finish_names_what_came_into_the_mission_meanwhile, |place| {
     }
     me.sees("2 files not committed");
 });
+
+everywhere!(
+    finish_every_mission_with_none_keeps_main_tabs_and_says_so,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::repo(sb, "api");
+            fs::write(api.join("notes.txt"), "As it was\n").unwrap();
+        });
+        me.sizes(1600., 1000.);
+        me.goes_to("Home");
+        me.press("New chat");
+        me.sees("What should we work on");
+        me.says("Hold\nfake: say Holding; wait never");
+        me.sees("Holding");
+        me.shows_the_panel();
+        me.press_tab("Files");
+        me.press("notes.txt");
+        me.finds_written("As it was");
+
+        me.goes_to("History");
+        me.press_by("Repository", "More");
+        me.press("Finish every mission…");
+        me.sees("Finish every mission of");
+        me.sees("Claude Agent works");
+        me.press("Finish");
+        me.sees("Finished. Nothing went into History.");
+        assert_eq!(me.stands_still().times("Finished 1 missions"), 0);
+
+        me.goes_to("Hold");
+        me.finds_written("As it was");
+    }
+);

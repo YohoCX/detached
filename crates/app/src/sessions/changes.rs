@@ -697,7 +697,7 @@ impl Render for Changes {
             _ if looks => "No changed file has these words.",
             (_, From::Base) => "Nothing has changed yet.",
             (_, From::Commit) => "Everything is committed.",
-            (_, From::Turn) => "The last turn changed nothing.",
+            (_, From::Turn) => "The last turn changed no files.",
         };
         let others = (self.only.is_some() && self.repos.len() > 1).then(|| {
             button("changes.all", "Show the other repositories")

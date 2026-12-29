@@ -103,8 +103,10 @@ impl Updates {
     fn version(&self, cx: &Context<Self>) -> Setting {
         let u = Update::global(cx).read(cx);
         let (packaged, state) = (u.install.as_ref().is_some_and(Install::packaged), &u.state);
+        let installed = u.installed.as_deref().filter(|_| packaged);
         let failed = matches!(state, State::Failed(_));
         let offered = u.release.is_some() && (failed || *state == State::Offered);
+        let ready = *state == State::Ready || installed.is_some();
         let act = |id, label, f: fn(&mut Update, &mut Context<Update>)| {
             button(id, label).on_click(move |_, _, cx| Update::global(cx).update(cx, f))
         };
@@ -123,7 +125,7 @@ impl Updates {
         if matches!(state, State::Downloading { .. }) {
             acts.push(act("settings.update.cancel", "Cancel", |u, _| u.cancel()));
         }
-        if *state == State::Ready {
+        if ready {
             acts.push(
                 button("settings.update.restart", "Restart now")
                     .main()
@@ -131,7 +133,7 @@ impl Updates {
                     .on_click(cx.listener(move |this, _, w, cx| ask(this, w, cx))),
             );
         }
-        if packaged {
+        if packaged && installed.is_none() {
             acts.push(
                 button("settings.update.releases", "Open releases page")
                     .on_click(|_, _, cx| crate::util::open_link(&format!("{RELEASES}/latest"), cx)),
@@ -143,16 +145,21 @@ impl Updates {
             );
         }
         let newer = u.release.as_ref().map(|r| r.version.to_string());
-        let says = status(u.install.as_ref(), state, &newer.unwrap_or_default());
+        let says = match installed {
+            Some(v) => format!("Detached {v} is installed. Restart to use it."),
+            None => status(u.install.as_ref(), state, &newer.unwrap_or_default()),
+        };
         let name = format!("Detached {}", u.feed.version);
         let row = setting("settings.update.version", name)
             .says("settings.update.state", says)
-            .when(failed, |r| r.tone(Tone::Bad));
+            .when(failed && installed.is_none(), |r| r.tone(Tone::Bad));
         acts.into_iter().fold(row, Setting::control)
     }
 
     fn warning(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let ready = Update::global(cx).read(cx).state == State::Ready;
+        let u = Update::global(cx).read(cx);
+        let ready = u.state == State::Ready
+            || u.installed.is_some() && u.install.as_ref().is_some_and(Install::packaged);
         let live = self.warning.as_ref().filter(|_| ready)?;
         let text = format!("Restarting ends {}.", live.join(", "));
         let answer = |id: &'static str, label: &'static str, go: bool| {
