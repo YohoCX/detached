@@ -81,11 +81,14 @@ impl Processes {
         let (widest, a11y_label) = if shown_count == 0 {
             (0, None)
         } else if self.scope.id().is_local() {
-            run.map_or((0, None), |p| log_meta(p.log.iter().skip(start), a11y))
+            let lines = run.into_iter().flat_map(|p| p.log.iter().skip(start));
+            log_meta(lines.map(AsRef::as_ref), a11y)
         } else {
-            remote
+            let lines = remote
                 .and_then(|log| log.value.as_ref())
-                .map_or((0, None), |lines| log_meta(lines[start..].iter(), a11y))
+                .into_iter()
+                .flat_map(|lines| lines[start..].iter());
+            log_meta(lines.map(String::as_str), a11y)
         };
         let loading = !self.scope.id().is_local() && remote.is_none_or(|r| r.loading());
         let failure = remote.and_then(|r| r.error.as_ref());
@@ -137,7 +140,11 @@ impl Processes {
                                             procs::get_in(cx, this.scope.id(), repo, name)
                                         })
                                         .map(|run| {
-                                            run.read(cx).log.iter().cloned().collect::<Vec<_>>()
+                                            run.read(cx)
+                                                .log
+                                                .iter()
+                                                .map(|l| l.to_string())
+                                                .collect::<Vec<_>>()
                                         })
                                 } else {
                                     this.log
@@ -195,7 +202,10 @@ impl Processes {
                 .flatten();
             let line = if let Some(p) = local_log {
                 let start = p.log.len().saturating_sub(SHOWN);
-                p.log.get(start + ix).cloned().unwrap_or_default()
+                p.log
+                    .get(start + ix)
+                    .map(|l| l.to_string())
+                    .unwrap_or_default()
             } else if let Some(lines) = remote_log {
                 let start = lines.len().saturating_sub(SHOWN);
                 lines.get(start + ix).cloned().unwrap_or_default()
@@ -222,13 +232,10 @@ impl Processes {
 }
 
 /// The widest visible line index and, when a11y asks for it, the joined log text.
-fn log_meta<'a>(
-    lines: impl Iterator<Item = &'a String>,
-    a11y: bool,
-) -> (usize, Option<SharedString>) {
+fn log_meta<'a>(rows: impl Iterator<Item = &'a str>, a11y: bool) -> (usize, Option<SharedString>) {
     let mut widest = (0usize, 0usize);
     let mut joined = a11y.then(String::new);
-    for (i, line) in lines.enumerate() {
+    for (i, line) in rows.enumerate() {
         if line.len() > widest.1 {
             widest = (i, line.len());
         }

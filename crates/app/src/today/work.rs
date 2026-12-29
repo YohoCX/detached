@@ -1,9 +1,13 @@
 //! What agents do now, by mission.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use detached_core::sessions::{MAIN, MAIN_NAME};
-use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
+use gpui_kit::{
+    App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window,
+    div,
+};
 use kernel::council::owner::{council_mission, fix_mission, session_name_in};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
@@ -16,7 +20,53 @@ use kit::patterns::{list_row, section};
 
 use crate::council::council_active;
 use crate::sessions::{self, MissionState, mission_state};
-use crate::{chat, dock};
+use crate::{chat, dock, pages};
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// Leaf view for the Working section so 1-second elapsed ticks do not re-render whole Home.
+pub(super) struct Working {
+    tick: Option<Task<()>>,
+}
+
+impl Working {
+    pub(super) fn new() -> Self {
+        Self { tick: None }
+    }
+
+    fn run(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SECOND).await;
+                let keep = this.update_in(cx, |this, window, cx| {
+                    if !pages::is_open(pages::TODAY, window, cx) || !any_working(cx) {
+                        this.tick = None;
+                        cx.notify();
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+            }
+        })
+    }
+}
+
+impl Render for Working {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if any_working(cx) {
+            if self.tick.is_none() {
+                self.tick = Some(self.run(window, cx));
+            }
+        } else {
+            self.tick = None;
+        }
+        div().w_full().children(working(cx))
+    }
+}
 
 #[derive(Clone)]
 enum TurnTarget {

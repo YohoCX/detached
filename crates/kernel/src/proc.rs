@@ -23,8 +23,10 @@ use crate::workspace::{View, Workspace};
 
 mod define;
 mod environment;
+mod log;
 pub(crate) use define::define;
 pub(crate) use environment::set as set_environment;
+pub(crate) use log::log_snapshot;
 
 /// The `kind` of the ask that an agent's `define` shows.
 pub const DEFINE: &str = "define";
@@ -49,7 +51,7 @@ pub struct Proc {
     pub state: State,
     pub ready: bool,
     pub ready_line: Option<String>,
-    pub log: VecDeque<String>,
+    pub log: VecDeque<Arc<str>>,
     workspace: String,
     log_revision: u64,
     mirrored_running: Option<bool>,
@@ -62,6 +64,8 @@ pub struct Proc {
     idle: Vec<oneshot::Sender<()>>,
     /// Takes the run's output; a new start drops the last run's.
     _drain: Option<Task<()>>,
+    /// Coalesces log-only wakes to remote hosts.
+    host_log: log::Throttle,
 }
 
 impl Proc {
@@ -81,6 +85,7 @@ impl Proc {
             busy: 0,
             idle: vec![],
             _drain: None,
+            host_log: log::Throttle::default(),
         }
     }
 
@@ -109,12 +114,12 @@ impl Proc {
                     if self.log.len() == LOG {
                         self.log.pop_front();
                     }
-                    self.log.push_back(l);
+                    self.log.push_back(Arc::from(l));
                 }
                 Output::Ready => {
                     status = true;
                     self.ready = true;
-                    self.ready_line = self.log.back().cloned();
+                    self.ready_line = self.log.back().map(|l| l.to_string());
                 }
                 Output::Exit(code) => {
                     status = true;
@@ -124,9 +129,10 @@ impl Proc {
             }
         }
         if status {
+            self.host_log.sent(cx);
             changed(cx);
         } else {
-            notify_host(cx);
+            self.notify_host_throttled(cx);
             cx.notify();
         }
     }
@@ -439,22 +445,15 @@ pub fn log_in(cx: &mut App, scope: Scope, repo: &str, name: &str) -> Entity<Reso
     )
 }
 
-pub(crate) fn log_tail(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Vec<String> {
-    let w = Workspace::get(cx);
-    let path = w.path_key_in(scope, repo);
-    let Some(run) = get(cx, repo, name).filter(|_| paths(scope, w).any(|p| p == path)) else {
-        return vec![];
-    };
+pub(crate) fn log_tail(lines: VecDeque<Arc<str>>) -> Vec<String> {
     // JSON escaping can expand each byte sixfold.
     let mut left: usize = 4 * 1024 * 1024;
-    let mut tail: Vec<_> = run
-        .read(cx)
-        .log
+    let mut tail: Vec<_> = lines
         .iter()
         .rev()
         .map_while(|line| {
             left = left.checked_sub(line.len() + 1)?;
-            Some(line.clone())
+            Some(line.to_string())
         })
         .collect();
     tail.reverse();
@@ -704,6 +703,7 @@ fn run(
         p.busy += 1;
         p.log.clear();
         p.log_revision += 1;
+        p.host_log.clear();
         changed(cx);
     });
     let core = crate::core(cx).clone();

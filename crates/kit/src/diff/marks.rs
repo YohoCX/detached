@@ -10,6 +10,9 @@ use crate::highlight::{Capture, Syntax};
 
 /// A longer line stays plain.
 const MAX_LINE: usize = 1000;
+/// Above either cap a side skips syntax highlighting and huge diffs skip word diffing.
+const MAX_SYNTAX_BYTES: usize = 512 * 1024;
+const MAX_SYNTAX_LINES: usize = 20_000;
 /// Lines with less in common are changed as a whole.
 const MIN_SIMILARITY: f32 = 0.25;
 
@@ -34,6 +37,9 @@ impl Marks {
 fn parts(file: &File, side: Side) -> Vec<Vec<Capture>> {
     let text = file.side(side);
     let mut parts = vec![Vec::new(); text.lines.len()];
+    if text.source.len() > MAX_SYNTAX_BYTES || text.lines.len() > MAX_SYNTAX_LINES {
+        return parts;
+    }
     for hunk in &file.0.hunks {
         let pairs = &file.0.pairs[hunk.pairs.clone()];
         let first = pairs.iter().find_map(|pair| pair.on(side));
@@ -41,6 +47,12 @@ fn parts(file: &File, side: Side) -> Vec<Vec<Capture>> {
         let (Some(first), Some(last)) = (first, last) else {
             continue;
         };
+        if !text.lines[first..=last]
+            .iter()
+            .any(|line| line.bytes.len() <= MAX_LINE)
+        {
+            continue;
+        }
         let start = text.lines[first].bytes.start;
         let source = &text.source[start..text.lines[last].end];
         let syntax = Syntax::of(file.0.language, source);
@@ -71,6 +83,9 @@ fn shown(line: &SourceLine, bytes: &Range<usize>) -> Option<Range<usize>> {
 fn words(file: &File) -> PerLine<Range<usize>> {
     let mut words =
         [Side::Old, Side::New].map(|side| vec![Vec::new(); file.side(side).lines.len()]);
+    if file.0.pairs.iter().filter(|pair| pair.changed).count() > MAX_SYNTAX_LINES {
+        return words;
+    }
     for pair in file.0.pairs.iter().filter(|pair| pair.changed) {
         if let (Some(old_ix), Some(new_ix)) = (pair.old, pair.new) {
             let old = &file.line(Side::Old, old_ix).shown;

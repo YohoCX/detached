@@ -525,7 +525,9 @@ impl DocKind for ChatDocs {
     }
 
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
-        if let Ok(v) = view.clone().downcast::<view::ChatView>() {
+        if !super::focus_blocked(cx)
+            && let Ok(v) = view.clone().downcast::<view::ChatView>()
+        {
             v.update(cx, |v, cx| v.focus(window, cx));
         }
     }
@@ -559,7 +561,9 @@ impl DocKind for ChatDocs {
         if !view.read(cx).shows(&chat) {
             return false;
         }
-        view.update(cx, |v, cx| v.focus(window, cx));
+        if !super::focus_blocked(cx) {
+            view.update(cx, |v, cx| v.focus(window, cx));
+        }
         true
     }
 }

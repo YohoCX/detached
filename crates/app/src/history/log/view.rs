@@ -210,8 +210,9 @@ impl Log {
 
     fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
+        let lit = self.lit();
         let rows = list("log.rows", self.rows.len(), move |ix, window, cx| {
-            let row = this.update(cx, |this, cx| this.row(ix, window, cx));
+            let row = this.update(cx, |this, cx| this.row(ix, lit == Some(ix), window, cx));
             div().pr(space::SM).child(row)
         });
         let this = cx.weak_entity();

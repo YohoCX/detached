@@ -1,6 +1,5 @@
 //! One file's diff in Changes, with the notes written on its lines.
 
-use detached_core::git::patch::FilePatch;
 use detached_core::types::DiffSide;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -64,8 +63,12 @@ impl Pane {
     fn landed(&mut self, cx: &mut Context<Self>) {
         let patch = self.patch.read(cx);
         let read = patch.doc.clone().zip(patch.of.clone());
+        let is_diff = matches!(patch.shown, Shown::Diff);
         let scope = Workspace::get(cx).scope().clone();
         self.pictures = read.and_then(|(doc, of)| Pictures::of(&scope, &doc, &of, cx));
+        if !is_diff {
+            (self.draft, self.at, self.hovered) = (None, None, None);
+        }
         cx.notify();
     }
 
@@ -307,31 +310,26 @@ fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement +
         )
 }
 
-/// What a reader of the screen hears of a diff.
-fn counted(patch: &str) -> String {
-    let body = patch.lines().skip_while(|line| !line.starts_with("@@"));
-    let (mut added, mut removed) = (0, 0);
-    for line in body {
-        added += usize::from(line.starts_with('+'));
-        removed += usize::from(line.starts_with('-'));
-    }
-    format!(", {added} added, {removed} removed")
-}
-
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = column().id("changes.diff").size_full().gap_0();
         let Some(doc) = self.patch.read(cx).doc.clone() else {
             return pane.test_support();
         };
-        let lines = match &self.patch.read(cx).of {
-            Some(FilePatch::Patch(text)) => counted(text),
-            _ => String::new(),
+        let lines = match self.patch.read(cx).counts {
+            Some((added, removed)) => format!(", {added} added, {removed} removed"),
+            None => String::new(),
         };
         pane.role(Role::Group)
             .aria_label(SharedString::from(format!("{}{lines}", doc.path)))
             .test_support()
             .child(self.head(&doc, cx))
+            .children(Patch::reload_error(
+                &self.patch,
+                "changes.diff.failed",
+                "changes.diff.retry",
+                cx,
+            ))
             .child(div().flex_1().min_h_0().child(self.body(&doc, cx)))
     }
 }

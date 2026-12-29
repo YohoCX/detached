@@ -14,7 +14,14 @@ use gpui_kit::{
 mod acts;
 mod filters;
 mod rows;
+#[cfg(test)]
+mod tests;
 mod view;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 use filters::{FIELDS, Filters, LogFilters, PATH};
 
@@ -388,6 +395,8 @@ impl Log {
     }
 
     fn index(&self, sha: &str) -> Option<usize> {
+        #[cfg(test)]
+        SCANS.with(|n| n.set(n.get() + 1));
         self.rows.iter().position(|r| r.sha == sha)
     }
 
@@ -396,6 +405,13 @@ impl Log {
     }
 
     fn anchor(&self) -> usize {
+        if self
+            .rows
+            .get(self.anchor.0)
+            .is_some_and(|r| r.sha == self.anchor.1)
+        {
+            return self.anchor.0;
+        }
         self.index(&self.anchor.1).unwrap_or(self.anchor.0)
     }
 

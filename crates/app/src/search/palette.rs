@@ -4,7 +4,9 @@ mod items;
 mod render;
 mod row;
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -150,6 +152,10 @@ fn hits(items: &[Item], query: &str) -> Vec<Row> {
         .collect()
 }
 
+/// Maximum concurrent git branch queries when Search Everywhere loads branches.
+const BRANCH_JOBS: usize = 4;
+const CHAT_DEBOUNCE: Duration = Duration::from_millis(150);
+
 /// The query, repos, rev and limit quick open was last asked; None when it was not asked.
 type Ask = Option<(String, Vec<String>, Option<String>, u32)>;
 
@@ -183,6 +189,10 @@ pub struct Palette {
     ext_docs_seq: u64,
     ext_docs_load: Option<Task<()>>,
     ext_docs_notified: HashSet<String>,
+    session_chats: Vec<Row>,
+    chat_seq: u64,
+    chat_load: Option<Task<()>>,
+    rows: RefCell<Option<Rc<Vec<Row>>>>,
     mr: Option<MrSearch>,
     scroll: UniformListScrollHandle,
     /// Where the lit row stands.
@@ -199,8 +209,18 @@ impl Palette {
         let subscriptions = vec![
             cx.observe_global_in::<Own<Search>>(window, Self::opened),
             crate::chat::observe_open(cx),
-            cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+            cx.observe_global::<kernel::chat::Chats>(|this, cx| {
+                this.invalidate_rows();
+                this.search_chats(cx);
+            }),
+            cx.observe(&kernel::inbox::Messages::global(cx), |this, _, cx| {
+                this.invalidate_rows();
+                cx.notify();
+            }),
+            cx.observe(&Waiting::global(cx), |this, _, cx| {
+                this.invalidate_rows();
+                cx.notify();
+            }),
             cx.observe_in(&Workspace::global(cx), window, |this, _, window, cx| {
                 this.sync(window, cx)
             }),
@@ -213,9 +233,12 @@ impl Palette {
                 if let InputEvent::Change = e {
                     this.sel = 0;
                     this.scroll = UniformListScrollHandle::new();
+                    this.invalidate_rows();
                     this.search(cx);
+                    this.search_chats(cx);
                     this.search_ext_docs(cx);
                     this.search_mr(cx);
+                    this.load_branches(cx);
                     cx.notify();
                 }
             }),
@@ -270,6 +293,10 @@ impl Palette {
             ext_docs_seq: 0,
             ext_docs_load: None,
             ext_docs_notified: HashSet::new(),
+            session_chats: vec![],
+            chat_seq: 0,
+            chat_load: None,
+            rows: RefCell::new(None),
             mr: None,
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
@@ -279,9 +306,14 @@ impl Palette {
         }
     }
 
+    pub(super) fn invalidate_rows(&self) {
+        self.rows.borrow_mut().take();
+    }
+
     /// A new mode resets the selection, opening clears the query and the scroll; the query field
     /// takes focus.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.invalidate_rows();
         let mode = mode(cx);
         if self.mode.is_none() && mode.is_some() {
             crate::window::sink(window, cx);
@@ -290,6 +322,10 @@ impl Palette {
         } else if mode.is_none() {
             self.from_terminal = false;
             self.ext_docs_notified.clear();
+            self.load = None;
+            self.chat_seq += 1;
+            self.chat_load = None;
+            self.session_chats.clear();
             if let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade()) {
                 window.focus(&trigger, cx);
             }
@@ -345,6 +381,9 @@ impl Palette {
             self.load = None;
             self.clear_ext_docs();
             self.ext_docs_notified.clear();
+            self.session_chats.clear();
+            self.chat_seq += 1;
+            self.chat_load = None;
             self.mr = None;
             self.sel = 0;
         }
@@ -365,6 +404,7 @@ impl Palette {
                     .collect();
                 _ = this.update(cx, |this, cx| {
                     this.recent = recent;
+                    this.invalidate_rows();
                     cx.notify();
                 });
             }));
@@ -389,7 +429,9 @@ impl Palette {
             self.input
                 .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         }
+        self.invalidate_rows();
         self.search(cx);
+        self.search_chats(cx);
         self.search_ext_docs(cx);
         self.search_mr(cx);
         self.load_branches(cx);
@@ -457,6 +499,7 @@ impl Palette {
                         indices: m.indices.into_iter().map(|i| i as usize).collect(),
                     })
                     .collect();
+                this.invalidate_rows();
                 cx.notify();
             })
             .ok();
@@ -464,15 +507,20 @@ impl Palette {
     }
 
     fn load_branches(&mut self, cx: &mut Context<Self>) {
-        let repos: Vec<String> = if self.mode == Some(Mode::Everywhere) {
-            Workspace::get(cx)
-                .session_repos()
-                .iter()
-                .map(|r| r.path.clone())
-                .collect()
-        } else {
-            vec![]
-        };
+        if self.mode != Some(Mode::Everywhere) {
+            self.branch_repos.clear();
+            self.branches.clear();
+            self.load = None;
+            return;
+        }
+        if self.input.read(cx).value().trim().is_empty() {
+            return;
+        }
+        let repos: Vec<String> = Workspace::get(cx)
+            .session_repos()
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
         if repos == self.branch_repos {
             return;
         }
@@ -484,32 +532,37 @@ impl Palette {
         }
         let scope_id = self.scope.clone();
         let scope = Workspace::get(cx).scope().clone();
-        let tasks: Vec<_> = repos
-            .iter()
-            .map(|repo| (repo.clone(), scope.branches(cx, repo.clone())))
-            .collect();
         self.load = Some(cx.spawn(async move |this, cx| {
             let mut branches = Vec::new();
-            for (repo, task) in tasks {
-                let Ok(b) = task.await else { continue };
-                let local = b.local.into_iter().map(|l| Item::Branch {
-                    repo: repo.clone(),
-                    label: l.name.clone(),
-                    target: CheckoutTarget::Local { name: l.name },
+            for chunk in repos.chunks(BRANCH_JOBS) {
+                let tasks: Vec<_> = cx.update(|cx| {
+                    chunk
+                        .iter()
+                        .map(|repo| (repo.clone(), scope.branches(cx, repo.clone())))
+                        .collect()
                 });
-                let remote = b.remote.into_iter().map(|r| Item::Branch {
-                    repo: repo.clone(),
-                    label: format!("{}/{}", r.remote, r.name),
-                    target: CheckoutTarget::Remote {
-                        remote: r.remote,
-                        name: r.name,
-                    },
-                });
-                branches.extend(local.chain(remote));
+                for (repo, task) in tasks {
+                    let Ok(b) = task.await else { continue };
+                    let local = b.local.into_iter().map(|l| Item::Branch {
+                        repo: repo.clone(),
+                        label: l.name.clone(),
+                        target: CheckoutTarget::Local { name: l.name },
+                    });
+                    let remote = b.remote.into_iter().map(|r| Item::Branch {
+                        repo: repo.clone(),
+                        label: format!("{}/{}", r.remote, r.name),
+                        target: CheckoutTarget::Remote {
+                            remote: r.remote,
+                            name: r.name,
+                        },
+                    });
+                    branches.extend(local.chain(remote));
+                }
             }
             this.update(cx, |this, cx| {
                 if this.scope == scope_id && this.branch_repos == repos {
                     this.branches = branches;
+                    this.invalidate_rows();
                     cx.notify();
                 }
             })
@@ -593,6 +646,7 @@ impl Palette {
                     }
                     this.ext_docs = found;
                     this.ext_docs_load = None;
+                    this.invalidate_rows();
                     cx.notify();
                 }
             });
@@ -648,10 +702,38 @@ impl Palette {
         if let Some(Row {
             item: Item::ExternalDoc(hit),
             ..
-        }) = rows.into_iter().nth(sel)
+        }) = rows.get(sel)
         {
-            self.attach_doc(hit, window, cx);
+            self.attach_doc(hit.clone(), window, cx);
         }
+    }
+
+    fn search_chats(&mut self, cx: &mut Context<Self>) {
+        self.chat_seq += 1;
+        self.chat_load = None;
+        let query = self.input.read(cx).value().trim().to_owned();
+        if self.mode != Some(Mode::Session) || query.is_empty() {
+            self.session_chats.clear();
+            return;
+        }
+        self.session_chats = items::session_title_chats(&query, cx);
+        let seq = self.chat_seq;
+        let scope_id = self.scope.clone();
+        self.chat_load = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CHAT_DEBOUNCE).await;
+            _ = this.update(cx, |this, cx| {
+                if this.chat_seq != seq
+                    || this.scope != scope_id
+                    || this.mode != Some(Mode::Session)
+                {
+                    return;
+                }
+                this.session_chats = items::session_chats(&query, cx);
+                this.chat_load = None;
+                this.invalidate_rows();
+                cx.notify();
+            });
+        }));
     }
 
     fn search_mr(&mut self, cx: &mut Context<Self>) {
@@ -683,6 +765,7 @@ impl Palette {
                         && mr.number == number
                     {
                         mr.matches = Some(found.unwrap_or_default());
+                        this.invalidate_rows();
                         cx.notify();
                     }
                 });
@@ -692,74 +775,10 @@ impl Palette {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
+mod tests;
 
-    use super::items::mr_number;
-    use super::row::{checkout_detail, split};
-
-    #[test]
-    fn parses_exact_mr_numbers() {
-        assert_eq!(mr_number(" !123 "), Some(123));
-        assert_eq!(mr_number("#123"), Some(123));
-        for query in ["123", "!0", "#", "!+123", "#123 fix", "!１２３"] {
-            assert_eq!(mr_number(query), None, "{query}");
-        }
-    }
-
-    #[test]
-    fn checkout_detail_strips_repeated_name_and_shortens_home() {
-        let home = Some(Path::new("/Users/me"));
-        assert_eq!(
-            checkout_detail(
-                "catalog/api",
-                "/Users/me/dev/code/javascript/catalog/api",
-                home,
-            ),
-            "~/dev/code/javascript"
-        );
-        assert_eq!(checkout_detail("detached", "/Users/me/detached", home), "~");
-        assert_eq!(
-            checkout_detail("catalog/api", "/Users/me/worktrees/catalog/api/feat", home),
-            "~/worktrees/catalog/api/feat"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", "/srv/work/catalog/api", None),
-            "/srv/work"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", r"C:\Users\me\dev\catalog\api", None),
-            r"C:\Users\me\dev"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", r"C:\catalog\api", None),
-            r"C:\"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", r"\\files\share\work\catalog\api", None),
-            r"\\files\share\work"
-        );
-        assert_eq!(
-            checkout_detail(
-                "catalog/api",
-                r"C:\Users\me\dev\catalog\api",
-                Some(Path::new(r"C:\Users\me")),
-            ),
-            "~/dev"
-        );
-    }
-
-    #[test]
-    fn split_maps_char_indices_to_the_name_and_the_folder() {
-        assert_eq!(
-            split("src/comp-07.ts", &[0, 4, 5, 13]),
-            [("comp-07.ts", vec![0, 1, 9]), ("src/", vec![0])]
-        );
-        assert_eq!(split("a.ts", &[0]), [("a.ts", vec![0]), ("", vec![])]);
-        // Indices count chars, not bytes.
-        assert_eq!(
-            split("é/ü/ö.ts", &[0, 2, 4, 5]),
-            [("ö.ts", vec![0, 1]), ("é/ü/", vec![0, 2])]
-        );
-    }
+#[cfg(test)]
+thread_local! {
+    pub(super) static CHAT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

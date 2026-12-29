@@ -179,7 +179,11 @@ impl DocTab {
         self.view = Some(view.clone());
         if self.focus.is_focused(window) {
             let view = view.clone();
-            window.defer(cx, move |w, cx| kind.activated(&view, w, cx));
+            window.defer(cx, move |w, cx| {
+                if !super::hooks::focus_blocked(cx) {
+                    kind.activated(&view, w, cx);
+                }
+            });
         }
         window.defer(cx, |_, cx| super::sync_chat_visibility(cx));
         view

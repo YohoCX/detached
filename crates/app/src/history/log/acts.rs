@@ -14,8 +14,21 @@ type Act = fn(&mut Log, &str, &str, &mut Window, &mut Context<Log>);
 impl Log {
     /// The selected row nearest to where the arrows start.
     pub(super) fn lit(&self) -> Option<usize> {
+        if self.sel.is_empty() {
+            return None;
+        }
+        let anchor = self.anchor();
+        if self
+            .rows
+            .get(anchor)
+            .is_some_and(|r| self.sel.contains(&r.sha))
+        {
+            return Some(anchor);
+        }
+        #[cfg(test)]
+        super::SCANS.with(|n| n.set(n.get() + 1));
         let picked = (0..self.rows.len()).filter(|i| self.sel.contains(&self.rows[*i].sha));
-        picked.min_by_key(|i| i.abs_diff(self.anchor()))
+        picked.min_by_key(|i| i.abs_diff(anchor))
     }
 
     pub(super) fn keyboard_menu(&mut self, cx: &mut Context<Self>) -> Menu {

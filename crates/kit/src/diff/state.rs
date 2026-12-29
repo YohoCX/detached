@@ -114,6 +114,7 @@ impl State {
         self.file = file.clone();
         self.look = None;
         self.marks = None;
+        self.notes.clear();
         let marks = cx.background_spawn(async move { Marks::of(&file) });
         self._marking = cx.spawn(async move |state, cx| {
             let marks = marks.await;
@@ -369,15 +370,17 @@ impl State {
 }
 
 fn widest(file: &File, (family, size, _): &Look, window: &Window) -> Pixels {
+    let text = file.0.widest.clone();
     let run = TextRun {
-        len: file.0.widest.len(),
+        len: text.len(),
         font: font(family.clone()),
         color: Default::default(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let text = file.0.widest.clone();
-    let shaped = window.text_system().shape_line(text, *size, &[run], None);
-    shaped.width
+    window
+        .text_system()
+        .shape_line(text, *size, &[run], None)
+        .width
 }

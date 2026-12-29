@@ -9,6 +9,7 @@ use detached_core::types::{
 };
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
+use gpui::AsyncApp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::chat::{
@@ -732,4 +733,19 @@ pub(super) fn payload(bytes: &[u8]) -> Result<&[u8]> {
 
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(payload(bytes)?).map_err(|_| invalid())
+}
+
+/// Frames larger than this decode on the background executor to keep the UI thread free.
+pub(crate) const OFFLOAD_DECODE: usize = 64 * 1024;
+
+pub(crate) async fn decode_async<T: DeserializeOwned + Send + 'static>(
+    bytes: Vec<u8>,
+    cx: &AsyncApp,
+) -> Result<T> {
+    if bytes.len() <= OFFLOAD_DECODE {
+        return decode(&bytes);
+    }
+    cx.background_executor()
+        .spawn(async move { decode(&bytes) })
+        .await
 }

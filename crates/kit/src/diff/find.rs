@@ -30,8 +30,8 @@ impl Searched for State {
         (self.file.clone(), self.mode)
     }
 
-    fn is_same(a: &(File, Mode), b: &(File, Mode)) -> bool {
-        Arc::ptr_eq(&a.0.0, &b.0.0) && a.1 == b.1
+    fn is_current(&self, text: &(File, Mode), _: &App) -> bool {
+        Arc::ptr_eq(&text.0.0, &self.file.0) && text.1 == self.mode
     }
 
     fn places((file, mode): &(File, Mode), words: &Regex) -> Vec<Place> {
@@ -82,8 +82,12 @@ impl Searched for State {
             self.list.scroll_to_reveal_item(row);
         }
         if self.mode == Mode::Unified {
-            let line = &self.file.line(place.side, place.ix).shown;
-            let [from, to] = [place.start, place.end].map(|at| self.along_to(&line[..at]));
+            let (shown, cut) = self.file.line(place.side, place.ix).drawn();
+            let clamp = |at: usize| match cut {
+                Some(cut) if at > cut => shown.len(),
+                _ => at,
+            };
+            let [from, to] = [place.start, place.end].map(|at| self.along_to(&shown[..clamp(at)]));
             let (left, width) = (-self.along.offset().x, self.along.bounds().size.width);
             // The numbers take some of the width.
             if from < left || to > left + width * 0.7 {

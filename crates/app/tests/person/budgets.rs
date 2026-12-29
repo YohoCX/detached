@@ -1,7 +1,10 @@
 //! What the app may cost: how often it runs git when nothing happens, an agent works or a page
 //! opens.
 
-use crate::hand::{Person, everywhere};
+use detached_forge_fake::Kind;
+
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
 use crate::work::begins_to;
 
 /// Does it and waits for the end; git may run `most` times.
@@ -39,3 +42,57 @@ everywhere!(git_runs_no_more_often_than_it_has_to, |place| {
         me.sees("web");
     });
 });
+
+#[test]
+fn home_asks_quiet_repositories_every_five_minutes() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (forge, mut seed) = common::make_forge(sb, &sb.path("repos"));
+        seed.projects[0].mrs[0].author = "maria".into();
+        seed.projects[1].mrs.clear();
+        forge.reset(seed);
+        forge.ask_review(Kind::Gitlab, "group/app", 1, "tester");
+        of = Some(forge);
+    });
+    let forge = of.unwrap();
+    let (gitlab, github) = ("/gitlab/api/graphql", "/ghe/api/graphql");
+    me.sees("Add feature");
+    me.comes_to("github asked once", |_| {
+        forge.requests().iter().any(|r| r.path == github)
+    });
+    me.stands_still();
+
+    let asks = |from: usize, path: &str| {
+        forge.requests()[from..]
+            .iter()
+            .filter(|r| r.path == path)
+            .count()
+    };
+    let start = forge.requests().len();
+    for minute in 1..=4 {
+        me.waits(60);
+        me.comes_to("waiting review polls every minute", |_| {
+            asks(start, gitlab) >= minute
+        });
+    }
+    me.stands_still();
+    assert_eq!(
+        asks(start, github),
+        0,
+        "quiet repository polled before 5 minutes: {:?}",
+        &forge.requests()[start..]
+    );
+
+    me.waits(61);
+    me.comes_to("quiet repository polls at 5 minutes", |_| {
+        asks(start, github) >= 1
+    });
+
+    me.goes_to("History");
+    me.waits(31);
+    let reopen = forge.requests().len();
+    me.goes_to("Home");
+    me.comes_to("reopening Home asks both repositories at once", |_| {
+        asks(reopen, gitlab) >= 1 && asks(reopen, github) >= 1
+    });
+}

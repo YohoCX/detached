@@ -325,8 +325,8 @@ fn job(cx: &App, scope: &ScopeId, call: &Call) -> Option<Job> {
             Box::new(move || ports.collect().map(Reply::Ports))
         }
         Call::ProcessLog { repo, name } => {
-            let log = proc::log_tail(cx, scope, repo, name);
-            Box::new(move || Ok(Reply::ProcessLog(log)))
+            let lines = proc::log_snapshot(cx, scope, repo, name);
+            Box::new(move || Ok(Reply::ProcessLog(proc::log_tail(lines))))
         }
         Call::RemoteInfo => {
             let info = remote::host_info(cx);

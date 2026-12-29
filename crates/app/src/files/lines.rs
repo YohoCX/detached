@@ -52,32 +52,59 @@ pub(super) fn line_changes(patch: &str) -> Vec<LineChange> {
     out
 }
 
+fn side_span(change: &LineChange, side: Side) -> ((usize, usize), (usize, usize)) {
+    match side {
+        Side::Old => (change.old, change.new),
+        Side::New => (change.new, change.old),
+    }
+}
+
 /// The other side's number of an unchanged `line`; None inside a change.
 pub(super) fn other_line(changes: &[LineChange], line: Line) -> Option<usize> {
-    let mut delta = 0isize;
-    for change in changes {
-        let (here, there) = match line.side {
-            Side::Old => (change.old, change.new),
-            Side::New => (change.new, change.old),
-        };
+    let at = changes.partition_point(|c| {
+        let (here, _) = side_span(c, line.side);
+        here.0.max(here.1) < line.number
+    });
+    if let Some(c) = changes.get(at) {
+        let (here, _) = side_span(c, line.side);
         if (here.0..=here.1).contains(&line.number) {
             return None;
         }
-        // A side without lines has the change after its start line.
-        if here.0.max(here.1) < line.number {
-            delta += count(there) as isize - count(here) as isize;
-        }
     }
+    let delta = at.checked_sub(1).map_or(0isize, |i| {
+        let (here, there) = side_span(&changes[i], line.side);
+        there.0.max(there.1) as isize - here.0.max(here.1) as isize
+    });
     line.number.checked_add_signed(delta)
 }
 
-/// Where each change starts: its first new line, or its first old line when it only deletes.
-pub(super) fn starts(changes: &[LineChange]) -> Vec<Line> {
-    let start = |change: &LineChange| match change.new.1 {
+/// Where a change starts: its first new line, or its first old line when it only deletes.
+pub(super) fn start_of(change: &LineChange) -> Line {
+    match change.new.1 {
         0 => Line::new(Side::Old, change.old.0),
         _ => Line::new(Side::New, change.new.0),
-    };
-    changes.iter().map(start).collect()
+    }
+}
+
+/// The order key of `start_of(change)`, matching `order(changes, start_of(change))`.
+pub(super) fn change_order(change: &LineChange) -> (usize, bool) {
+    match change.new.1 {
+        0 => (change.new.0 + 1, false),
+        _ => (change.new.0, true),
+    }
+}
+
+/// Total added and removed lines across `changes`.
+pub(super) fn line_counts(changes: &[LineChange]) -> (usize, usize) {
+    changes.iter().fold((0, 0), |(added, removed), c| {
+        (added + count(c.new), removed + count(c.old))
+    })
+}
+
+/// Where each change starts: its first new line, or its first old line when it only deletes.
+#[cfg(test)]
+pub(super) fn starts(changes: &[LineChange]) -> Vec<Line> {
+    changes.iter().map(start_of).collect()
 }
 
 /// A line's place in the patch: by its new line, a deleted line just before the new lines after it.
@@ -85,15 +112,20 @@ pub(super) fn order(changes: &[LineChange], line: Line) -> (usize, bool) {
     if line.side == Side::New {
         return (line.number, true);
     }
-    if let Some(new) = other_line(changes, line) {
-        return (new, true);
+    let at = changes.partition_point(|c| c.old.0.max(c.old.1) < line.number);
+    if let Some(c) = changes.get(at)
+        && (c.old.0..=c.old.1).contains(&line.number)
+    {
+        return (c.new.0 + usize::from(c.new.1 == 0), false);
     }
-    let change = changes
-        .iter()
-        .find(|c| (c.old.0..=c.old.1).contains(&line.number));
-    change.map_or((line.number, true), |c| {
-        (c.new.0 + usize::from(c.new.1 == 0), false)
-    })
+    let delta = at.checked_sub(1).map_or(0isize, |i| {
+        let c = &changes[i];
+        c.new.0.max(c.new.1) as isize - c.old.0.max(c.old.1) as isize
+    });
+    (
+        line.number.checked_add_signed(delta).unwrap_or(line.number),
+        true,
+    )
 }
 
 #[cfg(test)]

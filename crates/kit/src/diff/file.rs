@@ -10,6 +10,8 @@ use super::{Line, Side, parse::ParseError};
 use crate::highlight::Language;
 
 const TAB: usize = 4;
+/// Longer lines are drawn cut, so shaping stays off multi-megabyte lines.
+pub(super) const DRAW_LIMIT: usize = 4_000;
 
 /// Cheap to clone.
 #[derive(Clone)]
@@ -80,11 +82,13 @@ impl File {
         sides: [Text; 2],
     ) -> Self {
         let lines = sides.iter().flat_map(|side| &side.lines);
-        let widest = lines.max_by_key(|line| line.shown.width());
+        let widest = lines.max_by_key(|line| line.drawn().0.width());
         Self(Arc::new(Parts {
             language,
             has_changes: pairs.iter().any(|pair| pair.changed),
-            widest: widest.map(|line| line.shown.clone()).unwrap_or_default(),
+            widest: widest
+                .map(|line| line.drawn().0.clone())
+                .unwrap_or_default(),
             hunks,
             pairs,
             sides,
@@ -166,6 +170,8 @@ pub(super) struct SourceLine {
     pub end: usize,
     /// The text with its tabs as spaces.
     pub shown: SharedString,
+    /// Cut text with "…" and its cut byte offset in `shown` when longer than `DRAW_LIMIT`.
+    drawn: Option<Box<(SharedString, usize)>>,
     /// Where each tab is in the line, and where its spaces end in `shown`.
     tabs: Vec<(usize, usize)>,
 }
@@ -188,11 +194,19 @@ impl Text {
         self.source.push('\n');
         let text = line.strip_suffix('\r').unwrap_or(line);
         let (shown, tabs) = without_tabs(text);
+        let drawn = (shown.len() > DRAW_LIMIT).then(|| {
+            let cut = shown.floor_char_boundary(DRAW_LIMIT);
+            let mut out = String::with_capacity(cut + '…'.len_utf8());
+            out.push_str(&shown[..cut]);
+            out.push('…');
+            Box::new((out.into(), cut))
+        });
         self.lines.push(SourceLine {
             number,
             bytes: start..start + text.len(),
             end: self.source.len(),
             shown,
+            drawn,
             tabs,
         });
         self.lines.len() - 1
@@ -227,6 +241,14 @@ fn without_tabs(text: &str) -> (SharedString, Vec<(usize, usize)>) {
 }
 
 impl SourceLine {
+    /// Text as drawn, and its cut byte offset in `shown` if truncated.
+    pub fn drawn(&self) -> (&SharedString, Option<usize>) {
+        match &self.drawn {
+            Some(drawn) => (&drawn.0, Some(drawn.1)),
+            None => (&self.shown, None),
+        }
+    }
+
     /// Where bytes of the line are in what is shown.
     pub fn shown(&self, bytes: Range<usize>) -> Range<usize> {
         let at = |byte: usize| match self.tabs.partition_point(|(tab, _)| *tab < byte) {

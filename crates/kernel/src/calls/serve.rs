@@ -10,8 +10,8 @@ use super::council;
 use super::dispatch::{dispatch, dispatch_write};
 use super::pages;
 use super::{
-    Call, OPEN_TIMEOUT, Pipe, Reply, Request, Response, ScopeId, closed, decode, encode, invalid,
-    until_disconnect,
+    Call, OFFLOAD_DECODE, OPEN_TIMEOUT, Pipe, Reply, Request, Response, ScopeId, closed, decode,
+    encode, invalid, until_disconnect,
 };
 use crate::pty;
 use crate::remote::devices;
@@ -40,16 +40,33 @@ async fn opening(cx: &AsyncApp, pipe: &mut Pipe, peer: Option<&str>) -> Result<O
         pipe.rx.next().await.ok_or_else(closed)
     })
     .await?;
-    let error = match decode(&frame) {
-        Ok(first) => return Ok(Some(first)),
-        Err(error) => error,
-    };
-    let start = &decode::<Value>(&frame).unwrap_or_default()["start"];
-    let id = start["id"].as_u64().ok_or(error)?;
-    let said = "This version of Detached does not do that.";
-    let reply = refuse(&start["call"], peer, said.into());
-    within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await?;
-    Ok(None)
+    let parsed = if frame.len() <= OFFLOAD_DECODE {
+        decode_opening(&frame)
+    } else {
+        cx.background_executor()
+            .spawn(async move { decode_opening(&frame) })
+            .await
+    }?;
+    match parsed {
+        Ok(first) => Ok(Some(first)),
+        Err((id, call)) => {
+            let said = "This version of Detached does not do that.";
+            let reply = refuse(&call, peer, said.into());
+            within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await?;
+            Ok(None)
+        }
+    }
+}
+
+fn decode_opening(frame: &[u8]) -> Result<std::result::Result<Request, (u64, Value)>> {
+    match decode(frame) {
+        Ok(first) => Ok(Ok(first)),
+        Err(error) => {
+            let start = &decode::<Value>(frame).unwrap_or_default()["start"];
+            let id = start["id"].as_u64().ok_or(error)?;
+            Ok(Err((id, start["call"].clone())))
+        }
+    }
 }
 
 fn refuse(call: &Value, peer: Option<&str>, message: String) -> Reply {

@@ -1,4 +1,4 @@
-use super::{closed, decode, invalid, payload};
+use super::{closed, decode_async, invalid, payload};
 use crate::remote::within;
 use detached_core::error::Result;
 use futures::{SinkExt, StreamExt};
@@ -59,7 +59,7 @@ pub(crate) async fn send(
     Ok(())
 }
 
-pub(crate) async fn read<T: DeserializeOwned>(
+pub(crate) async fn read<T: DeserializeOwned + Send + 'static>(
     mut frame: Vec<u8>,
     rx: &mut futures::channel::mpsc::Receiver<Vec<u8>>,
     cx: &AsyncApp,
@@ -70,7 +70,7 @@ pub(crate) async fn read<T: DeserializeOwned>(
         let body = payload(&frame)?;
         let Some((&marker @ (0 | 1), page)) = body.split_first() else {
             // Revocation can interrupt a snapshot between pages.
-            return decode(&frame);
+            return decode_async(frame, cx).await;
         };
         let (remaining, data) = page.split_first_chunk::<8>().ok_or_else(invalid)?;
         let remaining = usize::try_from(u64::from_be_bytes(*remaining)).map_err(|_| invalid())?;
@@ -84,7 +84,10 @@ pub(crate) async fn read<T: DeserializeOwned>(
         }
         bytes.extend_from_slice(data);
         if data.len() == remaining {
-            return Ok(serde_json::from_slice(&bytes)?);
+            return cx
+                .background_executor()
+                .spawn(async move { serde_json::from_slice(&bytes).map_err(Into::into) })
+                .await;
         }
         expected = Some(remaining - data.len());
         frame = within(cx, IDLE, async { rx.next().await.ok_or_else(closed) }).await?;
@@ -190,5 +193,57 @@ mod tests {
             }
             assert_eq!(read::<String>(first, &mut b.rx, &app).await.unwrap(), value);
         });
+    }
+
+    #[gpui::test]
+    fn pages_decode_on_the_background_executor(cx: &mut TestAppContext) {
+        let (mut writer, mut reader) = Pipe::pair();
+        let app = cx.read(|cx| cx.to_async());
+        let value = "x".repeat(PAGE + 64);
+        let frames = cx.foreground_executor().block_test(async {
+            let tx = send(&mut writer.tx, value.clone(), &app);
+            let rx = async {
+                let mut frames = Vec::new();
+                while let Some(frame) = reader.rx.next().await {
+                    let last = frame.len() < 13 + PAGE;
+                    frames.push(frame);
+                    if last {
+                        break;
+                    }
+                }
+                frames
+            };
+            let (sent, frames) = futures::join!(tx, rx);
+            sent.unwrap();
+            frames
+        });
+
+        let (mut a, mut b) = Pipe::pair();
+        let mut frames = frames.into_iter();
+        let first = frames.next().unwrap();
+        cx.foreground_executor().block_test(async {
+            for frame in frames {
+                a.tx.send(frame).await.unwrap();
+            }
+        });
+
+        let mut decode = Box::pin(read::<String>(first, &mut b.rx, &app));
+        assert!(
+            decode.as_mut().now_or_never().is_none(),
+            "large paged JSON decoded synchronously on the UI thread"
+        );
+        assert_eq!(cx.foreground_executor().block_test(decode).unwrap(), value);
+
+        let large = "y".repeat(crate::calls::OFFLOAD_DECODE + 64);
+        let frame = crate::calls::encode(&large).unwrap();
+        let mut wire_decode = Box::pin(decode_async::<String>(frame, &app));
+        assert!(
+            wire_decode.as_mut().now_or_never().is_none(),
+            "large wire frame decoded synchronously on the UI thread"
+        );
+        assert_eq!(
+            cx.foreground_executor().block_test(wire_decode).unwrap(),
+            large
+        );
     }
 }

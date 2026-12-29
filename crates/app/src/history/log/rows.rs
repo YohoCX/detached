@@ -21,6 +21,7 @@ impl Log {
     pub(super) fn row(
         &mut self,
         ix: usize,
+        lit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -46,7 +47,7 @@ impl Log {
                     .min_w_0()
                     .child(small(commit.subject.clone())),
             );
-        let spot = (self.lit() == Some(ix)).then(|| self.spot.clone());
+        let spot = lit.then(|| self.spot.clone());
         let line = line(("log.row", ix), &commit.subject, picked, focused, cx)
             .when_some(spot, |d, spot| {
                 d.on_prepaint(move |bounds, _, _| spot.set(bounds))
