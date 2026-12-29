@@ -154,6 +154,52 @@ pub(crate) fn finds(place: Place) -> (Person, Topic) {
     (me, of.unwrap())
 }
 
+#[test]
+fn a_council_one_began_tells_that_it_ended_wherever_one_is() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        common::live_mode(sb, &format!("wait gate; {DONE}"), DONE);
+        sb.state.save_workspace("Other".into(), None).unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("1 reviewer at work");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.sees("Add a repository");
+    common::start_alerts(&mut me.cx, false);
+    me.looks_away();
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    common::wait_until(&mut me.cx, |cx| {
+        let told = cx.shown_system_notifications();
+        told.iter().any(|n| n.title.contains("ended"))
+    });
+    me.cx.update(|w, _| w.activate_window());
+    me.press("Open Council");
+    me.sees("Nothing found in this round.");
+}
+
+#[test]
+fn findings_nobody_has_seen_wait_at_home() {
+    let (me, _topic) = &mut finds(Place::Here);
+    me.press("Start a Council");
+    me.press("Start");
+    me.looks_away();
+    me.sees("new · open");
+    me.comes_to_rest();
+    me.goes_to("Home");
+    me.sees("1 mission needs you");
+    me.press("Open");
+    me.sees("new · open");
+    me.cx.update(|w, _| w.activate_window());
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+}
+
 everywhere!(what_a_council_found_is_put_off_and_dismissed, |place| {
     let (me, _topic) = &mut finds(place);
     me.press("Start a Council");

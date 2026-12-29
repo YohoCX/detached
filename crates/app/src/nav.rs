@@ -2,6 +2,7 @@ use gpui_kit::{App, Window};
 use kernel::{doc::Location, nav, workspace::Workspace};
 
 use crate::actions::{self, Registration};
+use crate::dock::{focus_seen, open_history};
 use crate::pages;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -29,9 +30,11 @@ fn travel(forward: bool, w: &mut Window, cx: &mut App) {
     if pages::is_open(pages::MISSION, w, cx) {
         while let Some(loc) = nav::step(cx, forward) {
             if visible(&loc, cx) {
-                return crate::dock::open_history(loc.into(), w, cx);
+                return open_history(loc.into(), w, cx);
             }
         }
     }
-    pages::step(forward, w, cx);
+    if pages::step(forward, w, cx) && pages::is_open(pages::MISSION, w, cx) {
+        focus_seen(w, cx);
+    }
 }

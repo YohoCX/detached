@@ -8,8 +8,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, KeyBinding, Pixels, Point, Subscription, Task,
-    UniformListScrollHandle, WeakFocusHandle, Window,
+    App, AppContext, Context, Entity, FocusHandle, KeyBinding, Pixels, Point, Subscription, Task,
+    UniformListScrollHandle, Window,
 };
 use kit::input::{InputEvent, InputState};
 
@@ -165,7 +165,7 @@ pub struct Palette {
     mode: Option<Mode>,
     input: Entity<InputState>,
     sel: usize,
-    return_focus: Option<WeakFocusHandle>,
+    return_focus: Option<FocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
     asked: Ask,
@@ -280,19 +280,16 @@ impl Palette {
     }
 
     /// A new mode resets the selection, opening clears the query and the scroll; the query field
-    /// takes focus.
+    /// keeps focus.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = mode(cx);
         if self.mode.is_none() && mode.is_some() {
             crate::window::sink(window, cx);
-            self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
+            self.return_focus = window.focused(cx);
             self.from_terminal = keymap::in_terminal(window, cx);
         } else if mode.is_none() {
             self.from_terminal = false;
             self.ext_docs_notified.clear();
-            if let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade()) {
-                window.focus(&trigger, cx);
-            }
         }
         let previous = self.mode;
         if mode != self.mode {
@@ -313,7 +310,7 @@ impl Palette {
             self.mode = mode;
             self.sel = 0;
         }
-        if mode.is_some() {
+        if previous.is_some() && mode.is_some() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
         }
         if mode == Some(Mode::Tabs) {
@@ -637,7 +634,6 @@ impl Palette {
             return;
         }
         let scope = Workspace::get(cx).scope().clone();
-        self.return_focus = None;
         close(cx);
         crate::plugins::attach_ext_doc_hit(scope, hit, window, cx);
     }

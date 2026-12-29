@@ -57,7 +57,7 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
                 cx.notify();
             });
             AskWindow {
-                picks: AskPicks::with_digits(),
+                picks: AskPicks::new(focus.clone(), true),
                 shown: key,
                 focus,
                 _waiting: waiting,

@@ -104,7 +104,6 @@ impl Palette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.return_focus = None;
         close(cx);
         show_menu(chat.menu(cx), at, window, cx);
     }

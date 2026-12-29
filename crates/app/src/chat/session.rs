@@ -32,7 +32,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         if completed {
             keep_words(&chat, cx);
             if !crate::shell::main_active(cx) && tell(cx) == Tell::Done {
-                super::tabs::alert_ended(&chat, "is done", cx);
+                super::tabs::alert_ended(&chat, "is done", None, cx);
             }
         }
     })

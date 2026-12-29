@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use detached_core::types::{self, MrAction};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::ui_state;
@@ -193,7 +193,7 @@ impl Thread {
         cx.notify();
     }
 
-    fn hide(&mut self, cx: &mut Context<Self>) {
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -202,6 +202,12 @@ impl Thread {
             self.page.update(cx, |page, cx| page.drop_draft(cx)).ok();
         }
         cx.notify();
+        self.focus_page(window, cx);
+    }
+
+    fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        let page = |page: &mut MrPage, cx: &mut Context<MrPage>| page.focus_list(window, cx);
+        self.page.update(cx, page).ok();
     }
 
     /// Closes a reply or a draft; the general box only empties.
@@ -212,7 +218,7 @@ impl Thread {
                 text.update(cx, |s, cx| s.set_value("", window, cx));
                 cx.notify();
             }
-            _ => self.hide(cx),
+            _ => self.hide(window, cx),
         }
     }
 
@@ -248,6 +254,7 @@ impl Thread {
             .unwrap_or(false)
         {
             self.cancel(window, cx);
+            self.focus_page(window, cx);
         } else {
             let why = "Your review is on an earlier revision. Submit or discard it first.";
             kernel::activity::say(why, true, cx);
@@ -273,6 +280,12 @@ impl Thread {
             return;
         };
         self.busy = true;
+        // The button is grey while it is busy, and would lose the keyboard.
+        let text = (self.text.as_ref()).filter(|_| close && self.closes());
+        let text = text.map(|(text, _)| text.read(cx).focus_handle(cx));
+        if let Some(text) = &text {
+            window.focus(text, cx);
+        }
         cx.notify();
         let (drafts, key) = (self.drafts.clone(), self.key.clone());
         crate::spawn_entity_in(window, cx, async move |this, cx| {
@@ -286,6 +299,9 @@ impl Thread {
                 this.busy = false;
                 if sent.is_some() {
                     this.cancel(window, cx);
+                    if text.is_some_and(|text| text.is_focused(window)) {
+                        this.focus_page(window, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -320,7 +336,10 @@ impl Thread {
             )
             .quiet()
             .disabled(busy)
-            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.cancel(window, cx);
+                this.focus_page(window, cx);
+            }))
         });
         let queue = self.queueable.then(|| {
             button("thread.queue", "Add to review")
@@ -460,10 +479,10 @@ impl Render for Thread {
                     this.send(window, cx);
                 }
             }))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" && this.closes() && this.text.is_some() {
                     cx.stop_propagation();
-                    this.hide(cx);
+                    this.hide(window, cx);
                 }
             }))
             .children(at.map(place))

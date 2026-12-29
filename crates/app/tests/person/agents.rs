@@ -198,6 +198,19 @@ fn an_idle_agent_out_of_sight_sleeps_and_wakes() {
     me.hears("Same one");
 }
 
+#[test]
+fn an_idle_agent_behind_the_settings_sleeps() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.sees_no("Working 1");
+    me.opens_settings("Agents", "Installed agents");
+    me.waits(30 * 60);
+    me.press("Back");
+    me.says("Look\nfake: session; say Same one");
+    me.sees("resumed ");
+    me.hears("Same one");
+}
+
 everywhere!(an_agent_without_a_login_is_logged_in, |place| {
     let me = &mut begins_over(place, WORDS, "{}", |sb, _| {
         std::fs::write(sb.path("claude/fake-logged-out"), "").unwrap();

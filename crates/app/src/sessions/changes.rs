@@ -67,7 +67,7 @@ pub(super) fn register(cx: &mut App) {
             (n > 0).then_some(Badge::Count(n))
         }),
         view: |window, cx| cx.new(|cx| Changes::new(window, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(|view, cx| {
             let view = view.clone().downcast::<Changes>().ok()?;
             Some(view.read(cx).picked.as_ref()?.repo.clone())

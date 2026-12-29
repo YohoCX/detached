@@ -94,6 +94,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         if workspace::windows(cx).contains(&id) {
             cx.at_window(Some(id), dock::window_closed);
             workspace::closed(id, cx);
+            Activity::global(cx).update(cx, |a, cx| a.window_closed(id, cx));
+            popups::alerts::left(cx);
             pages::window_closed(id, cx);
             if workspace::windows(cx).is_empty() {
                 // Without a window all goes on as with one on screen.
@@ -299,6 +301,8 @@ pub struct Shell {
     blocked: bool,
     /// Whether labels are over the controls.
     hinting: bool,
+    /// Whether its mission is on screen, and whether its chat is.
+    sight: (bool, bool),
     synced: Option<()>,
     _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
@@ -369,16 +373,15 @@ impl Shell {
             if self.labels.clear() {
                 window.refresh();
             }
+            popups::alerts::left(cx);
             return invalidate::deactivated(cx);
         }
         if workspace::came_forward(window.window_handle().window_id(), cx) {
             cx.refresh_windows();
         }
         invalidate::activated(cx);
-        cx.defer(|cx| {
-            popups::alerts::dismiss(cx);
-            dock::sync_chat_visibility(cx);
-        });
+        popups::alerts::came(cx);
+        cx.defer(dock::sync_chat_visibility);
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -387,6 +390,7 @@ impl Shell {
         let workspace = Workspace::global(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        popups::alerts::came(cx);
         dock::new_window(window, cx);
         let scope = workspace.read(cx).view(cx).scope().clone();
         let plugins_interest = Interest::observe_view(
@@ -400,9 +404,7 @@ impl Shell {
         let hosts = crate::remote::Hosts::global(cx);
         let subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
-            cx.on_focus_lost(window, |this, window, cx| {
-                window.focus(&this.focus, cx);
-            }),
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.observe_pending_input(window, |this, window, _| {
                 let pending = window.has_pending_keystrokes();
                 if std::mem::replace(&mut this.which_pending, pending) || pending {
@@ -496,6 +498,7 @@ impl Shell {
             focus,
             blocked: false,
             hinting: false,
+            sight: Default::default(),
             synced: None,
             _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,

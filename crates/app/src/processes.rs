@@ -57,7 +57,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("room.processes"),
         badge: None,
         view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(processes_repo),
     };
     panel::register_tool(cx, processes);
@@ -170,6 +170,8 @@ struct Processes {
     log_scroll: UniformListScrollHandle,
     log_target: Option<(ScopeId, String, String)>,
     form: Option<form::Form>,
+    /// Whether the form was there when the page was last drawn.
+    had_form: bool,
     /// A form closed with Escape, for the next opening.
     draft: Option<form::Form>,
     /// The form and the draft of each place one left; in memory only, a command can hold a token.
@@ -203,6 +205,7 @@ impl Processes {
             log_scroll: UniformListScrollHandle::new(),
             log_target: None,
             form: None,
+            had_form: false,
             draft: None,
             left: HashMap::new(),
             error: None,
@@ -634,6 +637,10 @@ impl Focusable for Processes {
 
 impl Render for Processes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let closed = std::mem::replace(&mut self.had_form, self.form.is_some()) && !self.had_form;
+        if closed && self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let entries = self.entries(cx);
         self.sync_log(&entries, cx);
         self.sync_ports(cx);
@@ -715,12 +722,11 @@ impl Render for Processes {
                 }),
             {
                 let this = cx.weak_entity();
-                move |window, cx| {
+                move |_, cx| {
                     this.update(cx, |this, cx| {
                         if let Some(form) = this.form.take() {
                             this.draft = Some(form);
                             this.error = None;
-                            window.focus(&this.focus, cx);
                             cx.notify();
                             return true;
                         }

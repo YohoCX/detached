@@ -158,7 +158,7 @@ impl Render for Page {
         let pinches = ["Enlarge the picture", "Change the text size"];
         let pinch = segmented("settings.pinch", "Pinch", pinches)
             .picked(appearance::pinch_text(cx).into())
-            .on_pick(|n, window, cx| appearance::set_pinch_text(n == 1, window, cx));
+            .on_pick(|n, _, cx| appearance::set_pinch_text(n == 1, cx));
         let files = setting("settings.files", "Theme files")
             .about("Each file is a theme over the one it extends; an edit shows at once")
             .control(

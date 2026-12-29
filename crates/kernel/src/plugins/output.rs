@@ -1,26 +1,37 @@
+use std::collections::HashSet;
+
 use detached_core::error::{Error, Result};
 use detached_core::plugins;
-use gpui::App;
+use gpui::{App, Global};
 
-use super::ActionResult;
+use super::{ActionResult, ScheduleKey};
 use crate::activity::{Activity, Level, Notice, ToastAction};
 
+/// The schedules whose last run failed.
+#[derive(Default)]
+struct Failed(HashSet<ScheduleKey>);
+
+impl Global for Failed {}
+
+/// Tells how a run ended; of failures one after another only the first, the log has them all.
 pub(super) fn finish_schedule(
     workspace: &str,
     repo: &str,
-    plugin_id: &str,
+    key: &ScheduleKey,
     label: &str,
     result: Result<plugins::PluginOutput>,
     cx: &mut App,
 ) -> bool {
+    let failed = &mut cx.default_global::<Failed>().0;
     match result {
         Ok(parsed) => {
+            failed.remove(key);
             if let Some(notice) = parsed.notice {
                 crate::activity::notify(plugin_notice(notice, label), cx);
             }
             if let Some(item) = parsed.inbox
                 && let Some(warn) =
-                    crate::hooks::route_inbox(workspace, Some(repo), plugin_id, item, cx)
+                    crate::hooks::route_inbox(workspace, Some(repo), &key.plugin, item, cx)
             {
                 Activity::global(cx).update(cx, |a, cx| {
                     a.record(Level::Warn, format!("{label}: {warn}"), cx);
@@ -30,9 +41,15 @@ pub(super) fn finish_schedule(
         }
         Err(Error::Cancelled) => false,
         Err(error) => {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.record(Level::Error, format!("{label}: {error}"), cx);
-            });
+            let first = failed.insert(key.clone());
+            let text = format!("{label}: {error}");
+            match first {
+                true => crate::activity::say(text, true, cx),
+                false => {
+                    let log = Activity::global(cx);
+                    log.update(cx, |a, cx| a.record(Level::Error, text, cx));
+                }
+            }
             true
         }
     }

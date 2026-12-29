@@ -31,8 +31,8 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, chat_in_sight, columns, find_in_chat, hide_panel, panel_alone, place,
-    set_panel_width, set_place, show_panel, to_chat, toggle_fill,
+    Fill, bring_panel, chat_in_sight, columns, find_in_chat, focus_seen, hide_panel, panel_alone,
+    place, set_panel_width, set_place, show_panel, to_chat, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
@@ -125,8 +125,8 @@ pub(crate) fn forget_workspace_in(id: &ScopeId, window: &mut Window, cx: &mut Ap
 struct Layouts {
     current: String,
     visible: bool,
-    /// Whether the window is on a mission's page.
-    on_mission: bool,
+    /// Whether its mission is on screen, and whether the chat of it is.
+    sight: (bool, bool),
     areas: HashMap<String, (ScopeId, Entity<DockArea>)>,
     chats: HashMap<String, Held>,
     files: HashMap<String, Held>,
@@ -537,9 +537,10 @@ pub(crate) fn set_visible(visible: bool, cx: &mut App) {
     sync_chat_visibility(cx);
 }
 
-pub(crate) fn set_on_mission(on: bool, cx: &mut App) {
+/// Whether the mission of the window at hand is on screen, and whether its chat is.
+pub(crate) fn set_in_sight(sight: (bool, bool), cx: &mut App) {
     let layouts = own::<Layouts>(cx);
-    if std::mem::replace(&mut layouts.on_mission, on) != on {
+    if std::mem::replace(&mut layouts.sight, sight) != sight {
         sync_chat_visibility(cx);
     }
 }
@@ -551,17 +552,24 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
 }
 
 /// Tells the tabs of the window at hand whether they are on screen; gives its chat that is.
-fn sync_visible(cx: &mut App) -> Option<(String, u32)> {
+fn sync_visible(cx: &mut App) -> Option<SeenChat> {
     let mut shown = None;
     let mut visible_tabs = HashSet::new();
     let layouts = owned::<Layouts>(cx)?;
-    let on_screen = layouts.visible && layouts.on_mission;
+    let on_screen = layouts.visible && layouts.sight.0;
+    let chat_seen = layouts.sight.1;
     let all = layouts.tabs(cx);
     if let Some(area) = current_area(cx).filter(|_| on_screen) {
-        if let Some(tab) = chat(cx) {
+        if let Some(tab) = chat(cx).filter(|_| chat_seen) {
             visible_tabs.insert(tab.entity_id());
             if let Doc::Chat { repo, n } = &tab.read(cx).doc {
-                shown = Some((repo.clone(), *n));
+                let w = Workspace::get(cx);
+                shown = Some((
+                    w.scope().id().clone(),
+                    w.session_id().to_owned(),
+                    repo.clone(),
+                    *n,
+                ));
             }
         }
         for tab in terminals::visible_tabs(cx) {

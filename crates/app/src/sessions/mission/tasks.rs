@@ -15,7 +15,7 @@ use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
 use kernel::{activity, ui_state};
 use kit::Tone;
-use kit::basis::{Icon, brings, row, small, spinner_in};
+use kit::basis::{Icon, brings, on_escape, row, small, spinner_in};
 use kit::controls::{
     Button, FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
     go_on, icon_button, item, mark, menu,
@@ -23,8 +23,8 @@ use kit::controls::{
 use kit::patterns::{ListRow, Section, list_row, movable, section};
 use kit::tokens::{ICON_SMALL, space};
 
-use super::Mission;
 use super::facts::set;
+use super::{Mission, focus_seen};
 use crate::{chat, settings, util, waiting};
 
 /// What the field is for.
@@ -203,6 +203,7 @@ impl Tasks {
         let words = writing.words(cx);
         if words.is_empty() {
             self.field = None;
+            focus_seen(window, cx);
             return;
         }
         writing.saving = true;
@@ -226,7 +227,13 @@ impl Tasks {
                         (_, Writes::Add) => writing
                             .field
                             .update(cx, |field, cx| field.set_value("", window, cx)),
-                        (_, Writes::Tell(_)) => this.tasks.field = None,
+                        (_, Writes::Tell(_)) => {
+                            let here = writing.field.focus_handle(cx).is_focused(window);
+                            this.tasks.field = None;
+                            if here {
+                                focus_seen(window, cx);
+                            }
+                        }
                     }
                 }
                 if let Err(e) = done {
@@ -254,7 +261,12 @@ impl Tasks {
         let opened = std::mem::take(&mut self.opened);
         let writing = self.field.as_ref()?;
         let words = field("mission.tasks.field", &writing.field, "A task").disabled(writing.saving);
-        let line = div()
+        // An empty field goes once the keyboard has left it.
+        let line = on_escape(div(), |window, cx| {
+            focus_seen(window, cx);
+            true
+        });
+        let line = line
             .relative()
             .px(space::SM)
             .py(space::XS)
@@ -368,7 +380,7 @@ impl Tasks {
         }
         let s = s
             .folded(self.field.is_none() && super::folded("tasks", all_done, cx))
-            .on_fold(|to, w, cx| super::set_folded("tasks", to, w, cx))
+            .on_fold(|to, _, cx| super::set_folded("tasks", to, cx))
             .children(stopped)
             .children(rows)
             .children(more)

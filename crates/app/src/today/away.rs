@@ -9,14 +9,14 @@ use kit::patterns::{ListRow, list_row, section};
 use super::work::chat_session;
 use crate::{chat, util};
 
-/// When the window was last left, in seconds; none while it is in use.
+/// When the app was last left, in seconds; none while it is in use.
 const LEFT: &str = "today.left";
 /// Since when the news is told.
 const SINCE: &str = "today.since";
 const LONG: i64 = 30 * 60;
 
 /// Notes when the person leaves and comes back.
-pub(super) fn activated(active: bool, cx: &mut App) {
+pub(crate) fn activated(active: bool, cx: &mut App) {
     let left = ui_state::get::<i64>(LEFT, cx);
     match (active, left) {
         (false, None) => ui_state::set(LEFT, util::now(), cx),

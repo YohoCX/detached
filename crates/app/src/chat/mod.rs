@@ -18,9 +18,8 @@ use kernel::chat::{self as model, Chats};
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock::{
-    self, close_docs_where, focus_blocked, open_views, register_chat_visibility, unmount_where,
-};
+use crate::dock::{self, close_docs_where, focus_blocked, register_chat_visibility, unmount_where};
+use crate::shell::popups::alerts;
 
 fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "chat", tabs::ChatDocs);
@@ -115,7 +114,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 /// Shows the chat a clicked system notification names.
 fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) {
-    if crate::shell::popups::alerts::notification_response(&r.tag, cx) {
+    if alerts::notification_response(&r.tag, cx) {
         return;
     }
     let Some(target) = r
@@ -140,5 +139,5 @@ fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) 
             show_chat(&chat, cx);
         }
     };
-    crate::shell::popups::alerts::come_forward(scope.as_ref(), show, cx);
+    alerts::come_forward(scope.as_ref(), show, cx);
 }

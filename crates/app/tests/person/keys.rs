@@ -2,7 +2,9 @@
 
 use crate::common;
 use crate::common::mission::topic;
+use crate::files::BACK;
 use crate::hand::{Look, Person, Place, everywhere};
+use crate::past;
 
 fn with_keys(keys: &str) -> Person {
     Person::at(Place::Here, |sb| {
@@ -196,4 +198,80 @@ fn a_shortcut_for_council_survives_startup_migration() {
         "Council shortcut should open Council{}",
         look.describe()
     );
+}
+
+#[test]
+fn back_and_a_closed_tab_leave_the_keyboard_in_what_one_sees() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.goes_to("Repositories");
+    me.key(BACK);
+    me.types("half ");
+    me.finds_written("half ");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.key("secondary-w");
+    me.sees_no("Close notes.txt");
+    me.key("down");
+    me.key("enter");
+    me.comes_to("the tree has no keyboard", |look| {
+        look.says("Close notes.txt") || look.says("Close README.md")
+    });
+    me.press("Wide");
+    me.key("secondary-t");
+    me.key("secondary-t");
+    me.key("secondary-w");
+    me.sees("Pick a file in the tree.");
+    me.press("Back to the chat");
+    me.finds_written("half ");
+}
+
+#[test]
+fn what_lay_over_the_page_gives_the_keyboard_back() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.types("one ");
+    me.key("secondary-p");
+    me.key("secondary-,");
+    me.press_tab("General");
+    me.key("escape");
+    me.types("two ");
+    me.key("secondary-shift-f");
+    me.press("Cc");
+    me.key("escape");
+    me.types("three ");
+    me.key("secondary-shift-f");
+    me.key("secondary-p");
+    me.key("escape");
+    me.key("escape");
+    me.types("four");
+    me.finds_written("one two three four");
+}
+
+#[test]
+fn a_file_that_is_only_read_takes_the_keyboard() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        sb.commit(&tree, "plan.md", "# The plan\n", "Plan");
+    });
+    me.goes_to("api work");
+    let files = [("plan.md", "The plan"), ("notes.txt", "As it was")];
+    for (file, words) in files {
+        me.key("secondary-p");
+        me.types(file);
+        me.press_line(file);
+        me.comes_to("the file was not read", |look| {
+            look.says(&format!("Close {file}")) && (look.says(words) || look.holds(words))
+        });
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    }
+    for (file, words) in files {
+        me.press_tab(file);
+        me.key("secondary-a");
+        me.key("secondary-c");
+        me.has_copied(words);
+    }
 }

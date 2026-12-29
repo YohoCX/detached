@@ -69,6 +69,13 @@ everywhere!(questions_are_answered_one_after_another, |place| {
     me.key("enter");
     me.sees(r#"answered {"And then?":"2 of them","Which one?":"Left"}"#);
     me.says("And now\nfake: question two");
+    me.press("In my own words");
+    me.types("Both");
+    me.key("enter");
+    me.sees("Down");
+    me.key("1");
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Both"}"#);
+    me.says("And now\nfake: question two");
     me.press("Skip all");
     me.sees("answered null");
 });
@@ -255,6 +262,21 @@ fn an_ask_is_answered_over_the_other_apps() {
 }
 
 #[test]
+fn the_keys_of_the_small_window_go_on_when_a_field_of_it_goes() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
+    me.sees("Payments wait");
+    common::start_alerts(&mut me.cx, true);
+    me.says("fake: question two");
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.press_by("Which one?", "In my own words");
+        me.press("Right");
+        me.key("1");
+    });
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Right"}"#);
+}
+
+#[test]
 fn a_chat_that_waits_says_so_while_the_person_is_away() {
     let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
     me.cx.update(|w, _| w.activate_window());
@@ -431,3 +453,17 @@ everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
     let look = me.stands_still();
     assert!(look.answers("Clean containers"), "{}", look.describe());
 });
+
+#[test]
+fn enter_after_an_answer_on_home_begins_no_mission() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question");
+    me.goes_to("Home");
+    me.types("Half written");
+    me.press("In my own words");
+    me.types("Both");
+    me.key("enter");
+    me.sees("Nothing needs you");
+    me.key("enter");
+    me.stands_still();
+    me.comes_to("the draft has begun", |look| look.holds("Half written"));
+}

@@ -7,9 +7,9 @@ use std::time::Duration;
 use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, ScrollStrategy, StatefulInteractiveElement, Styled,
+    Subscription, Task, UniformListScrollHandle, Window, div,
 };
 use kit::basis::{Icon, tiny};
 use kit::controls::{FieldEvent as InputEvent, FieldState as InputState, button, field};
@@ -59,8 +59,6 @@ type Ask = (FindQuery, (ScopeId, Vec<String>, Option<String>));
 
 pub struct Find {
     open: bool,
-    /// What had the keyboard before it opened.
-    before: Option<FocusHandle>,
     input: Entity<InputState>,
     glob: Entity<InputState>,
     toggles: [bool; 3],
@@ -112,7 +110,6 @@ impl Find {
         let action = actions::register(cx, "find.inFiles", |_, cx| show(true, cx));
         Find {
             open: false,
-            before: None,
             input,
             glob,
             toggles: [false; 3],
@@ -149,20 +146,10 @@ impl Find {
         (self.open, self.asked, self.wait) = (open, None, None);
         if open {
             crate::window::sink(window, cx);
-            self.before = window.focused(cx);
-            self.input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            self.input.update(cx, |s, cx| s.select_all(window, cx));
             self.changed(cx);
         } else {
             self.start(cx);
-            let fields = [&self.input, &self.glob].map(|f| f.focus_handle(cx));
-            if let Some(before) = self.before.take()
-                && fields.iter().any(|f| f.is_focused(window))
-            {
-                window.focus(&before, cx);
-            }
         }
     }
 

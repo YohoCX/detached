@@ -11,7 +11,7 @@ use gpui_kit::{
 use kernel::diff_notes::Review;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, row, small};
+use kit::basis::{Icon, column, on_escape, row, small};
 use kit::controls::{AreaState, FieldEvent, button, field, go_on, icon_button, tip};
 use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
@@ -141,10 +141,7 @@ impl Pane {
             }
             FieldEvent::PressEnter {
                 secondary: true, ..
-            } => {
-                this.close(cx);
-                let lines = this.patch.read(cx).state.focus_handle(cx);
-                window.focus(&lines, cx);
+            } => this.close(window, cx),
             }
             _ => {}
         });
@@ -159,17 +156,24 @@ impl Pane {
         cx.notify();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    fn focus_lines(&self, window: &mut Window, cx: &mut App) {
+        let lines = self.patch.read(cx).state.focus_handle(cx);
+        window.focus(&lines, cx);
+    }
+
+    /// What is written is a note by now.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = None;
+        self.focus_lines(window, cx);
         cx.notify();
     }
 
     /// Puts back what stood there before.
-    fn cancel(&mut self, cx: &mut Context<Self>) {
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.draft {
             notes::save(&draft.review, &draft.anchor, &draft.before, cx);
         }
-        self.close(cx);
+        self.close(window, cx);
     }
 
     fn head(&self, doc: &DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -306,8 +310,12 @@ impl Pane {
 
 /// The field of a note with its acts.
 fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement + use<> {
-    let (keep, leave) = (pane.clone(), pane.clone());
-    column()
+    let (keep, drop, leave) = (pane.clone(), pane.clone(), pane.clone());
+    let place = on_escape(column(), move |window, cx| {
+        leave.update(cx, |pane, cx| pane.close(window, cx));
+        true
+    });
+    place
         .p(space::SM)
         .gap(space::SM)
         .child(field("changes.note", words, "A note on this line"))
@@ -317,11 +325,14 @@ fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement +
                 .child(
                     button("changes.note.cancel", "Cancel")
                         .quiet()
-                        .on_click(move |_, _, cx| leave.update(cx, Pane::cancel)),
+                        .on_click(move |_, window, cx| {
+                            drop.update(cx, |pane, cx| pane.cancel(window, cx));
+                        }),
                 )
                 .child(
-                    button("changes.note.keep", "Add the note")
-                        .on_click(move |_, _, cx| keep.update(cx, Pane::close)),
+                    button("changes.note.keep", "Add the note").on_click(move |_, window, cx| {
+                        keep.update(cx, |pane, cx| pane.close(window, cx));
+                    }),
                 ),
         )
 }

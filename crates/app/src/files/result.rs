@@ -79,6 +79,7 @@ struct Results(HashMap<FileKey, Vec<(MarkId, Rc<RunResult>)>>);
 
 impl Global for Results {}
 
+#[derive(Clone, Copy)]
 pub(super) enum PaneEvent {
     Cancel,
     Close,

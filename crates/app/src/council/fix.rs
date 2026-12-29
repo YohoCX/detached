@@ -193,6 +193,9 @@ impl FixCard {
                         Step::Start => {
                             (v.text, v.edits) = (None, false);
                             v.preview = None;
+                            if v.focus.is_focused(window) {
+                                window.focus(&v.back, cx);
+                            }
                         }
                         Step::Preview => {}
                     },

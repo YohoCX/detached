@@ -43,7 +43,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.docs"),
         badge: None,
         view: |w, cx| cx.new(|cx| DocsApp::new(w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
     panel::register_tool(cx, docs);

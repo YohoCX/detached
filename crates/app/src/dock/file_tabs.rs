@@ -210,8 +210,10 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
         if was_shown && let Some(area) = super::current_area(cx) {
             panes::changed(&area, cx);
         }
-        if focused {
+        if focused && file(cx).is_some() {
             focus_file(window, cx);
+        } else if focused && crate::pages::is_open(crate::pages::MISSION, window, cx) {
+            super::place::focus_panel(window, cx);
         }
         window.refresh();
     }

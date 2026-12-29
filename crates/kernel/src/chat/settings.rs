@@ -282,22 +282,38 @@ impl Chat {
         Ok(())
     }
 
-    pub(crate) fn save_defaults(&self, cx: &App) -> Task<Result<()>> {
+    /// What this chat works with becomes the usual.
+    fn as_defaults(&self, cx: &App) -> impl FnOnce(&mut Preset) + Clone + Send + 'static {
         let (p, mode) = (self.agent().id, self.way(cx).as_str().to_owned());
         let (model, effort) = self.works_on(cx);
         let model = model.filter(|m| *m != "default").map(String::from);
         let effort = effort.map(String::from);
         let runs =
             self.next.is_none() && self.live(cx).is_some_and(|s| s.read(cx).version.is_some());
-        let core = crate::core(cx).clone();
-        blocking::run(cx, move || {
-            Preset::save(&core, move |preset| {
-                let effort = effort.filter(|e| runs || preset.takes_effort(p, model.as_deref(), e));
-                preset.provider = p.into();
-                let choices = preset.choices(p);
-                (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
-            })
-            .map(drop)
+        move |preset| {
+            let effort = effort.filter(|e| runs || preset.takes_effort(p, model.as_deref(), e));
+            preset.provider = p.into();
+            let choices = preset.choices(p);
+            (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
+        }
+    }
+
+    /// A mission begun before the defaults are saved starts with them too.
+    pub fn show_defaults(&self, cx: &mut App) {
+        let edit = self.as_defaults(cx);
+        Settings::show(cx, &self.scope, |settings| Preset::show(settings, edit));
+    }
+
+    pub(crate) fn save_defaults(&self, cx: &mut App) -> Task<Result<()>> {
+        self.show_defaults(cx);
+        let (core, edit) = (crate::core(cx).clone(), self.as_defaults(cx));
+        let saved = blocking::save(cx, move || Preset::save(&core, edit).map(drop));
+        cx.spawn(async move |cx| {
+            let saved = saved.await;
+            if saved.is_err() {
+                cx.update(crate::settings::reload);
+            }
+            saved
         })
     }
 

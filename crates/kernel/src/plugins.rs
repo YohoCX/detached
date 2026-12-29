@@ -1045,7 +1045,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
                     entry.running_op = None;
                 }
             }
-            if output::finish_schedule(&scope_ws, &repo_route, &key.plugin, &label, result, cx) {
+            if output::finish_schedule(&scope_ws, &repo_route, &key, &label, result, cx) {
                 sync_schedules(true, cx);
             }
         });

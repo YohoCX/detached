@@ -23,7 +23,7 @@ use kit::code::{ColorSpan, EditorState, Mark, Notes, ProblemNote, Words};
 use kit::controls::{button, icon_button, item, menu, menu_button, select};
 use kit::patterns::{Banner, banner};
 
-use self::ask::Side;
+use self::ask::{Side, under};
 use self::run::{Run, above};
 use super::form::{Fill, Form};
 use super::result::{MarkId, PaneEvent, ResultPane};
@@ -106,6 +106,7 @@ pub(super) struct PluginFile {
 }
 
 impl EventEmitter<super::code::EditLine> for PluginFile {}
+impl EventEmitter<PaneEvent> for PluginFile {}
 
 impl PluginFile {
     pub(super) fn new(
@@ -118,6 +119,7 @@ impl PluginFile {
         let _subs = [
             cx.subscribe(&pane, |this, _, event, cx| {
                 this.cancel_run(cx);
+                cx.emit(*event);
                 if matches!(event, PaneEvent::Close) {
                     this.side.open = Some(false);
                     cx.notify();
@@ -396,23 +398,24 @@ impl PluginFile {
 
     /// Runs the card the keyboard is at when the form is in sight, or the mark over the caret.
     pub(super) fn run_here(&mut self, reads: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let line = match self.form(cx).filter(|_| reads) {
-            Some(form) => form.read(cx).line(),
+        let (line, by) = match self.form(cx).filter(|_| reads) {
+            Some(form) => (form.read(cx).line(), form.read(cx).place()),
             None => {
                 self.side.open = Some(true);
                 let caret = self.editor.read(cx).cursor_position().line + 1;
-                above(&self.marks(), caret).filter(|_| self.fresh)
+                let line = above(&self.marks(), caret).filter(|_| self.fresh);
+                (line, under(window.mouse_position()))
             }
         };
         match line {
-            Some(line) => self.run_line(line, window.mouse_position(), window, cx),
+            Some(line) => self.run_line(line, by, window, cx),
             None => self.run(None, cx),
         }
     }
 
     pub(super) fn run_mark(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.side.open = Some(true);
-        self.run_line(line, window.mouse_position(), window, cx);
+        self.run_line(line, under(window.mouse_position()), window, cx);
     }
 
     fn run_known(&mut self, line: u32, cx: &mut Context<Self>) {

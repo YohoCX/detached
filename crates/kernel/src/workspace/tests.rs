@@ -776,7 +776,7 @@ fn open_scope_switches_before_projection_and_remove_scope_returns_to_local(
         assert!(!w.loaded());
     });
     cx.update(|cx| {
-        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&remote_id, cx));
+        Workspace::remove_scope(&remote_id, cx);
     });
     cx.read(|cx| {
         let w = Workspace::get(cx);

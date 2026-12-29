@@ -46,7 +46,7 @@ pub use palette::{Palette, palette};
 pub use pick::{Pick, agent, gauge, pick};
 pub use section::{Section, section};
 pub use setting::{
-    Setting, Settings, Sought, named, said, setting, settings, settings_page, stepper,
+    Setting, Settings, named, said, seek, setting, settings, settings_page, stepper,
 };
 pub use sheet::{Over, Sheet, over, sheet};
 pub use step::{Step, step};

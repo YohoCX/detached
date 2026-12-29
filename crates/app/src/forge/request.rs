@@ -575,19 +575,25 @@ fn failed_to_create(why: &str, cx: &mut App) {
 
 fn created(repo: &str, mr: &MergeRequest, several: bool, cx: &mut App) {
     let number = super::mr::number(mr);
+    let w = Workspace::get(cx);
     let place = match several {
-        true => format!(" in {}", Workspace::get(cx).name_of(repo)),
+        true => format!(" in {}", w.name_of(repo)),
         false => String::new(),
     };
     let doc = Doc::Mr {
         repo: repo.into(),
         number: mr.number,
     };
+    let open = ToastAction::Doc {
+        scope: w.scope().id().clone(),
+        session: w.session_id().into(),
+        doc,
+    };
     let notice = Notice {
         title: format!("Merge request {number} created{place}"),
         body: Some(mr.title.clone()),
         signal: Some(ToastSignal::Ready),
-        action: Some((format!("Open {number}"), ToastAction::Doc(doc))),
+        action: Some((format!("Open {number}"), open)),
         ..Notice::default()
     };
     activity::notify(notice, cx);

@@ -190,6 +190,34 @@ fn what_a_machine_wants_is_told_here() {
 }
 
 #[test]
+fn what_an_agent_asked_while_the_line_was_down_is_told_once() {
+    let words = "Watch it\nfake: wait go; ask Bash {\"command\":\"echo hi\"}";
+    let me = &mut begins_over(Place::OtherMachine, words, "{}", |sb, _| {
+        common::step_by_step(sb)
+    });
+    me.sees("Thinking");
+    common::start_alerts(&mut me.cx, false);
+    comes_home(me);
+    me.looks_away();
+    let line_breaks = |me: &mut Person| {
+        me.loses_the_line();
+        me.waits(60);
+        me.over_there(|me| {
+            me.goes_to("Watch it");
+            me.sees("Allow once");
+        });
+        me.has_the_line_again();
+        me.sees("Online");
+    };
+    std::fs::write(me.sb.path("claude/go"), "").unwrap();
+    line_breaks(me);
+    is_told(me, "Home — Watch it: Permission requested");
+    let told = me.cx.shown_system_notifications().len();
+    line_breaks(me);
+    assert_eq!(me.cx.shown_system_notifications().len(), told);
+}
+
+#[test]
 fn an_older_machine_says_what_it_cannot_do() {
     let me = &mut begins_to(Place::OtherMachine, "Count\nfake: say Hi; wait never", "{}");
     me.hears("Hi");

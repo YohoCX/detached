@@ -9,7 +9,8 @@ use gpui_kit::{
 use kernel::calls::ScopeId;
 use kernel::own::set_own;
 use kernel::workspace::Workspace;
-use kit::patterns::Sought;
+use kit::basis::give_back;
+use kit::patterns::seek;
 
 use super::screen::Screen;
 use super::{
@@ -47,7 +48,7 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                             .flatten()
                     });
                     if let Some(focus) = focus {
-                        focus.focus(window, cx);
+                        give_back(focus, window, cx);
                     }
                     host.close(cx);
                 }
@@ -144,7 +145,7 @@ impl Host {
             window,
             |host: &mut Host, screen, _: &DismissEvent, window, cx| {
                 if let Some(focus) = screen.read(cx).return_focus.clone() {
-                    focus.focus(window, cx);
+                    give_back(focus, window, cx);
                 }
                 host.close(cx);
             },
@@ -157,7 +158,7 @@ impl Host {
 
     fn save_open(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
         let (screen, _) = self.screen.take()?;
-        cx.set_global(Sought::default());
+        seek("", self.window, cx);
         let (context, pages, agents, return_focus) = {
             let screen = screen.read(cx);
             let pages = screen

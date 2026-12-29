@@ -13,7 +13,6 @@ keymap terminal 1
 notices files 3
 notices remote 2
 notices sessions 1
-notices shell 1
 owner files 1
 owner remote 1
 owner shell 4

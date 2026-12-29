@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::sizes;
 
-use super::{DocTab, Layouts, chats, current_area, docs, file_tabs, layout_key, panes, tools};
+use super::{
+    DocTab, Layouts, chats, current_area, docs, file_tabs, hooks, layout_key, panes, tools,
+};
 
 /// Under these, until one drags the line between them, one of the two has the page.
 const CHAT_FIRST: f32 = 420.;
@@ -173,6 +175,19 @@ pub(crate) fn panel_alone(cx: &App) -> bool {
 pub(crate) fn to_chat(window: &mut Window, cx: &mut App) {
     set_place(|place| place.fill = Fill::Beside, window, cx);
     chats::focus(window, cx);
+}
+
+/// Gives the keyboard to what is in sight: the chat, else the panel.
+pub(crate) fn focus_seen(window: &mut Window, cx: &mut App) {
+    if !hooks::focus_blocked(cx) && !(shown(cx).chat && chats::focus(window, cx)) {
+        focus_panel(window, cx);
+    }
+}
+
+/// Moves the keyboard to the half of the panel one was in.
+pub(super) fn focus_panel(window: &mut Window, cx: &mut App) {
+    let half = current_area(cx).map_or(0, |area| panes::focus_index(area.read(cx), cx));
+    panes::focus_half(half, window, cx);
 }
 
 /// Opens over it the bar that finds words.

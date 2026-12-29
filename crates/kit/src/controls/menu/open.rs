@@ -77,13 +77,16 @@ impl Level {
 
 struct Open {
     levels: Vec<Level>,
+    /// The level that has the keyboard; the pointer may have opened more.
+    at: usize,
     place: Place,
     focus: Option<FocusHandle>,
 }
 
 impl Open {
-    fn focus_last(&self, window: &mut Window, cx: &mut App) {
-        if let Some((find, _)) = self.levels.last().and_then(|l| l.find.as_ref()) {
+    fn focus_last(&mut self, window: &mut Window, cx: &mut App) {
+        self.at = self.levels.len() - 1;
+        if let Some((find, _)) = &self.levels[self.at].find {
             find.update(cx, |f, cx| f.focus(window, cx));
         } else if let Some(focus) = &self.focus {
             focus.focus(window, cx);
@@ -115,6 +118,7 @@ impl Opener {
         }
         self.0 = Some(Open {
             levels: vec![level],
+            at: 0,
             place,
             focus: None,
         });
@@ -146,6 +150,7 @@ impl Opener {
             && depth < open.levels.len()
         {
             open.levels.truncate(depth + 1);
+            open.at = depth;
             let level = &mut open.levels[depth];
             level.shown = level.menu.found(typed);
             level.walk(None, false);
@@ -153,9 +158,11 @@ impl Opener {
         }
     }
 
-    /// In the last level, where the keyboard is: from its lit row, or from an end.
+    /// Where the keyboard is: from the lit row there, or from an end.
     fn walk(&mut self, ends: bool, back: bool, cx: &mut Context<Self>) {
-        if let Some(level) = self.0.as_mut().and_then(|o| o.levels.last_mut()) {
+        if let Some(open) = &mut self.0 {
+            open.levels.truncate(open.at + 1);
+            let level = &mut open.levels[open.at];
             level.walk(level.lit.filter(|_| !ends), back);
             cx.notify();
         }
@@ -173,17 +180,12 @@ impl Opener {
         level.lit = lit;
         let inside = level.inside();
         if moved || inside.is_some() != deeper {
-            let had_find = open.levels[depth + 1..].iter().any(|l| l.find.is_some());
             open.levels.truncate(depth + 1);
-            if let Some(inside) = inside {
-                let next = Level::new(inside, depth + 1, window, cx);
-                let focus_next = next.find.is_some();
-                open.levels.push(next);
-                if focus_next || had_find {
-                    open.focus_last(window, cx);
-                }
-            } else if had_find {
+            if open.at > depth {
                 open.focus_last(window, cx);
+            }
+            if let Some(inside) = inside {
+                (open.levels).push(Level::new(inside, depth + 1, window, cx));
             }
             cx.notify();
         }
@@ -194,17 +196,14 @@ impl Opener {
         let Some(open) = &mut self.0 else {
             return false;
         };
-        let Some(inside) = open.levels.last().and_then(Level::inside) else {
+        open.levels.truncate(open.at + 1);
+        let Some(inside) = open.levels[open.at].inside() else {
             return false;
         };
-        let depth = open.levels.len();
-        let mut level = Level::new(inside, depth, window, cx);
-        let focus_next = level.find.is_some();
+        let mut level = Level::new(inside, open.at + 1, window, cx);
         level.walk(None, false);
         open.levels.push(level);
-        if focus_next {
-            open.focus_last(window, cx);
-        }
+        open.focus_last(window, cx);
         cx.notify();
         true
     }
@@ -214,10 +213,8 @@ impl Opener {
         let Some(open) = self.0.as_mut().filter(|o| o.levels.len() > 1) else {
             return false;
         };
-        let had_find = open.levels.pop().is_some_and(|l| l.find.is_some());
-        if had_find {
-            open.focus_last(window, cx);
-        }
+        open.levels.pop();
+        open.focus_last(window, cx);
         cx.notify();
         true
     }
@@ -390,13 +387,13 @@ fn level(
                     .on_click(move |_, window, cx| {
                         let opens = press.update(cx, |s, cx| {
                             s.point(depth, n, window, cx);
-                            if let Some(open) = &s.0
-                                && open.levels.len() > depth + 1
-                            {
+                            let Some(open) = &mut s.0 else { return false };
+                            open.at = depth;
+                            let opens = open.levels.len() > depth + 1;
+                            if opens {
                                 open.focus_last(window, cx);
-                                return true;
                             }
-                            false
+                            opens
                         });
                         if !opens {
                             Opener::press(&press, window, cx);

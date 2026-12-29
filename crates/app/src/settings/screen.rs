@@ -16,7 +16,7 @@ use kit::basis::{Icon, column, row};
 use kit::controls::icon_button;
 use kit::frame::{Over, frame, narrow};
 use kit::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
-use kit::patterns::Sought;
+use kit::patterns::seek;
 use kit::tokens::{space, width};
 
 use super::host::{AgentPageKey, DraftContext, Drafts};
@@ -64,10 +64,11 @@ impl Screen {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-        let _filter = cx.subscribe(&filter, |this: &mut Self, _, e: &InputEvent, cx| {
+        let own = window.window_handle().window_id();
+        let _filter = cx.subscribe(&filter, move |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let query = this.filter.read(cx).value().trim().to_owned();
-                cx.set_global(Sought(query.into()));
+                seek(query, own, cx);
                 let visible = this.visible_nav(cx);
                 let cur = this.selected_nav(cx);
                 if cur.as_ref().is_none_or(|c| !visible.contains(c))
@@ -178,6 +179,9 @@ impl Screen {
     }
 
     pub(super) fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if self.agent_target.take().is_some() {
+            cx.notify();
+        }
         if id != self.page && self.pages.iter().any(|p| p.0.id == id) {
             self.offsets.insert(self.page, self.scroll.offset());
             self.page = id;
@@ -212,23 +216,20 @@ impl Screen {
                 p.open_exception(repo.clone(), scroll, cx);
             });
         }
-        match &request.2 {
-            Some(OpenTarget::Agent {
-                scope,
-                provider,
-                log_in,
-            }) => {
-                let key = (scope.id().clone(), *provider);
-                if *log_in {
-                    self.agent_pages.remove(&key);
-                }
-                self.agent_pages.entry(key.clone()).or_insert_with(|| {
-                    agents::agent_page(scope.clone(), Some(*provider), *log_in, window, cx)
-                });
-                self.agent_target = Some(key);
+        if let Some(OpenTarget::Agent {
+            scope,
+            provider,
+            log_in,
+        }) = &request.2
+        {
+            let key = (scope.id().clone(), *provider);
+            if *log_in {
+                self.agent_pages.remove(&key);
             }
-            _ if request.0 == "agents" => self.agent_target = None,
-            _ => {}
+            self.agent_pages.entry(key.clone()).or_insert_with(|| {
+                agents::agent_page(scope.clone(), Some(*provider), *log_in, window, cx)
+            });
+            self.agent_target = Some(key);
         }
         if request.2.is_some() {
             self.scroll.set_offset(point(px(0.), px(0.)));
@@ -298,6 +299,7 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vp = window.viewport_size();
         let small = narrow(window);
+        self.menu &= small;
         let turn = cx.listener(|this, _, _, cx| {
             this.menu = !this.menu;
             cx.notify();

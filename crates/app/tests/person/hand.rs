@@ -202,7 +202,7 @@ impl Look {
 
     /// Whether the app says `words`; what stands in a field the person typed, and a script is
     /// for the fake agent.
-    fn says(&self, words: &str) -> bool {
+    pub(crate) fn says(&self, words: &str) -> bool {
         let has = |said: &str| said.split("fake:").next().unwrap().contains(words);
         let typed = |t: &TextSnapshot| {
             let mut fields = self.things.iter().filter(|e| field(e));
@@ -1134,7 +1134,10 @@ impl Person {
     #[track_caller]
     pub fn points_at(&mut self, name: &str) {
         let at = self.until(&format!("{name:?} is not there"), |look| {
-            Some(look.called(name).first()?.bounds().center())
+            let control = look.called(name).first().map(|e| e.bounds());
+            let mut texts = look.texts.iter().filter(|t| t.visible());
+            let words = || texts.find(|t| t.text() == name).map(|t| t.bounds());
+            Some(control.or_else(words)?.center())
         });
         self.cx.update(|w, cx| w.pointer_move(at, None, cx));
         common::settle(&self.cx);

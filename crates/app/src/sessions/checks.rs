@@ -36,7 +36,7 @@ pub(super) fn register(cx: &mut App) {
         action: Some("room.ci"),
         badge: Some(badge),
         view: |_, cx| cx.new(ChecksTool::new).into(),
-        shown: None,
+        keys: None,
         repo: None,
     };
     panel::register_tool(cx, tool);
@@ -339,7 +339,7 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
     let mut s = section("mission.checks", "Checks")
         .summary(summary)
         .folded(super::mission::folded("checks", all_done, cx))
-        .on_fold(|to, w, cx| super::mission::set_folded("checks", to, w, cx))
+        .on_fold(|to, _, cx| super::mission::set_folded("checks", to, cx))
         .rows(list);
     if can_run_all {
         let facts = facts.clone();

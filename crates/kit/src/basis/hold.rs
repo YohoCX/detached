@@ -54,6 +54,11 @@ impl Gone {
     }
 }
 
+/// Moves the keyboard back to `to`, or to where it was before a place that is gone.
+pub fn give_back(to: FocusHandle, window: &mut Window, cx: &mut App) {
+    cx.default_global::<Gone>().from(to).focus(window, cx);
+}
+
 /// Takes the keyboard when a thing comes up, to `first` or to the thing itself, and gives it back
 /// when the thing goes. The thing tracks the handle this returns.
 pub fn hold(

@@ -54,11 +54,7 @@ impl Palette {
 
     fn handover_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
-        let trigger = self.return_focus.take().and_then(|f| f.upgrade());
         close(cx);
-        if let Some(trigger) = trigger {
-            window.focus(&trigger, cx);
-        }
         crate::repos::open_places_sessions(query, window, cx);
     }
 

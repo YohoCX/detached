@@ -61,6 +61,14 @@ everywhere!(a_process_is_defined_run_and_deleted, |place| {
     me.press("Start");
     me.sees("Failed with code 3");
     me.sees("port in use");
+    me.press("New process");
+    me.press("Cancel");
+    // The list has the keyboard again.
+    me.key("enter");
+    me.comes_to("the process stayed open", |look| {
+        look.buttons("Delete…") == 0
+    });
+    me.key("enter");
     me.press("Delete…");
     me.press("Cancel");
     me.sees("Failed with code 3");

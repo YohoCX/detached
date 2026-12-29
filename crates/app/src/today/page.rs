@@ -7,8 +7,8 @@ use detached_core::api::SessionBase;
 use detached_core::sessions::acceptance::Row;
 use detached_core::types::MrFilter;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::forge::Listed;
 use kernel::resource::Interest;
@@ -63,15 +63,11 @@ impl Today {
             cx.observe_global::<kernel::chat::Chats>(|_, cx| cx.notify()),
             kernel::council::live::observe_all(cx, |_, cx| cx.notify()),
             kernel::council::fixes::observe_all(cx, |_, cx| cx.notify()),
-            cx.observe_window_activation(window, |_, window, cx| {
-                away::activated(window.is_window_active(), cx);
-                cx.notify();
-            }),
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         ];
-        away::activated(true, cx);
         Self {
             field: cx.new(|cx| Field::new(window, cx)),
-            picks: AskPicks::default(),
+            picks: AskPicks::new(cx.focus_handle(), false),
             confirm: None,
             reviews: HashMap::new(),
             previews: HashMap::new(),
@@ -187,7 +183,8 @@ impl Today {
             .px(space::SM)
             .child(tiny("Needs you").faint())
             .child(tiny(needs.len().to_string()).faint());
-        column().gap(space::SM).child(head).children(cards)
+        let list = column().track_focus(self.picks.focus());
+        list.gap(space::SM).child(head).children(cards)
     }
 }
 

@@ -10,11 +10,11 @@ use kernel::doc::{Doc, Location};
 use kernel::own::own;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{View, Workspace};
-use kit::basis::Icon;
+use kit::basis::{Icon, give_back};
 use kit::fuzzy;
 use kit::patterns::walk;
 
-use super::{Item, Mode, Palette, Row, Search, close, hits, mode};
+use super::{Item, Mode, Palette, Row, Search, close, hits};
 use crate::actions::{self, Action};
 use crate::dock::RecentTab;
 use crate::{dock, files, repos, settings};
@@ -334,23 +334,12 @@ impl Palette {
             return;
         }
         let checkout = own::<Search>(cx).checkout.take();
-        let return_focus = self.return_focus.take();
-        let field = self.input.focus_handle(cx);
-        let before = return_focus.clone().and_then(|f| f.upgrade());
-        if field.is_focused(window)
-            && let Some(before) = &before
+        if self.input.focus_handle(cx).is_focused(window)
+            && let Some(before) = self.return_focus.clone()
         {
-            // Restores prior focus before running so a float opened next returns to it.
-            window.focus(before, cx);
+            // What it does may be for what had the keyboard.
+            give_back(before, window, cx);
         }
-        window.defer(cx, move |window, cx| {
-            if field.is_focused(window)
-                && !super::super::overlay_open(cx)
-                && let Some(before) = before
-            {
-                window.focus(&before, cx);
-            }
-        });
         close(cx);
         match item {
             Item::Checkout { path, .. } => match checkout {
@@ -370,9 +359,6 @@ impl Palette {
             }
             Item::Action(a, _) => {
                 actions::dispatch(window, cx, a.id);
-                if mode(cx).is_some() {
-                    self.return_focus = return_focus;
-                }
             }
             Item::DockApp {
                 action: Some(id), ..

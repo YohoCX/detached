@@ -75,7 +75,6 @@ impl Add {
         let link = input("https://… or git@…", String::new(), cx);
         let find = input(FIND, String::new(), cx);
         let parent = input("/path/to/folder", beside_the_others(&scope, cx), cx);
-        folder.read(cx).focus_handle(cx).focus(window, cx);
         let on_folder = |this: &mut Self, _, e: &FieldEvent, cx: &mut Context<Self>| match e {
             FieldEvent::PressEnter { .. } => this.look(cx),
             _ => cx.notify(),

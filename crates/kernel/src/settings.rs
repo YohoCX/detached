@@ -189,6 +189,16 @@ impl Settings {
         cx.defer(move |cx| Workspace::redraw(cx, |w| w.scope_id().machine == machine));
     }
 
+    /// Shows an edit that is on its way to the disk of the machine.
+    pub(crate) fn show(cx: &mut App, scope: &ScopeId, edit: impl FnOnce(&mut settings::Settings)) {
+        if let Some(settings) = Self::entity_in(cx, scope) {
+            settings.update(cx, |s, cx| {
+                edit(&mut s.value);
+                cx.notify();
+            });
+        }
+    }
+
     pub fn revision(&self) -> Option<u64> {
         self.revision
     }
@@ -251,6 +261,12 @@ pub(crate) fn init(cx: &mut App) {
         host_boot: None,
     });
     cx.set_global(Snapshot(s));
+    refresh(cx);
+}
+
+/// Reads the snapshot anew, as it shows what was not saved.
+pub(crate) fn reload(cx: &mut App) {
+    Settings::global(cx).update(cx, |s, _| s.revision = None);
     refresh(cx);
 }
 
