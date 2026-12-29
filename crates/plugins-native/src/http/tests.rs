@@ -1291,8 +1291,16 @@ fn tools_pass_path_to_private_host_calls() {
     };
     run(&mut host, "requests", json!({"path": &file}));
     run(&mut host, "requests", json!({}));
-    run(&mut host, "send", json!({"file": "login", "path": &dir.0}));
-    run(&mut host, "send", json!({"file": "login"}));
+    run(
+        &mut host,
+        "send",
+        json!({"file": "login", "path": &dir.0, "environment": "dev"}),
+    );
+    run(
+        &mut host,
+        "send",
+        json!({"file": "login", "environment": "dev"}),
+    );
     run(
         &mut host,
         "save",
