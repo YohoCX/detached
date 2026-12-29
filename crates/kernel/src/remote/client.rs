@@ -17,6 +17,7 @@ use crate::council::live as council;
 use crate::inbox;
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::proc;
+use crate::pty;
 use crate::resource::{self, Input, On};
 use crate::settings::Settings;
 use crate::waiting;
@@ -246,6 +247,7 @@ impl Remote {
         let _ = fixes::project(id, Vec::new(), cx);
         acceptance::project(id, BTreeMap::new(), cx);
         let _ = inbox::project(id, inbox::View::default(), cx);
+        pty::clear_scope(id, cx);
         waiting::clear_scope(id, cx);
         resource::input(cx, Input::Revoked(id));
     }

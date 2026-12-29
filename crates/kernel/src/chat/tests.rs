@@ -508,7 +508,8 @@ fn end_chat_refuses_terminal_mode_and_stops_busy_agent_before_closing(cx: &mut T
     });
     assert!(chat.update(cx, |c, cx| c.send("fake: say hi; hang", cx)));
     wait_until(cx, |cx| {
-        chat.read(cx).busy(cx) && chat.read(cx).conversation(cx).is_some()
+        let chat = chat.read(cx);
+        chat.busy(cx) && chat.conversation(cx).is_some() && chat.last_said(cx) == Some("hi")
     });
     let conv_id = chat.read_with(cx, |c, cx| c.conversation(cx).unwrap().to_owned());
     let chat_id = chat.read_with(cx, |c, _| c.id().to_owned());

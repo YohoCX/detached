@@ -32,9 +32,9 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, can_hide_panel, chat_in_sight, columns, doc_visible, find_in_chat,
-    focus_seen, hide_panel, panel_alone, place, set_panel_width, set_place, show_panel, to_chat,
-    toggle_fill,
+    Fill, bring_panel, can_focus_doc_view, can_hide_panel, chat_in_sight, columns, doc_visible,
+    find_in_chat, focus_seen, hide_panel, panel_alone, place, set_panel_width, set_place,
+    show_panel, to_chat, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
@@ -67,8 +67,8 @@ use gpui_kit::base::dock::{
     PanelView, register_panel,
 };
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Pixels, Render,
-    SharedString, Window,
+    AnyView, App, AppContext, Context, Entity, Global, IntoElement, Pixels, Render, SharedString,
+    Window,
 };
 
 use crate::actions::{self, Registration};
@@ -357,30 +357,6 @@ fn tool_doc(name: &str, cx: &App) -> Option<Doc> {
             name: tool.name.into(),
             tab: tool.id.into(),
         })
-}
-
-pub(crate) fn can_focus_doc_view(view: EntityId, cx: &App) -> bool {
-    if hooks::focus_blocked(cx) {
-        return false;
-    }
-    let (Some(area), Some(doc)) = (current_area(cx), Workspace::get(cx).shown()) else {
-        return false;
-    };
-    let held = [chat(cx), file(cx)]
-        .into_iter()
-        .flatten()
-        .chain(terminals::visible_tabs(cx))
-        .any(|tab| {
-            let tab = tab.read(cx);
-            tab.view.as_ref().is_some_and(|v| v.entity_id() == view) && &tab.doc == doc
-        });
-    let area = area.read(cx);
-    held || docs(area).into_iter().any(|(id, tab)| {
-        let tab = tab.read(cx);
-        tab.view.as_ref().is_some_and(|v| v.entity_id() == view)
-            && &tab.doc == doc
-            && active(area).contains(&id)
-    })
 }
 
 pub fn reveal(area: &mut DockArea, id: PanelId, window: &mut Window, cx: &mut Context<DockArea>) {

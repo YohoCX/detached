@@ -3,6 +3,7 @@
 
 mod confirm;
 mod float;
+mod since;
 
 use std::collections::HashMap;
 
@@ -19,6 +20,7 @@ pub(crate) use float::{
     afloat, clear, float, float_over, gives_way, is_afloat, register, sheet_in, sink, sink_it,
     sink_over,
 };
+pub(crate) use since::{Since, note_key, note_mouse, window_closed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {
@@ -131,10 +133,13 @@ pub(crate) fn in_sight(view: EntityId, cx: &App) -> bool {
     })
 }
 
-pub(crate) fn covered(window: &Window, cx: &App) -> bool {
-    let id = window.window_handle().window_id();
+pub(crate) fn covered_in(id: WindowId, cx: &App) -> bool {
     cx.try_global::<Covered>()
         .is_some_and(|c| c.0.contains_key(&id))
+}
+
+pub(crate) fn covered(window: &Window, cx: &App) -> bool {
+    covered_in(window.window_handle().window_id(), cx)
 }
 
 /// The windows with a workspace, the one last in front first.

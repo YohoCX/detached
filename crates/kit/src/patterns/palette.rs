@@ -10,7 +10,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 
-use super::sheet::{Close, veil};
+use super::sheet::{Close, stop_escape, veil};
 use crate::basis::{Icon, divider, hold_modal, list, panel, row, small, tiny};
 use crate::controls::Field;
 use crate::theme::{theme, within};
@@ -189,14 +189,16 @@ impl RenderOnce for Palette {
                 .aria_label(name)
                 .child(within(theme(cx).colors.panel(), face)),
         );
-        Dialog::new(cx)
-            .focus_handle(focus)
-            .items_start()
-            .pt(tall / 8.)
-            .backdrop(veil(close.clone(), cx))
-            .on_ok(|_, _, _| false)
-            .request_close(move |_, window, cx| close(window, cx))
-            .popup(place)
+        stop_escape(
+            Dialog::new(cx)
+                .focus_handle(focus)
+                .items_start()
+                .pt(tall / 8.)
+                .backdrop(veil(close.clone(), cx))
+                .on_ok(|_, _, _| false)
+                .request_close(move |_, window, cx| close(window, cx))
+                .popup(place),
+        )
     }
 }
 

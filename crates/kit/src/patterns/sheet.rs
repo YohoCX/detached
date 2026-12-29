@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui_kit::base::{Dialog, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, canvas, div, prelude::FluentBuilder,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder,
 };
 
 use crate::basis::Icon;
@@ -102,25 +102,38 @@ impl RenderOnce for Sheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = hold_modal(self.id.clone(), self.first, window, cx);
         let close = self.face.close.clone();
-        Dialog::new(cx)
-            .focus_handle(focus)
-            .backdrop(veil(close.clone(), cx))
-            .on_ok(enter)
-            .request_close(move |_, window, cx| close(window, cx))
-            .popup(
-                div()
-                    .id(self.id)
-                    .test_support()
-                    .role(Role::Dialog)
-                    .aria_label(self.face.name.clone())
-                    .flex()
-                    .flex_col()
-                    .max_w_full()
-                    .max_h_full()
-                    .p(space::XL)
-                    .child(within(theme(cx).colors.panel(), self.face)),
-            )
+        stop_escape(
+            Dialog::new(cx)
+                .focus_handle(focus)
+                .backdrop(veil(close.clone(), cx))
+                .on_ok(enter)
+                .request_close(move |_, window, cx| close(window, cx))
+                .popup(
+                    div()
+                        .id(self.id)
+                        .test_support()
+                        .role(Role::Dialog)
+                        .aria_label(self.face.name.clone())
+                        .flex()
+                        .flex_col()
+                        .max_w_full()
+                        .max_h_full()
+                        .p(space::XL)
+                        .child(within(theme(cx).colors.panel(), self.face)),
+                ),
+        )
     }
+}
+
+/// Keeps Escape handled by a modal from bubbling out to an outer screen such as Settings.
+pub(super) fn stop_escape(el: impl IntoElement) -> impl IntoElement {
+    div()
+        .on_key_down(|e: &KeyDownEvent, _, cx| {
+            if e.keystroke.key == "escape" {
+                cx.stop_propagation();
+            }
+        })
+        .child(el)
 }
 
 /// `Dialog` takes Enter for its own; this gives it on to the button that has the keyboard.
@@ -331,12 +344,14 @@ impl RenderOnce for Over {
             .w(bounds.width)
             .h(bounds.height)
             .child(frame);
-        Dialog::new(cx)
-            .focus_handle(focus)
-            .backdrop(veil(close.clone(), cx))
-            .on_ok(enter)
-            .request_close(move |_, window, cx| close(window, cx))
-            .popup(frame)
+        stop_escape(
+            Dialog::new(cx)
+                .focus_handle(focus)
+                .backdrop(veil(close.clone(), cx))
+                .on_ok(enter)
+                .request_close(move |_, window, cx| close(window, cx))
+                .popup(frame),
+        )
     }
 }
 
@@ -559,5 +574,54 @@ mod tests {
             w.render_frame(cx);
             assert_eq!(w.find("open").focused(), Some(true));
         });
+    }
+
+    #[gpui_kit::test]
+    fn escape_in_a_sheet_or_its_menu_does_not_bubble_to_outer_escape_handler(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::controls::{item, menu, menu_button};
+
+        let (outer, inner) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+        let (outer_hits, open) = (outer.clone(), inner.clone());
+        let mut cx = stage(cx, move |window, cx| {
+            let (outer_hits, open) = (outer_hits.clone(), open.clone());
+            div()
+                .size_full()
+                .on_key_down(move |e: &KeyDownEvent, _, _| {
+                    if e.keystroke.key == "escape" {
+                        outer_hits.set(outer_hits.get() + 1);
+                    }
+                })
+                .child(shell(window, cx).children(open.get().then(|| {
+                    let close = open.clone();
+                    let pick = menu_button(button("pick", "Pick").opens(), |_| {
+                        menu().item(item("one", "One"))
+                    });
+                    sheet("sheet", "Inner", move |window, _| {
+                        close.set(false);
+                        window.refresh();
+                    })
+                    .child(pick)
+                })))
+        });
+        cx.update(|w, cx| w.click("pick", cx));
+        settle(&mut cx);
+        assert!(cx.update(|w, _| w.try_find("one").is_some()));
+
+        cx.simulate_keystrokes("escape");
+        settle(&mut cx);
+        assert!(cx.update(|w, _| w.try_find("one").is_none()));
+        assert!(inner.get());
+        assert_eq!(outer.get(), 0);
+
+        cx.simulate_keystrokes("escape");
+        settle(&mut cx);
+        assert!(!inner.get());
+        assert_eq!(outer.get(), 0);
+
+        cx.simulate_keystrokes("escape");
+        settle(&mut cx);
+        assert_eq!(outer.get(), 1);
     }
 }

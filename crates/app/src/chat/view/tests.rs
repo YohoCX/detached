@@ -419,7 +419,11 @@ fn unread_scroll_restore_tracks_visibility_and_streaming_text(cx: &mut TestAppCo
     view.update(cx, |v, cx| v.set_visible(true, cx));
     render(cx, window);
     cx.update_window(window, |_, w, _| {
-        let shown: Vec<_> = texts(w).into_iter().map(|t| t.text().to_owned()).collect();
+        let shown: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_owned())
+            .collect();
         assert!(
             shown.iter().any(|t| t.contains("Opening token")),
             "did not open at the streaming answer: {shown:?}"
@@ -458,7 +462,11 @@ fn unread_scroll_restore_tracks_visibility_and_streaming_text(cx: &mut TestAppCo
     view.update(cx, |v, cx| v.set_visible(true, cx));
     render(cx, window);
     cx.update_window(window, |_, w, _| {
-        let shown: Vec<_> = texts(w).into_iter().map(|t| t.text().to_owned()).collect();
+        let shown: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_owned())
+            .collect();
         assert!(
             shown
                 .iter()

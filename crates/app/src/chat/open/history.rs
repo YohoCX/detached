@@ -11,8 +11,10 @@ use kernel::session::Session;
 use kernel::workspace::Workspace;
 use kit::controls::{Menu, item, menu};
 
+use super::task::open_quiet;
 use super::{
-    foreground_worker, open_chat, open_gone_in_archive, owner_of, session_in, show_chat, show_owned,
+    add_doc, foreground_worker, open_chat, open_gone_in_archive, owner_of, session_in, show_chat,
+    show_owned,
 };
 use crate::chat::menu::{AWAY, IN_TERMINAL, LED};
 use crate::chat::tabs::{Tab, chat_place, next_owned_number, place_in};
@@ -322,6 +324,59 @@ impl SessionChat {
         let chat = session_in(owner.clone(), repo, n, cx);
         chat.update(cx, |c, cx| c.open_past(p, id.clone(), cx));
         show_chat(&chat, cx);
+    }
+
+    /// Adds this chat's tab behind what is in front, without taking the keyboard.
+    pub fn add(&self, cx: &mut App) {
+        let Tab { owner, repo, n, .. } = &self.tab;
+        if let Some(chat) = &self.tab.chat {
+            let c = chat.read(cx);
+            return add_doc(
+                Doc::Chat {
+                    repo: c.repo.clone(),
+                    n: c.number,
+                },
+                cx,
+            );
+        }
+        if self.worker.is_some() {
+            return;
+        }
+        let Some((p, id, _)) = self.past.as_ref().filter(|_| self.past_only) else {
+            return add_doc(
+                Doc::Chat {
+                    repo: repo.clone(),
+                    n: *n,
+                },
+                cx,
+            );
+        };
+        let Some(owner) = owner else { return };
+        let scope = Workspace::get(cx).scope().clone();
+        if !scope.id().is_local() {
+            return open_quiet(
+                scope,
+                OpenChat::Resume {
+                    workset: owner.1.clone(),
+                    repo: repo.clone(),
+                    provider: p.id.into(),
+                    id: id.clone(),
+                },
+                cx,
+            );
+        }
+        if Path::new(repo).is_dir() && provider_config(cx).shows(p) {
+            let n = next_owned_number(scope.id(), &owner.1, repo, cx);
+            let chat = session_in(owner.clone(), repo, n, cx);
+            chat.update(cx, |c, cx| c.open_past(p, id.clone(), cx));
+            add_doc(
+                Doc::Chat {
+                    repo: repo.clone(),
+                    n,
+                },
+                cx,
+            );
+        }
     }
 }
 

@@ -10,9 +10,9 @@ use gpui_kit::{
 use kernel::calls::{ChatAction, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::session::{self, QueueEdit};
-use kit::basis::{Icon, On, column, panel, row, small, tiny};
+use kit::basis::{Icon, On, column, on_escape, panel, row, small, tiny};
 use kit::controls::{AreaState, button, field, go_on, icon_button};
-use kit::input::{Enter, Escape, InputEvent};
+use kit::input::{Enter, InputEvent};
 use kit::patterns::{list_row, movable};
 use kit::tokens::{space, width};
 
@@ -471,7 +471,7 @@ impl ChatView {
         let cancel = button("chat.queue.cancel", "Cancel")
             .quiet()
             .on_click(cx.listener(|this, _, window, cx| this.finish_queued(false, window, cx)));
-        column()
+        let editor = column()
             .id("chat.queue.editor")
             .test_support()
             .aria_label("Edit queued message")
@@ -483,10 +483,6 @@ impl ChatView {
                     cx.stop_propagation();
                     this.finish_queued(true, window, cx);
                 }
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                cx.stop_propagation();
-                this.finish_queued(false, window, cx);
             }))
             .child(
                 row()
@@ -512,8 +508,13 @@ impl ChatView {
                         .test_support()
                         .child(tiny(files.join(", ")).dim()),
                 )
-            })
-            .into_any_element()
+            });
+        let me = self.me.clone();
+        on_escape(editor, move |window, cx| {
+            me.update(cx, |this, cx| this.finish_queued(false, window, cx))
+                .is_ok()
+        })
+        .into_any_element()
     }
 
     pub(super) fn queue_removed_toasts(&self, cx: &Context<Self>) -> Option<AnyElement> {

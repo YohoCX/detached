@@ -56,7 +56,7 @@ pub struct Fix {
     pub(super) scope: ScopeId,
     exit: Option<oneshot::Receiver<()>>,
     _watch: Option<Subscription>,
-    tasks: Vec<Task<()>>,
+    check_task: Option<Task<()>>,
 }
 
 #[derive(Default)]
@@ -374,7 +374,7 @@ impl Fix {
             base: String::new(),
             branch: String::new(),
             _watch: None,
-            tasks: vec![],
+            check_task: None,
         }
     }
 
@@ -489,41 +489,38 @@ impl Fix {
         let exit = self.exit.take();
         self.phase = Phase::Checking;
         cx.notify();
-        self.tasks
-            .push(crate::spawn_entity(cx, async move |this, cx| {
-                if let Some(exit) = exit {
-                    _ = exit.await;
-                }
-                let commits = cx
-                    .update(|cx| {
-                        blocking::run(cx, move || {
-                            fix::commits(&core.env(), Path::new(&repo), &base, &branch)
-                        })
+        self.check_task = Some(crate::spawn_entity(cx, async move |this, cx| {
+            if let Some(exit) = exit {
+                _ = exit.await;
+            }
+            let commits = cx
+                .update(|cx| {
+                    blocking::run(cx, move || {
+                        fix::commits(&core.env(), Path::new(&repo), &base, &branch)
                     })
-                    .await;
-                this.update(cx, |f: &mut Fix, cx| match commits {
-                    Ok(c) if !c.is_empty() => match reason {
-                        Some(why) => {
-                            f.phase = Phase::Failed(format!("cut off: {why}"));
-                            super::refresh_in(cx, &f.scope, &f.repo);
-                            cx.notify();
-                        }
-                        None => f.recheck(cx).detach(),
-                    },
-                    Ok(_) => {
-                        f.phase = match reason {
-                            Some(why) => Phase::Failed(format!("cut off: {why}")),
-                            None => {
-                                Phase::Ended(said.unwrap_or_else(|| "It made no commits".into()))
-                            }
-                        };
+                })
+                .await;
+            this.update(cx, |f: &mut Fix, cx| match commits {
+                Ok(c) if !c.is_empty() => match reason {
+                    Some(why) => {
+                        f.phase = Phase::Failed(format!("cut off: {why}"));
                         super::refresh_in(cx, &f.scope, &f.repo);
                         cx.notify();
                     }
-                    Err(e) => f.failed(e.to_string(), cx),
-                })
-                .ok();
-            }));
+                    None => f.recheck(cx).detach(),
+                },
+                Ok(_) => {
+                    f.phase = match reason {
+                        Some(why) => Phase::Failed(format!("cut off: {why}")),
+                        None => Phase::Ended(said.unwrap_or_else(|| "It made no commits".into())),
+                    };
+                    super::refresh_in(cx, &f.scope, &f.repo);
+                    cx.notify();
+                }
+                Err(e) => f.failed(e.to_string(), cx),
+            })
+            .ok();
+        }));
     }
 }
 

@@ -37,6 +37,7 @@ const READ_DEBOUNCE: Duration = Duration::from_millis(300);
 const WAIT_POLL: Duration = Duration::from_millis(500);
 /// When to ask a plugin again that was busy.
 const LATE: Duration = Duration::from_secs(1);
+const MAX_LATE: u8 = 10;
 
 #[derive(Clone)]
 struct File {
@@ -103,6 +104,7 @@ pub(super) struct PluginFile {
     asked: Option<MarkId>,
     takers_task: Task<()>,
     read_task: Task<()>,
+    late_reads: u8,
     envs: Option<Interest<Vec<String>>>,
     run_task: Task<()>,
     wait_task: Task<()>,
@@ -168,6 +170,7 @@ impl PluginFile {
             asked: None,
             takers_task: Task::ready(()),
             read_task: Task::ready(()),
+            late_reads: 0,
             envs: None,
             run_task: Task::ready(()),
             wait_task: Task::ready(()),
@@ -219,6 +222,7 @@ impl PluginFile {
             && file.path == path
         {
             file.repo = repo;
+            self.late_reads = 0;
             self.read(cx);
             return;
         }
@@ -281,6 +285,7 @@ impl PluginFile {
         self.wants_env = false;
         self.environments = Ok(Vec::new());
         self.read_task = Task::ready(());
+        self.late_reads = 0;
         self.envs = None;
     }
 
@@ -288,6 +293,7 @@ impl PluginFile {
         self.edits += 1;
         self.fresh = false;
         self.then = None;
+        self.late_reads = 0;
         if self.chosen.is_some() {
             self.read_after(READ_DEBOUNCE, cx);
         }
@@ -356,7 +362,12 @@ impl PluginFile {
                     self.watch_envs(cx);
                 }
                 if read.late {
-                    self.read_after(LATE, cx);
+                    if self.late_reads < MAX_LATE {
+                        self.late_reads += 1;
+                        self.read_after(LATE, cx);
+                    }
+                } else {
+                    self.late_reads = 0;
                 }
                 self.show_read(Rc::new(read), cx);
             }
@@ -441,6 +452,7 @@ impl PluginFile {
     fn pick_env(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.selected_env = name.clone();
         self.then = None;
+        self.late_reads = 0;
         if let Some([key, ..]) = self.env_keys(cx) {
             ui_state::set(&key, name.unwrap_or_default(), cx);
         }

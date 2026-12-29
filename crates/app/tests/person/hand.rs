@@ -430,7 +430,7 @@ impl Person {
                 common::wait_until(&mut self.cx, |cx| {
                     cx.read(|cx| {
                         let w = Workspace::get(cx);
-                        w.scope().id() != &was
+                        *w.scope().id() != was
                             && w.loaded()
                             && w.repos()
                                 .iter()

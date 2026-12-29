@@ -6,8 +6,8 @@ use std::sync::Arc;
 use detached_core::drafts::Draft;
 use detached_core::types::Content;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
-    RenderImage, SharedString, Styled, Subscription, Task, Window, div,
+    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, RenderImage,
+    SharedString, Styled, Subscription, Task, Window, div,
 };
 
 use super::api::Links;
@@ -43,8 +43,7 @@ pub(super) struct Loose {
     body: Body,
     load_error: Option<String>,
     preview: Option<Entity<Markdown>>,
-    /// Where opening left the keyboard.
-    keys: Option<Option<FocusHandle>>,
+    since: Option<crate::window::Since>,
     goto: Option<(Entity<GotoLine>, Subscription)>,
     repo: Option<PathBuf>,
     _load: (Interest<TabContent>, Subscription),
@@ -84,7 +83,7 @@ impl Loose {
                 },
             ),
         ];
-        let view = Loose {
+        Loose {
             code,
             path,
             scope,
@@ -92,17 +91,13 @@ impl Loose {
             body: Body::Loading,
             load_error: None,
             preview: None,
-            keys: None,
+            since: Some(crate::window::Since::now(window, cx)),
             goto: None,
             repo: None,
             _load: (load, sub),
             _code,
             _actions: Self::register(cx),
-        };
-        cx.defer_in(window, |this, window, cx| {
-            this.keys = Some(window.focused(cx));
-        });
-        view
+        }
     }
 
     fn register(cx: &mut Context<Self>) -> Vec<Registration> {
@@ -202,8 +197,8 @@ impl Loose {
         let first = matches!(self.body, Body::Loading | Body::Placeholder(_));
         let unsaved = self.code.read(cx).unsaved();
         // The person may have gone elsewhere while it was read.
-        let left = self.keys.take().is_some_and(|at| at != window.focused(cx));
-        let focus = first && !left && crate::dock::can_focus_doc_view(cx.entity_id(), cx);
+        let quiet = self.since.take().is_some_and(|s| s.quiet(window, cx));
+        let focus = first && quiet && crate::dock::can_focus_doc_view(cx.entity_id(), window, cx);
         self.load_error = content::load_error(&content, unsaved || draft.is_some());
         let observed = match content {
             Ok(Loaded::File(Content::Text { text, .. })) => Some(Some(text)),
