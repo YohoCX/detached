@@ -293,16 +293,7 @@ impl Tree {
                 let (repo, kind) = (line.repo.clone(), kind.clone());
                 return private::new_file(repo, kind, default_ext.clone(), window, cx);
             }
-            Kind::PrivateFile { item, .. } => match item.scope {
-                detached_core::store::Scope::Shared => Doc::File(Location {
-                    repo: line.repo.clone(),
-                    rev: None,
-                    path: format!(".detached/private/{}/{}", item.kind, item.name),
-                    line: None,
-                    doc: None,
-                }),
-                _ => Doc::Loose(item.path.to_string_lossy().into_owned()),
-            },
+            Kind::PrivateFile { item, .. } => private_doc(&line.repo, item),
             _ => {
                 let Some(listing) = self.roots.get(&line.repo).filter(|_| line.is_file()) else {
                     return;
@@ -325,16 +316,35 @@ impl Tree {
     pub(super) fn move_private(
         &self,
         repo: String,
-        kind: String,
-        name: String,
-        share: bool,
+        entry: detached_core::store::PrivateItem,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let share = entry.scope == detached_core::store::Scope::Local;
+        let old = private_doc(&repo, &entry);
+        let old_loose = Doc::Loose(entry.path.to_string_lossy().into_owned());
+        let (kind, name) = (entry.kind, entry.name);
         let scope = Workspace::get(cx).scope().clone();
-        let moved = scope.plugin_private_move(cx, repo, kind, name, share);
-        kernel::spawn(cx, async move |cx| {
-            if let Err(err) = moved.await {
-                cx.update(|cx| kernel::activity::say(err.to_string(), true, cx));
+        let moved = scope.plugin_private_move(cx, repo.clone(), kind.clone(), name.clone(), share);
+        crate::spawn_window(window, cx, async move |cx| match moved.await {
+            Err(err) => _ = cx.update(|_, cx| kernel::activity::say(err.to_string(), true, cx)),
+            Ok(path) => {
+                let new = match share {
+                    true => Doc::File(Location {
+                        repo,
+                        rev: None,
+                        path: private_rel(&kind, &name),
+                        line: None,
+                        doc: None,
+                    }),
+                    false => Doc::Loose(path.to_string_lossy().into_owned()),
+                };
+                _ = cx.update(|window, cx| {
+                    crate::panel::replace_file(old.clone(), new.clone(), window, cx);
+                    if old_loose != old {
+                        crate::panel::replace_file(old_loose, new, window, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -507,13 +517,24 @@ impl Render for Tree {
         }
         let w = Workspace::get(cx);
         let local = w.scope().id().is_local();
-        let shown = match w.shown() {
-            Some(Doc::File(loc)) => lines.iter().position(|line| {
-                let rev = self.roots.get(&line.repo).and_then(|r| r.rev.as_ref());
-                line.repo == loc.repo && line.path() == loc.path && rev == loc.rev.as_ref()
-            }),
-            _ => None,
-        };
+        let shown = w.shown().and_then(|doc| {
+            lines.iter().position(|line| match (&line.kind, doc) {
+                (Kind::PrivateFile { item, .. }, Doc::Loose(path)) => {
+                    path.as_str() == item.path.to_string_lossy().as_ref()
+                }
+                (Kind::PrivateFile { item, .. }, Doc::File(loc)) => {
+                    item.scope == detached_core::store::Scope::Shared
+                        && loc.rev.is_none()
+                        && line.repo == loc.repo
+                        && loc.path == private_rel(&item.kind, &item.name)
+                }
+                (Kind::File(_), Doc::File(loc)) => {
+                    let rev = self.roots.get(&line.repo).and_then(|r| r.rev.as_ref());
+                    line.repo == loc.repo && line.path() == loc.path && rev == loc.rev.as_ref()
+                }
+                _ => false,
+            })
+        });
         let open = |keep: bool| {
             let (lines, this) = (lines.clone(), cx.weak_entity());
             move |ix: usize, w: &mut Window, cx: &mut App| {
@@ -540,6 +561,23 @@ impl Render for Tree {
         })
         .menu(move |ix, cx| menus[ix].menu(&tree_of, cx));
         panel.child(div().flex_1().min_h_0().child(files))
+    }
+}
+
+fn private_rel(kind: &str, name: &str) -> String {
+    format!(".detached/private/{kind}/{name}")
+}
+
+fn private_doc(repo: &str, item: &detached_core::store::PrivateItem) -> Doc {
+    match item.scope {
+        detached_core::store::Scope::Shared => Doc::File(Location {
+            repo: repo.into(),
+            rev: None,
+            path: private_rel(&item.kind, &item.name),
+            line: None,
+            doc: None,
+        }),
+        _ => Doc::Loose(item.path.to_string_lossy().into_owned()),
     }
 }
 

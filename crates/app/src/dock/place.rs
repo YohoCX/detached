@@ -258,8 +258,14 @@ pub(crate) fn show_panel(window: &mut Window, cx: &mut App) {
 pub(super) fn widen(by: f32, window: &mut Window, cx: &mut App) {
     let now = shown(cx);
     let room = own::<Layouts>(cx).room.get();
+    if room <= px(0.) {
+        return;
+    }
+    let least = part::least() / room;
+    if least >= 0.5 {
+        return;
+    }
     if let Some(width) = now.panel.filter(|_| now.chat) {
-        let least = part::least() / room;
         let to = (width / room + by * STEP).clamp(least, 1. - least);
         set_panel_width(Some(to), window, cx);
     }

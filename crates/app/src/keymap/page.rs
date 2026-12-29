@@ -244,13 +244,28 @@ impl Page {
                 cx.notify();
                 return;
             }
+            if let Some(leader) = parse(super::LEADER, MAC)
+                && strokes(&candidate) == strokes(&leader)
+            {
+                self.error = Some(format!(
+                    "{} is reserved as the leader key.",
+                    format(&leader, MAC)
+                ));
+                cx.notify();
+                return;
+            }
             let mut taken = bindings_for(&current.overrides, Platform::CURRENT);
             taken.retain(|(other, keys)| {
                 *other != id && !disjoint_scopes(id, other) && conflict(&candidate, keys)
             });
-            if let Some((other, keys)) = taken.first() {
-                self.error = Some(clash(other, keys));
-                self.taken = taken.into_iter().map(|t| t.0).collect();
+            if !taken.is_empty() {
+                self.error = Some(clashes(&taken));
+                self.taken.clear();
+                for (other, _) in taken {
+                    if !self.taken.contains(&other) {
+                        self.taken.push(other);
+                    }
+                }
                 cx.notify();
                 return;
             }
@@ -332,6 +347,30 @@ fn saved_keys(cx: &App) -> Keymap {
 fn clash(other: &str, keys: &Chord) -> String {
     let title = actions::find(other).map_or(other, |a| a.title);
     format!("{title} has {}", format(keys, MAC))
+}
+
+fn clashes(taken: &[(&str, Chord)]) -> String {
+    let mut unique: Vec<(&str, &Chord)> = Vec::new();
+    for (id, chord) in taken {
+        if !unique.iter().any(|(seen, _)| seen == id) {
+            unique.push((id, chord));
+        }
+    }
+    match unique.as_slice() {
+        [(other, keys)] => clash(other, keys),
+        many => {
+            let names: Vec<_> = many
+                .iter()
+                .map(|(id, _)| actions::find(id).map_or(*id, |a| a.title))
+                .collect();
+            let list = match names.as_slice() {
+                [a, b] => format!("{a} and {b}"),
+                [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+                _ => String::new(),
+            };
+            format!("{list} have these keys")
+        }
+    }
 }
 
 /// What the search asks for: words, and the keys they may name.

@@ -1,5 +1,7 @@
 //! What the keyboard does, and how its keys are changed.
 
+use gpui_kit::Role;
+
 use crate::common;
 use crate::common::mission::topic;
 use crate::hand::{Look, Person, Place, everywhere};
@@ -102,6 +104,36 @@ fn a_key_is_taken_from_another_command_and_given_back() {
     me.key("escape");
     me.key("secondary-p");
     me.sees("No recent files");
+}
+
+#[test]
+fn reserved_leader_and_multi_command_clashes_are_told_whole() {
+    let me = &mut with_keys(r#"{"session.archive": "Ctrl+G A", "panel.docs": "Ctrl+G B"}"#);
+    me.opens_settings("General", "Keys");
+    let alert = |me: &mut Person| {
+        me.until("no keymap error", |l| {
+            l.things
+                .iter()
+                .find(|e| e.role() == Some(Role::Alert) && e.visible())
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+    };
+    // The leader key alone cannot be bound or taken from its sequences.
+    me.press("Go to file");
+    me.key("secondary-shift-space");
+    me.press("Save");
+    assert!(!alert(me).is_empty());
+    assert_eq!(me.stands_still().buttons("Use them here"), 0);
+    me.press("Cancel");
+    // A chord that clashes with several commands names every one of them.
+    me.press("Go to file");
+    me.key("ctrl-g");
+    me.press("Save");
+    let message = alert(me);
+    assert!(
+        message.contains("History") && message.contains("Docs"),
+        "{message}"
+    );
 }
 
 #[test]

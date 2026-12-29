@@ -45,6 +45,7 @@ pub struct ToolSpec {
 pub struct Opener {
     pub tool: fn(&str, &mut Window, &mut App),
     pub doc: fn(Doc, &mut Window, &mut App),
+    pub replace_file: fn(Doc, Doc, &mut Window, &mut App),
     pub return_to_chat: fn(&mut Window, &mut App) -> bool,
 }
 
@@ -107,6 +108,13 @@ pub fn open_tool(name: &str, window: &mut Window, cx: &mut App) {
 pub fn open_doc(doc: Doc, window: &mut Window, cx: &mut App) {
     if let Some(opener) = cx.try_global::<Tools>().and_then(|t| t.opener) {
         (opener.doc)(doc, window, cx);
+    }
+}
+
+/// Moves any open file tab showing `old` over to `new`, keeping its unsaved draft.
+pub(crate) fn replace_file(old: Doc, new: Doc, window: &mut Window, cx: &mut App) {
+    if let Some(opener) = cx.try_global::<Tools>().and_then(|t| t.opener) {
+        (opener.replace_file)(old, new, window, cx);
     }
 }
 

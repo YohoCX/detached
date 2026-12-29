@@ -117,3 +117,30 @@ fn the_lines_of_the_log_issues_and_requests_go_anywhere() {
     me.press("Beside the chat");
     goes_anywhere(me, "mr.split");
 }
+
+#[test]
+fn resizing_the_panel_by_keys_does_not_panic_in_a_small_window() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| of = Some(topic(sb, &["api"])));
+    let _topic = of;
+    me.sizes(1700., 1000.);
+    me.press("Retry payments");
+    let [left, right] = if cfg!(target_os = "macos") {
+        ["ctrl-cmd-left", "ctrl-cmd-right"]
+    } else {
+        ["alt-shift-left", "alt-shift-right"]
+    };
+    let before = me.line("frame").at.center().x;
+    me.key(left);
+    let wider = me.line("frame").at.center().x;
+    assert!(wider < before, "panel should widen: {wider:?} < {before:?}");
+    me.key(right);
+    assert!(me.line("frame").at.center().x > wider);
+    for _ in 0..10 {
+        me.key("secondary-=");
+    }
+    me.sizes(500., 600.);
+    me.stands_still();
+    me.key(left);
+    me.key(right);
+}

@@ -227,8 +227,9 @@ fn reload(cx: &mut App) {
     let plugins: Vec<_> = plugin_themes(list)
         .map(|(hash, path)| (hash.to_owned(), path))
         .collect();
-    let (dir, was, last) = (active.dir.clone(), active.seen.clone(), active.path.clone());
     let name = chosen(cx);
+    let last = (active.name == name).then(|| active.path.clone()).flatten();
+    let (dir, was) = (active.dir.clone(), active.seen.clone());
     let read = blocking::run(cx, move || {
         let own = themes::stamp(&dir);
         let seen = Seen { name, own, plugins };

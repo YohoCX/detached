@@ -27,6 +27,7 @@ pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, 
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use drafts::pending_drafts;
 use drafts::save_drafts;
+use file_tabs::replace_file;
 pub(crate) use file_tabs::{close_other_files, file, files, move_file, select_file};
 use held::Held;
 pub(crate) use hooks::*;
@@ -91,6 +92,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let opener = panel::Opener {
         tool: open,
         doc,
+        replace_file,
         return_to_chat: place::return_to_chat,
     };
     panel::set_opener(cx, opener);

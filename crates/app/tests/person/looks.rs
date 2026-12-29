@@ -79,6 +79,31 @@ fn an_edited_theme_shows_at_once_and_a_broken_one_keeps_the_last() {
 }
 
 #[test]
+fn a_broken_theme_still_lets_one_switch_to_another() {
+    let mine =
+        r##"{"name": "Mine", "light": {"primary": "#ff0000"}, "dark": {"primary": "#ff0000"}}"##;
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        std::fs::create_dir_all(sb.state.config_dir.join("themes")).unwrap();
+        std::fs::write(sb.state.config_dir.join("themes/mine.json"), mine).unwrap();
+    });
+    let file = me.sb.state.config_dir.join("themes/mine.json");
+    me.key("secondary-,");
+    me.press("Mine");
+    let cx = me.cx.clone();
+    me.comes_to("Mine did not show", |_| {
+        cx.read(|cx| kit::colors(cx).pri) == rgb(0xff0000).into()
+    });
+    std::fs::write(&file, "{ not json").unwrap();
+    me.sees("Theme Mine not loaded, keeping the last one");
+    me.press("Graphite");
+    me.comes_to("Graphite did not show", |l| {
+        l.called("Graphite").first().and_then(|e| e.checked()) == Some(true)
+            && cx.read(|cx| kit::colors(cx).pri) != rgb(0xff0000).into()
+    });
+}
+
+#[test]
 fn the_text_grows_and_shrinks_by_keys_where_one_writes() {
     let me = &mut repository();
     me.press("Search or run a command");
