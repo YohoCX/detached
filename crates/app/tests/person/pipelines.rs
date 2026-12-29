@@ -1312,8 +1312,7 @@ everywhere!(
         topic.seed.projects[0].pipelines[0] = broken;
         topic.forge.reset(topic.seed.clone());
         topic.forge.fail("/pipelines/1430/jobs");
-        me.press("What else can be done");
-        me.press("Look again");
+        me.waits(65);
         me.sees("The checks could not be read");
         me.comes_to("Try again is offered on the card", |look| {
             look.buttons("Try again") == 1
