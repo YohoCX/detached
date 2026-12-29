@@ -151,7 +151,6 @@ everywhere!(a_process_gets_the_values_of_its_environment, |place| {
     assert_eq!(look.times("not-secret"), 0);
     me.key("secondary-,");
     me.press_tab("Repositories");
-    me.press("Environments");
     me.press("Remove");
     me.sees("Nothing will be named dev here.");
     me.press_by("Cancel", "Remove");
@@ -293,4 +292,29 @@ everywhere!(an_agent_sets_a_value_and_restarts_what_uses_it, |place| {
     ));
     me.hears("Tried");
     me.sees("The owner closed environments to agents");
+});
+
+everywhere!(a_form_waits_with_its_repository, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.goes_to("More");
+    me.goes_to("Processes");
+    me.press("New process");
+    me.types("serve");
+    me.goes_into("Command");
+    me.types("sleep 600");
+    me.finds_written("sleep 600");
+    me.key("escape");
+    me.press("api");
+    me.press_item("web");
+    me.press("New process");
+    let look = me.stands_still();
+    assert!(!look.holds("sleep 600"), "{}", look.describe());
+    me.key("escape");
+    me.press("web");
+    me.press_item("api");
+    me.press("New process");
+    me.finds_written("sleep 600");
 });

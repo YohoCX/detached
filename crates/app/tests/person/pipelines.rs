@@ -280,6 +280,25 @@ fn the_keyboard_walks_the_runs_and_their_jobs() {
     me.sees("build");
 }
 
+everywhere!(
+    a_form_for_another_repository_leaves_the_first_one_as_it_was,
+    |place| {
+        let (me, _forge) = &mut servers(place);
+        me.press("Run…");
+        me.press("Repository");
+        me.press_item("gitlab");
+        me.press("Add variable");
+        me.goes_into("Value");
+        me.types("hush-hush");
+        me.press("Repository");
+        me.press_item("github");
+        me.sees("Inputs");
+        me.press("Repository");
+        me.press_item("gitlab");
+        me.finds_written("hush-hush");
+    }
+);
+
 everywhere!(the_workflow_one_picks_is_run, |place| {
     let (me, forge) = &mut servers(place);
     me.press("Run…");

@@ -2,6 +2,7 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use detached_core::error::Error;
@@ -150,6 +151,8 @@ struct Row {
     def: std::result::Result<Definition, Unusable>,
 }
 
+type Place = (ScopeId, Option<String>);
+
 struct Processes {
     fixed: Option<String>,
     repo_scope: crate::repos::RepoScope,
@@ -169,6 +172,8 @@ struct Processes {
     form: Option<form::Form>,
     /// A form closed with Escape, for the next opening.
     draft: Option<form::Form>,
+    /// The form and the draft of each place one left; in memory only, a command can hold a token.
+    left: HashMap<Place, [Option<form::Form>; 2]>,
     error: Option<String>,
     busy: bool,
     job: u64,
@@ -198,6 +203,7 @@ impl Processes {
             log_target: None,
             form: None,
             draft: None,
+            left: HashMap::new(),
             error: None,
             busy: false,
             job: 0,
@@ -232,17 +238,21 @@ impl Processes {
             .fixed
             .clone()
             .or_else(|| self.repo_scope.resolve(workspace).map(String::from));
+        let was = (self.scope.id().clone(), self.repo.clone());
         self.scope = scope.clone();
         if self.repo != repo || switched {
+            self.left.insert(was, [self.form.take(), self.draft.take()]);
+            let now = (self.scope.id().clone(), repo.clone());
+            [self.form, self.draft] = self.left.remove(&now).unwrap_or_default();
             self.defs = repo
                 .as_ref()
                 .map(|r| Interest::view(procs::definitions_in(cx, self.scope.clone(), r), cx));
             self.env_overrides = repo.as_ref().map(|r| {
                 Interest::shared_view(kernel::secrets::overrides_in(cx, self.scope.clone(), r), cx)
             });
-            (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
+            (self.repo, self.selected, self.error) = (repo, None, None);
             (self.scripts, self.preview, self.ports) = (None, None, None);
-            (self.log, self.draft) = (None, None);
+            self.log = None;
             self.busy = false;
             self.job += 1;
         }
@@ -328,9 +338,17 @@ impl Processes {
         kernel::spawn_entity(cx, async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
+                let is_sent = |f: &form::Form| Some(f.name.entity_id()) == form;
                 if this.job != job {
-                    if let Err(error) = done {
-                        kernel::activity::say(error.to_string(), true, cx);
+                    match done {
+                        Ok(()) => {
+                            let left = this.left.values_mut().map(|[form, _]| form);
+                            for form in left.chain([&mut this.form]) {
+                                form.take_if(|f| is_sent(f));
+                            }
+                            cx.notify();
+                        }
+                        Err(error) => kernel::activity::say(error.to_string(), true, cx),
                     }
                     return;
                 }

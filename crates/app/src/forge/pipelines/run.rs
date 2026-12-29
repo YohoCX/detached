@@ -144,7 +144,6 @@ impl Pipelines {
                 }
                 match form {
                     Ok(None) => {
-                        this.run = None;
                         this.note = Some(this.setup_note_text(&repo, cx));
                     }
                     Ok(Some(form)) => {
@@ -183,6 +182,13 @@ impl Pipelines {
         }
     }
 
+    pub(super) fn leave_run(&mut self) {
+        if let Some(form) = self.run.take() {
+            let of = (self.scope.id().clone(), form.repo.clone());
+            self.left.insert(of, form);
+        }
+    }
+
     fn mount_run_form(
         &mut self,
         repo: String,
@@ -191,7 +197,9 @@ impl Pipelines {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(left) = self.left.take_if(|left| left.repo == repo) {
+        self.leave_run();
+        let of = (self.scope.id().clone(), repo.clone());
+        if let Some(left) = self.left.remove(&of) {
             self.run = Some(left);
             return;
         }
@@ -285,7 +293,7 @@ impl Pipelines {
         let close = move |_: &mut Window, cx: &mut App| {
             close_this
                 .update(cx, |this, cx| {
-                    this.left = this.run.take();
+                    this.leave_run();
                     this.note = None;
                     cx.notify();
                 })

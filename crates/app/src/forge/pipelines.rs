@@ -17,7 +17,7 @@ use kit::tokens::{space, width};
 
 use super::{failed, framed};
 use crate::repos::{self, RepoScope};
-use kernel::calls::{ForgeEdit, PipelineHosts, Scope};
+use kernel::calls::{ForgeEdit, PipelineHosts, Scope, ScopeId};
 use kernel::forge;
 use kernel::resource::{Interest, Resource};
 use kernel::workspace::Workspace;
@@ -86,8 +86,9 @@ pub struct Pipelines {
     note: Option<String>,
     busy: bool,
     run: Option<run::RunForm>,
-    /// What a form closed without Cancel had, for its next opening.
-    left: Option<run::RunForm>,
+    /// What forms closed without Cancel had, for their next opening; in memory only, a value may
+    /// be a secret.
+    left: HashMap<(ScopeId, String), run::RunForm>,
     first_shown: bool,
     run_seq: u64,
     _subscriptions: Vec<Subscription>,
@@ -131,7 +132,7 @@ impl Pipelines {
             note: None,
             busy: false,
             run: None,
-            left: None,
+            left: HashMap::new(),
             first_shown: false,
             run_seq: 0,
             _subscriptions: subscriptions,
@@ -164,7 +165,7 @@ impl Pipelines {
             return;
         }
         self.repo_scope = scope;
-        self.run = None;
+        self.leave_run();
         self.run_seq += 1;
         self.sync(cx);
     }
@@ -220,7 +221,7 @@ impl Pipelines {
 
         if scope_changed {
             self.subjects.clear();
-            self.run = None;
+            self.leave_run();
             self.run_seq += 1;
         }
         if scope_changed || repos_changed {
