@@ -90,8 +90,15 @@ impl Drop for TempIndex {
 
 /// Stores the worktree, ignored files left out, and returns its tree.
 pub fn snapshot(state: &AppState, repo: &Path) -> Result<String> {
+    snapshot_after(state, repo, None)
+}
+
+/// As `snapshot`, skipping ref creation when the tree still matches `previous`.
+pub fn snapshot_after(state: &AppState, repo: &Path, previous: Option<&str>) -> Result<String> {
     crate::knowledge::require_writable(state, repo)?;
-    locked(state, repo, || take(state, &state.env(), repo))
+    locked(state, repo, || {
+        take_with(state, &state.env(), repo, previous, || {})
+    })
 }
 
 /// Stores the worktree if its directory still exists, returning `None` when it is gone.
@@ -100,18 +107,22 @@ pub fn snapshot_if_present(state: &AppState, repo: &Path) -> Result<Option<Strin
 }
 
 fn take(state: &AppState, env: &Env, repo: &Path) -> Result<String> {
-    take_with(state, env, repo, || {})
+    take_with(state, env, repo, None, || {})
 }
 
 fn take_with(
     state: &AppState,
     env: &Env,
     repo: &Path,
+    previous: Option<&str>,
     on_prune_lock: impl FnOnce(),
 ) -> Result<String> {
     let index = TempIndex::new(env, repo, true)?;
     index.run(env, repo, &["add", "-A"])?;
     let tree = index.run(env, repo, &["write-tree"])?.trim().to_string();
+    if previous == Some(tree.as_str()) {
+        return Ok(tree);
+    }
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -724,7 +735,7 @@ mod tests {
         let (state, env_ref, main_ref) = (&sb.state, &env, &main);
         std::thread::scope(|s| {
             let taking = s.spawn(move || {
-                take_with(state, env_ref, main_ref, || {
+                take_with(state, env_ref, main_ref, None, || {
                     entered_tx.send(()).unwrap();
                     let _ = release_rx.recv();
                 })
