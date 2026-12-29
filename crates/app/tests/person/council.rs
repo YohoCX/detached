@@ -1085,7 +1085,8 @@ everywhere!(
         me.sees("Recommended: Ask the author");
         me.sees_no("nothing found");
         me.goes_to("Retry payments");
-        me.press_tab("Council");
+        me.press("Add a tool");
+        me.press("Council");
         me.press("Refresh rounds");
         me.sees("Recommended: Ask the author");
         me.sees_no("nothing found");
@@ -1124,10 +1125,10 @@ fn a_paused_council_does_not_hide_a_chats_limit_or_next_agent_banner() {
     me.goes_into("Budget");
     me.types("50");
     me.press("Start");
-    me.sees("Paused until you press Go on");
+    me.sees("The budget of 50 tokens is reached");
     // Hide the round tab so the paused notice on screen belongs to the chat's standing banners.
     me.press_tab("Mission");
-    me.sees("Paused until you press Go on");
+    me.sees("The budget of 50 tokens is reached");
 
     me.goes_into("Message");
     me.types("Check\nfake: limited-until 4070908800");
@@ -1135,18 +1136,18 @@ fn a_paused_council_does_not_hide_a_chats_limit_or_next_agent_banner() {
     me.sees("Claude's limit is out until ");
     me.sees("Try now");
     me.sees("Go on with Codex");
-    me.sees("Paused until you press Go on");
+    me.sees("The budget of 50 tokens is reached");
 
     me.press("Default model");
     me.press("Agent");
     me.press("Codex");
     me.sees("Codex goes on from your next message");
     me.sees("Keep Claude");
-    me.sees("Paused until you press Go on");
+    me.sees("The budget of 50 tokens is reached");
 
     me.press("Keep Claude");
     me.sees("Claude's limit is out until ");
-    me.sees("Paused until you press Go on");
+    me.sees("The budget of 50 tokens is reached");
 }
 
 everywhere!(

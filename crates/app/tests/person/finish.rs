@@ -557,9 +557,7 @@ everywhere!(
         me.press("notes.txt");
         me.finds_written("As it was");
 
-        me.goes_to("History");
-        me.press_by("Repository", "More");
-        me.press("Finish every mission…");
+        me.orders("Finish every mission…");
         me.sees("Finish every mission of");
         me.sees("Claude Agent works");
         me.press("Finish");

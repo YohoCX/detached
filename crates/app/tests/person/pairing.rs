@@ -661,7 +661,7 @@ fn offline_host_does_not_say_connected_now_on_its_devices() {
             .update(|_, cx| kernel::calls::serve(cx, server, "desk".into()).detach());
         host.cx
             .foreground_executor()
-            .block_test(client.subscribe(ws))
+            .block_test(kernel::subscribe(&mut client, ws))
             .unwrap();
         common::wait_until(&mut host.cx, |cx| {
             cx.read(|cx| devices::snapshot(cx).is_some_and(|d| d.online.contains("desk")))
