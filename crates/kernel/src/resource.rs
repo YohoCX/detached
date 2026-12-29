@@ -256,6 +256,17 @@ impl<T: Send + 'static> Resource<T> {
             .is_some_and(|fresh| self.value.is_none() || self.older(fresh, cx))
     }
 
+    /// Whether a resource that had no holder may have missed updates and must reload when re-held.
+    fn catches_up(&self, cx: &App) -> bool {
+        self.value.is_none()
+            || self.error.is_some()
+            || self.discard_load
+            || self.thrown
+            || !self.on.is_empty()
+            || self.policy.poll.is_some()
+            || self.stale(cx)
+    }
+
     fn older(&self, than: Duration, cx: &App) -> bool {
         let now = cx.background_executor().now();
         self.at.is_none_or(|at| now - at >= than)
@@ -457,7 +468,7 @@ impl<T: Send + 'static> Interest<T> {
         }
         let (held, due, watch) = self.resource.update(cx, |r, cx| {
             let watch = watch_of(r, cx);
-            if !r.held() || !r.loading() && r.stale(cx) {
+            if !r.held() && r.catches_up(cx) || !r.loading() && r.stale(cx) {
                 r.refresh(cx);
             }
             r.poll(cx);

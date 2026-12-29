@@ -319,6 +319,57 @@ fn holding_false_pauses_polling_while_keeping_the_value(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn holding_true_skips_reload_for_static_resources_until_needed(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let policy = Policy {
+        fresh_for: None,
+        poll: None,
+    };
+    let (r, n, fail) = counter(cx, policy);
+    let mut held = interest(cx, &r);
+    assert_eq!(n.load(SeqCst), 1);
+
+    cx.update(|cx| held.hold(false, cx));
+    cx.update(|cx| held.hold(true, cx));
+    settle(cx, &r);
+    assert_eq!(n.load(SeqCst), 1);
+    assert_eq!(value(cx, &r), Some(1));
+
+    fail.store(true, SeqCst);
+    cx.update(|cx| held.refresh(cx));
+    settle(cx, &r);
+    fail.store(false, SeqCst);
+    cx.update(|cx| held.hold(false, cx));
+    cx.update(|cx| held.hold(true, cx));
+    settle(cx, &r);
+    assert_eq!(n.load(SeqCst), 2);
+    assert_eq!(value(cx, &r), Some(2));
+
+    r.update(cx, |r, _| {
+        r.policy.fresh_for = Some(Duration::from_secs(30))
+    });
+    cx.update(|cx| held.hold(false, cx));
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.update(|cx| held.hold(true, cx));
+    settle(cx, &r);
+    assert_eq!(n.load(SeqCst), 2);
+    cx.update(|cx| held.hold(false, cx));
+    cx.executor().advance_clock(Duration::from_secs(20));
+    cx.update(|cx| held.hold(true, cx));
+    settle(cx, &r);
+    assert_eq!(n.load(SeqCst), 3);
+
+    r.update(cx, |r, _| {
+        r.policy.fresh_for = None;
+        r.on.push(On::Plugins);
+    });
+    cx.update(|cx| held.hold(false, cx));
+    cx.update(|cx| held.hold(true, cx));
+    settle(cx, &r);
+    assert_eq!(n.load(SeqCst), 4);
+}
+
+#[gpui::test]
 fn a_failed_refresh_keeps_the_last_value_and_the_error_beside_it(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let policy = Policy {
