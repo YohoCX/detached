@@ -1,6 +1,6 @@
 crates/app/src/files/markdown.rs src 1195
 crates/core/src/adapters.rs src 1238
-crates/core/src/claude.rs src 1677
+crates/core/src/claude.rs src 1664
 crates/core/src/codex/session.rs src 866
 crates/core/src/council/run.rs src 940
 crates/core/src/owner.rs src 851

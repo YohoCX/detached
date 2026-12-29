@@ -6,7 +6,6 @@ crates/app/src/main.rs main 183
 crates/app/src/remote.rs install_inner 141
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/terminal/view.rs render 135
-crates/core/src/claude.rs ended 121
 crates/core/src/claude.rs start_in 155
 crates/core/src/codex.rs start 165
 crates/core/src/council.rs import 139

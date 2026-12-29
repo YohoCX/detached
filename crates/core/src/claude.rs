@@ -18,9 +18,9 @@ use tempfile::TempDir;
 use crate::adapters::{self, Cli, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
-    self, Account, Answer, Ask, Backend, Caps, Choice, Config, ContextPart, Event, Events, Exit,
-    Failure, Kind, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
-    SlashCommand, Spec, SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
+    self, Account, Answer, Ask, Backend, Caps, Choice, Config, Event, Events, Exit, Failure, Kind,
+    Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting, SlashCommand, Spec,
+    SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::os;
@@ -29,6 +29,7 @@ use crate::skills::{self, Skill, Source};
 use crate::state::AppState;
 
 mod asks;
+mod context;
 mod env;
 mod error;
 pub(crate) mod history;
@@ -1497,21 +1498,7 @@ impl Client {
         });
         self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
             match r {
-                Ok(u) => {
-                    let parts = u["categories"].as_array().into_iter().flatten();
-                    let parts = parts
-                        .filter(|p| p["name"] != "Free space")
-                        .map(|p| ContextPart {
-                            name: text(&p["name"]),
-                            tokens: p["tokens"].as_u64().unwrap_or_default(),
-                        });
-                    c.update(Update::Usage {
-                        used: u["totalTokens"].as_u64().unwrap_or_default(),
-                        size: u["maxTokens"].as_u64().unwrap_or_default(),
-                        cost: total_cost,
-                        parts: parts.collect(),
-                    });
-                }
+                Ok(u) => c.context(&u, end_id, total_cost),
                 Err(e) => c.lost(&e, Piece::Context),
             }
             ended(c, true);

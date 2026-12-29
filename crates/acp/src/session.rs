@@ -323,6 +323,17 @@ impl Demux {
                 }
                 (id, backend::Event::Update(Update::Config(c)))
             }
+            Event::Update(id, Update::Mode(mut mode)) => {
+                if let Some(state) = self.configs.get_mut(&id) {
+                    if state.full_by_flag {
+                        mode = Mode::Full.as_str().into();
+                    }
+                    if let Some(c) = state.options.iter_mut().find(|c| c.id == "mode") {
+                        c.value = mode.clone();
+                    }
+                }
+                (id, backend::Event::Update(Update::Mode(mode)))
+            }
             Event::Update(id, u) => (id, backend::Event::Update(u)),
             Event::Ask(id, ask, name, reply) => {
                 let Some(e) = self.handle_ask(&id, ask, name, reply) else {
@@ -471,11 +482,13 @@ impl Demux {
             },
         );
         sink(backend::Event::Opened(o));
-        self.early
-            .remove(&id)
-            .into_iter()
-            .flatten()
-            .for_each(&mut sink);
+        // What was set as it opened is newer than the settings told before.
+        let told = |e: &backend::Event| {
+            use backend::Event::Update as Told;
+            !matches!(e, Told(Update::Config(_) | Update::Mode(_)))
+        };
+        let early = self.early.remove(&id).into_iter().flatten();
+        early.filter(told).for_each(&mut sink);
         self.sinks.insert(id, sink);
     }
 }
