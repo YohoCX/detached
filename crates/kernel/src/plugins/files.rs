@@ -297,9 +297,9 @@ pub(crate) fn keep(
 }
 
 pub(crate) fn waiting(core: &AppState, workspace: &str, plugin_id: &str) -> Reply {
-    let question = core
-        .plugin_files
-        .question(workspace_id(workspace), plugin_id);
+    // One of its own stands in the place of the global one.
+    let plugin = plugins::active(core, workspace_id(workspace), plugin_id);
+    let question = plugin.ok().and_then(|p| core.plugin_files.question(&p));
     Reply::PluginFileWaiting(question)
 }
 

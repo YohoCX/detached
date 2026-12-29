@@ -2180,3 +2180,26 @@ fn issue_comments_and_metadata_work_on_gitlab_and_github() {
     comment_issue(&t.sb.state, &t.repo, 4, "Fixed").unwrap();
     assert_eq!(t.fake.writes()[0].2, json!({"body": "Fixed"}));
 }
+
+#[test]
+fn a_limit_of_one_account_does_not_hold_back_another() {
+    let limit = route(&format!("GET {GL}/merge_requests/1"), 429, json!({}));
+    let mut routes = vec![limit.with("Retry-After", "60")];
+    routes.extend(gl_mr_routes(1));
+    let t = gitlab(routes);
+    assert!(err(get_mr(&t.sb.state, &t.repo, 1)).starts_with("Rate limited"));
+    let first = crate::accounts::load(&t.sb.state.config_dir)
+        .unwrap()
+        .remove(0);
+    crate::accounts::remove(&t.sb.state, &first.id).unwrap();
+    let other = AccountInput {
+        id: None,
+        provider: first.provider,
+        base_url: first.base_url,
+        username: "other".into(),
+        label: "Other".into(),
+        token: Some("tok".into()),
+    };
+    crate::accounts::save(&t.sb.state, other).unwrap();
+    assert_eq!(get_mr(&t.sb.state, &t.repo, 1).unwrap().number, 1);
+}

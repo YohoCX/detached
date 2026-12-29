@@ -1414,7 +1414,7 @@ fn a_secret_to_a_new_address_asks_the_owner_and_the_answer_holds(cx: &mut TestAp
         wait_until(cx, |cx| asked(&chat, start, cx).is_some());
         let question = format!("Send TOKEN of dev to {place}");
         let files = &f.core.plugin_files;
-        assert_eq!(files.question(None, "demo"), Some(question.clone()));
+        assert_eq!(files.question(&p), Some(question.clone()));
         let (id, _) = cx.read(|cx| asked(&chat, start, cx)).unwrap();
         chat.read_with(cx, |s, _| {
             let danger = s.ask_danger(&id).unwrap();
@@ -1423,7 +1423,7 @@ fn a_secret_to_a_new_address_asks_the_owner_and_the_answer_holds(cx: &mut TestAp
         });
         chat.update(cx, |s, cx| s.answer(&id, answer, cx)).unwrap();
         wait_until(cx, |cx| chat.read(cx).state == State::Idle);
-        assert_eq!(files.question(None, "demo"), None);
+        assert_eq!(files.question(&p), None);
         chat.read_with(cx, |s, _| {
             let mut texts = s.items.iter().rev().filter_map(|item| match item {
                 Item::Text(text) => Some(text.clone()),

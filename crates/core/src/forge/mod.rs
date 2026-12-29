@@ -117,7 +117,8 @@ pub struct Cache {
     /// Merged and closed MRs by account, project and number.
     done: Mutex<CapMap<String, MergeRequest, DONE_CAP>>,
     /// Per API base: until when (unix seconds) it rate-limits us.
-    limited: Mutex<BTreeMap<String, i64>>,
+    /// By the address and the account.
+    limited: Mutex<BTreeMap<(String, String), i64>>,
     heard: Mutex<BTreeMap<String, Heard>>,
     /// GitHub GETs by account and URL: the ETag and the reply it came with.
     etags: Mutex<http::Etags>,
