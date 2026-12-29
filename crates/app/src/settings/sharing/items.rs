@@ -1,7 +1,7 @@
 //! What a repository's agents are given: each item, where it is kept, and the version waiting for a
 //! yes.
 
-use detached_core::store::{Item, Kind, Scope};
+use detached_core::store::{Fault, Item, Kind, Scope};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -34,6 +34,22 @@ impl Page {
         }
     }
 
+    fn is_looked_at_fault(&self, fault: &Fault) -> bool {
+        match &self.look_at {
+            Some(LookAt::Check) => {
+                fault.kind == Kind::Processes
+                    && (fault.name == "check.toml" || fault.name.is_empty())
+                    && !fault.overridden
+            }
+            Some(LookAt::Skill { name, scope }) => {
+                fault.kind == Kind::Skills
+                    && (fault.name == *name || fault.name.is_empty())
+                    && fault.scope == *scope
+            }
+            None => false,
+        }
+    }
+
     /// The one item another page sent here for.
     pub(super) fn looked_at(
         &self,
@@ -50,7 +66,8 @@ impl Page {
                 setting("sharing.focus", name.clone()).control(back)
             }
         };
-        let entry = value?.items.iter().find(|item| self.is_looked_at(item));
+        let value = value?;
+        let entry = value.items.iter().find(|item| self.is_looked_at(item));
         Some(match entry {
             Some(entry) if !entry.trusted => {
                 let id = format!("sharing.focus.{}.{:?}", entry.name, entry.scope);
@@ -62,7 +79,14 @@ impl Page {
                     .when_some(self.version(&id, entry, cx), Setting::under)
             }
             Some(_) => row.about("Accepted"),
-            None => row.about("It is not in this repository any more"),
+            None => match value
+                .faults
+                .iter()
+                .find(|fault| self.is_looked_at_fault(fault))
+            {
+                Some(fault) => row.about(fault.reason.clone()).tone(Tone::Bad),
+                None => row.about("It is not in this repository any more"),
+            },
         })
     }
 
@@ -74,6 +98,7 @@ impl Page {
         };
         let rows: Vec<_> = (value.items.iter())
             .map(|entry| self.item(entry, read_only, cx))
+            .chain(value.faults.iter().map(|entry| self.broken(entry)))
             .collect();
         settings()
             .title("Given to agents here")
@@ -88,6 +113,35 @@ impl Page {
                 setting("sharing.local.row", "Kept here")
                     .says("sharing.local", value.local.clone()),
             )
+    }
+
+    fn broken(&self, entry: &Fault) -> Setting {
+        let id = format!(
+            "sharing.fault.{}.{}.{:?}",
+            entry.kind.dir(),
+            entry.name,
+            entry.scope
+        );
+        let reason = SharedString::from(format!("{id}.reason"));
+        let place = match entry.scope {
+            Scope::Local => "only here",
+            Scope::Shared => "shared",
+            Scope::Personal => "yours, everywhere",
+        };
+        let title = if entry.name.is_empty() {
+            entry.kind.title().to_owned()
+        } else {
+            entry.name.clone()
+        };
+        let detail = if entry.name.is_empty() {
+            format!("{place} — {}", entry.reason)
+        } else {
+            format!("{}, {place} — {}", entry.kind.title(), entry.reason)
+        };
+        setting(SharedString::from(id), title)
+            .says(reason, detail)
+            .tip(entry.path.display().to_string())
+            .tone(Tone::Bad)
     }
 
     fn item(&self, entry: &Item, read_only: bool, cx: &Context<Self>) -> Setting {

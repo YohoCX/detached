@@ -1029,3 +1029,52 @@ fn a_context_menu_on_the_board_blocks_board_shortcuts() {
         !sent(tracker, "/DET-102/transitions").is_empty()
     });
 }
+
+#[test]
+fn a_commit_issue_chip_recovers_after_a_lost_line_without_spinning() {
+    let (me, _tracker) = &mut tracked(Place::OtherMachine, |sb, _, _| {
+        let at = sb.path("repos/topic");
+        let gitlab = sb.path("repos/gitlab");
+        sb.git(
+            &gitlab,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "topic",
+                at.to_str().unwrap(),
+                "main",
+            ],
+        );
+        sb.commit(&at, "more.txt", "more\n", "DET-101 rewrite the login");
+        let ws = common::mission::workspace(sb);
+        detached_core::sessions::adopt(
+            &sb.state,
+            &ws,
+            "Retry payments",
+            &[at.display().to_string()],
+        )
+        .unwrap();
+    });
+    me.sees("Retry payments");
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| {
+            let w = kernel::workspace::Workspace::get(cx);
+            let path = w
+                .sessions()
+                .iter()
+                .find(|s| s.name == "Retry payments")
+                .and_then(|s| s.members.first())
+                .map(|m| m.path.as_str());
+            path.and_then(|p| kernel::repo::Repo::get_in(cx, w.scope().id(), p))
+                .and_then(kernel::repo::Repo::status)
+                .is_some()
+        })
+    });
+    me.loses_the_line();
+    me.press("Retry payments");
+    let look = me.stands_still();
+    assert_eq!(look.times("DET-101"), 0, "{}", look.describe());
+    me.has_the_line_again();
+    me.sees("DET-101 In Progress");
+}

@@ -102,6 +102,7 @@ pub fn list(
         for item in store
             .list(core, Kind::Playbooks)?
             .into_iter()
+            .flatten()
             .filter(|i| !i.overridden && i.trusted)
         {
             let source = match item.scope {
@@ -193,10 +194,20 @@ fn load_repo(
     stem: &str,
 ) -> Result<Option<String>> {
     let store = RepoStore::open(core, repo)?;
-    let items = store.list(core, Kind::Playbooks)?;
     let file = format!("{name}.md");
     let rel = PathBuf::from(format!("{stem}.md"));
-    for item in items.iter().filter(|i| !i.overridden) {
+    for entry in store.list(core, Kind::Playbooks)? {
+        let item = match entry {
+            Ok(item) if !item.overridden => item,
+            Ok(_) => continue,
+            Err(fault)
+                if !fault.overridden
+                    && (fault.name == file || plugin_id == Some(fault.name.as_str())) =>
+            {
+                return Err(Error::Other(fault.reason));
+            }
+            Err(_) => continue,
+        };
         if item.name == file {
             if !item.trusted {
                 return Err(Error::Other(format!(

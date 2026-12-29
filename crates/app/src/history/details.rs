@@ -18,8 +18,9 @@ use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::resource::{self, Interest, On, Policy};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, code, column, list, row, target, tiny};
-use kit::controls::{icon_button, tip};
+use kit::controls::{button, icon_button, tip};
 use kit::fmt::{count, short_sha};
+use kit::patterns::banner;
 use kit::tokens::{height, radius, space, text};
 use kit::{Tone, colors};
 
@@ -76,6 +77,13 @@ fn dot() -> impl IntoElement {
 /// Gets a file's diff and whether it takes the focus.
 type OnOpen = Rc<dyn Fn(DiffDoc, bool, &mut Window, &mut App)>;
 
+enum Branches {
+    Idle,
+    Loading,
+    Found(String),
+    Failed(String),
+}
+
 /// The details of one or more commits: the log's side panel and the MR page's Commits tab.
 pub struct CommitDetails {
     scope: Scope,
@@ -84,8 +92,7 @@ pub struct CommitDetails {
     shas: Vec<String>,
     comparison: CommitComparison,
     data: Interest<Box<CommitView>>,
-    /// None until asked for; an Err shows muted: "Searching…" or the error.
-    branches: Option<Result<String, String>>,
+    branches: Branches,
     /// The path of the file picked: the files may change under it.
     sel: Option<String>,
     focus: FocusHandle,
@@ -135,7 +142,7 @@ impl CommitDetails {
             shas,
             comparison,
             data: Interest::view(data, cx),
-            branches: None,
+            branches: Branches::Idle,
             sel: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -179,19 +186,19 @@ impl CommitDetails {
     }
 
     fn find_branches(&mut self, sha: String, cx: &mut Context<Self>) {
-        self.branches = Some(Err("Searching…".into()));
+        self.branches = Branches::Loading;
         cx.notify();
         let job = self
             .scope
             .branches_containing(cx, self.repo.clone(), sha, None);
         self.search = cx.spawn(async move |this, cx| {
             let found = match job.await {
-                Ok(b) if b.is_empty() => Ok("No branches".into()),
-                Ok(b) => Ok(b.join(", ")),
-                Err(e) => Err(e.to_string()),
+                Ok(b) if b.is_empty() => Branches::Found("No branches".into()),
+                Ok(b) => Branches::Found(b.join(", ")),
+                Err(e) => Branches::Failed(e.to_string()),
             };
             this.update(cx, |this, cx| {
-                this.branches = Some(found);
+                this.branches = found;
                 cx.notify();
             })
             .ok();
@@ -384,7 +391,7 @@ impl CommitDetails {
                 .child(dot())
         });
         let branches = match &self.branches {
-            None => {
+            Branches::Idle => {
                 let sha = c.sha.clone();
                 act("Branches", BRANCHES, BRANCHES, cx)
                     .on_click(
@@ -392,7 +399,18 @@ impl CommitDetails {
                     )
                     .child(tiny("Branches…").strong())
             }
-            Some(Ok(text) | Err(text)) => fact("Branches", text.clone(), text.clone())
+            Branches::Failed(why) => {
+                let sha = c.sha.clone();
+                act("Branches", BRANCHES, why.clone(), cx)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.find_branches(sha.clone(), cx)),
+                    )
+                    .child(tiny("Branches…").tone(Tone::Bad).strong())
+            }
+            Branches::Loading => fact("Branches", "Searching…", "Searching…")
+                .flex_1()
+                .child(tiny("Searching…").dim()),
+            Branches::Found(text) => fact("Branches", text.clone(), text.clone())
                 .flex_1()
                 .child(tiny(text.clone()).dim()),
         };
@@ -437,16 +455,33 @@ impl Render for CommitDetails {
         let d = match &data.value {
             Some(d) => d,
             None => {
+                let failed = data.error.is_some();
                 let (text, tone) = match &data.error {
                     Some(e) => (SharedString::from(e.clone()), Tone::Bad),
                     None => ("Loading…".into(), Tone::Faint),
                 };
+                let retry = failed.then(|| {
+                    row().justify_center().child(
+                        button("details.retry", "Try again")
+                            .on_click(cx.listener(|this, _, _, cx| this.data.refresh(cx))),
+                    )
+                });
                 let close = self.close_button();
                 return root
                     .children(close.map(|c| row().justify_end().p(space::SM).child(c)))
-                    .child(message("details.message", text, tone));
+                    .child(message("details.message", text, tone))
+                    .children(retry);
             }
         };
+        let error = data.error.clone().map(|e| {
+            let retry = button("details.refresh.retry", "Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.data.refresh(cx)));
+            div()
+                .flex_none()
+                .px(space::MD)
+                .pb(space::XS)
+                .child(banner("details.error", e).tone(Tone::Bad).button(retry))
+        });
         let info = if self.shas.len() > 1 {
             self.range(&d.commit)
         } else {
@@ -474,6 +509,7 @@ impl Render for CommitDetails {
                 .py(space::SM)
                 .child(info),
         )
+        .children(error)
         .child(
             div()
                 .id("details.head")

@@ -18,6 +18,8 @@ pub struct Sharing {
     pub remotes: Vec<String>,
     pub defaults: BTreeMap<Kind, StoreScope>,
     pub items: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<store::Fault>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,9 +65,11 @@ pub fn get(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Sharing>> 
 
 pub(crate) fn read(core: &AppState, repo: &str) -> Result<Sharing> {
     let store = RepoStore::open(core, repo.as_ref())?;
-    let mut items = vec![];
+    let (mut items, mut faults) = (vec![], vec![]);
     for kind in Kind::ALL {
-        items.extend(store.list(core, kind)?);
+        let (found, broken) = store.list_all(core, kind);
+        items.extend(found);
+        faults.extend(broken);
     }
     let mut remotes: Vec<_> = remotes::remotes(&core.env(), repo.as_ref())?
         .into_iter()
@@ -78,6 +82,7 @@ pub(crate) fn read(core: &AppState, repo: &str) -> Result<Sharing> {
         remotes,
         defaults: store.defaults()?,
         items,
+        faults,
     })
 }
 

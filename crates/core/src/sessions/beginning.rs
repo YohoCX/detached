@@ -109,41 +109,34 @@ pub fn begin_worktrees(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<Workset> {
+    worktree::cancelled(cancel)?;
     let mut set = get(core, ws, id)?;
     provision::active(&set)?;
     let has = |set: &Workset, repo: &String| set.members.iter().any(|m| m.repo == *repo);
-    let new: Vec<_> = start.repos.iter().filter(|r| !has(&set, r)).collect();
-    if new.is_empty() {
-        for repo in &start.repos {
-            if set
-                .members
-                .iter()
-                .any(|m| m.repo == *repo && m.stage != Stage::Ready)
-            {
-                let job = Job {
-                    ws,
-                    id,
-                    repo,
-                    cancel,
-                    progress,
-                };
-                set = provision(core, job, None)?;
-            }
-        }
-    } else {
+    let dropped = |set: &Workset, repo: &String| set.dropped.iter().any(|r| r == repo);
+    let wanted: Vec<_> = start
+        .repos
+        .iter()
+        .filter(|r| !dropped(&set, r))
+        .cloned()
+        .collect();
+    let new: Vec<_> = wanted.iter().filter(|r| !has(&set, r)).cloned().collect();
+    if !new.is_empty() {
         let branch = match start.branch.clone().or_else(|| set.branch.clone()) {
             Some(branch) => branch,
-            None => free_branch(core, &start.repos, &unnamed(id))?,
+            None => free_branch(core, &wanted, &unnamed(id))?,
         };
         let env = core.env();
         // A base chosen for a new branch says nothing of one that is there.
         let is_new = |repo: &str| !worktree::has_branch(&env, Path::new(repo), &branch);
-        let repos = new.into_iter().map(|repo| AssembleRepo {
-            repo: repo.clone(),
-            branch: None,
-            base: start.bases.get(repo).filter(|_| is_new(repo)).cloned(),
-        });
-        let repos = repos.collect();
+        let repos = new
+            .iter()
+            .map(|repo| AssembleRepo {
+                repo: repo.clone(),
+                branch: None,
+                base: start.bases.get(repo).filter(|_| is_new(repo)).cloned(),
+            })
+            .collect();
         let act = AssembleAct {
             branch: Some(branch),
             repos,
@@ -151,7 +144,29 @@ pub fn begin_worktrees(
         };
         let plan = preview_assembly(core, ws, id, &act)?;
         set = assemble(core, ws, id, &act, &plan, cancel, progress)?;
+        worktree::cancelled(cancel)?;
     }
+    for repo in &wanted {
+        if new.contains(repo) {
+            continue;
+        }
+        worktree::cancelled(cancel)?;
+        if set
+            .members
+            .iter()
+            .any(|m| m.repo == *repo && m.stage != Stage::Ready)
+        {
+            let job = Job {
+                ws,
+                id,
+                repo,
+                cancel,
+                progress,
+            };
+            set = provision(core, job, None)?;
+        }
+    }
+    worktree::cancelled(cancel)?;
     let names = ledger::repo_names(set.members.iter().map(|m| &m.repo));
     let failed = set.members.iter().find_map(|m| {
         let error = m.error.as_deref()?;

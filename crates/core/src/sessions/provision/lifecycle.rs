@@ -419,7 +419,8 @@ fn remove_member(
     }
     match result {
         Ok(()) if drop_member => {
-            set.members.remove(i);
+            let removed = set.members.remove(i);
+            set.drop_repo(removed.repo);
         }
         Ok(()) => {
             m.state = MemberState::Removed;
@@ -450,6 +451,7 @@ pub fn drop_member(core: &AppState, ws: &str, id: &str, repo: &str) -> Result<Wo
             ));
         }
         let removed = set.members.remove(i);
+        set.drop_repo(removed.repo.clone());
         save(&path, &set)?;
         (set, removed)
     };

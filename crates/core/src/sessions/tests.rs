@@ -850,7 +850,7 @@ fn retry_install_keeps_earlier_work_and_archive_recreates_only_removed_trees() {
         let files: Files = [(PathBuf::new(), recipe.into_bytes())].into();
         let store = RepoStore::open(&sb.state, &repo).unwrap();
         for item in store.list(&sb.state, Kind::Recipes).unwrap() {
-            fs::remove_file(item.path).unwrap();
+            fs::remove_file(item.unwrap().path).unwrap();
         }
         store
             .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
@@ -1500,7 +1500,12 @@ fn mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal() {
     store
         .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
         .unwrap();
-    let recipe = store.list(&sb.state, Kind::Recipes).unwrap().remove(0).path;
+    let recipe = store
+        .list(&sb.state, Kind::Recipes)
+        .unwrap()
+        .remove(0)
+        .unwrap()
+        .path;
     assert!(
         preview(&sb.state, &ws, &req)
             .unwrap()
@@ -2487,4 +2492,221 @@ fn candidates_skips_status_for_refused_worktrees() {
         .filter(|l| l.contains("built-in: git status"))
         .count();
     assert_eq!(statuses, 1, "{statuses} git status runs:\n{ran}");
+}
+
+#[test]
+fn begin_worktrees_retries_failed_members_skips_dropped_and_returns_cancelled() {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::Ordering;
+
+    use crate::host::{AssembleAct, AssembleRepo};
+    use crate::state::Cancel;
+    use crate::store::{Files, Kind, RepoStore};
+
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let [api, web, ops] = ["api", "web", "ops"].map(|name| {
+        let repo = sb.clone_pair(name);
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        repo
+    });
+    let repos = assembly_repositories(&sb.state, &ws).unwrap();
+    let path_of = |name: &str| repos.iter().find(|r| r.name == name).unwrap().path.clone();
+    let (api_p, web_p, ops_p) = (path_of("api"), path_of("web"), path_of("ops"));
+
+    // Stopping between two repositories returns Cancelled rather than succeeding short a repo.
+    let (_, cancelled_set) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let cancel = Cancel::default();
+    let two = Beginning {
+        repos: vec![web_p.clone(), ops_p.clone()],
+        branch: Some("feature/stop".into()),
+        name: "Stop".into(),
+        bases: BTreeMap::new(),
+    };
+    let stopped = begin_worktrees(&sb.state, &ws, &cancelled_set.id, &two, &cancel, &|line| {
+        if line == "Ready" {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    });
+    assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+
+    // One failed member, one dropped member and one missing member: retry drops none and fixes all.
+    let write_recipe = |script: &str| {
+        let files: Files = [(
+            PathBuf::new(),
+            format!("install = \"{script}\"\n").into_bytes(),
+        )]
+        .into();
+        let store = RepoStore::open(&sb.state, &api).unwrap();
+        for item in store.list(&sb.state, Kind::Recipes).unwrap() {
+            fs::remove_file(item.unwrap().path).unwrap();
+        }
+        store
+            .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+            .unwrap();
+    };
+    write_recipe("exit 1");
+    let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let first = Beginning {
+        repos: vec![api_p.clone(), web_p.clone()],
+        branch: Some("feature/prep".into()),
+        name: "Prep".into(),
+        bases: BTreeMap::new(),
+    };
+    assert!(begin_worktrees(&sb.state, &ws, &set.id, &first, &Cancel::default(), &|_| {}).is_err());
+    drop_member(&sb.state, &ws, &set.id, &web_p).unwrap();
+
+    write_recipe("echo ok > .installed");
+    let retry = Beginning {
+        repos: vec![api_p.clone(), web_p.clone(), ops_p.clone()],
+        ..first
+    };
+    let done =
+        begin_worktrees(&sb.state, &ws, &set.id, &retry, &Cancel::default(), &|_| {}).unwrap();
+    let member_repos: Vec<&str> = done.members.iter().map(|m| m.repo.as_str()).collect();
+    assert_eq!(member_repos, [api_p.as_str(), ops_p.as_str()]);
+    assert!(
+        done.members
+            .iter()
+            .all(|m| m.stage == Stage::Ready && m.error.is_none())
+    );
+    assert!(Path::new(&done.members[0].path).join(".installed").exists());
+
+    // Explicitly assembling the dropped repository clears its dropped mark.
+    let add_web = AssembleAct {
+        branch: Some("feature/prep".into()),
+        repos: vec![AssembleRepo {
+            repo: web_p.clone(),
+            branch: None,
+            base: None,
+        }],
+        scope: None,
+    };
+    let plan = preview_assembly(&sb.state, &ws, &set.id, &add_web).unwrap();
+    let added = assemble(
+        &sb.state,
+        &ws,
+        &set.id,
+        &add_web,
+        &plan,
+        &Cancel::default(),
+        &|_| {},
+    )
+    .unwrap();
+    assert!(
+        added
+            .members
+            .iter()
+            .any(|m| m.repo == web_p && m.stage == Stage::Ready)
+    );
+    assert!(added.dropped.is_empty());
+}
+
+#[test]
+fn rebase_assemble_persists_each_switched_repo_before_later_failure() {
+    use std::collections::BTreeMap;
+
+    use crate::host::{AssembleAct, AssembleRepo};
+    use crate::state::Cancel;
+    use crate::store::{Files, Kind, RepoStore};
+
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let [api, web] = ["api", "web"].map(|name| {
+        let repo = sb.clone_pair(name);
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        repo
+    });
+    let files: Files = [(
+        PathBuf::new(),
+        b"install = \"echo reb > .rebased\"\n".to_vec(),
+    )]
+    .into();
+    RepoStore::open(&sb.state, &api)
+        .unwrap()
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
+
+    let repos = assembly_repositories(&sb.state, &ws).unwrap();
+    let path_of = |name: &str| repos.iter().find(|r| r.name == name).unwrap().path.clone();
+    let (api_p, web_p) = (path_of("api"), path_of("web"));
+    let web_initial = sb.git(&web, &["rev-parse", "HEAD"]);
+    let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let start = Beginning {
+        repos: vec![api_p.clone(), web_p.clone()],
+        branch: Some("feature/rebase".into()),
+        name: "Rebase".into(),
+        bases: BTreeMap::new(),
+    };
+    let ready =
+        begin_worktrees(&sb.state, &ws, &set.id, &start, &Cancel::default(), &|_| {}).unwrap();
+    let api_tree = PathBuf::from(&ready.members[0].path);
+    let web_tree = PathBuf::from(&ready.members[1].path);
+    fs::remove_file(api_tree.join(".rebased")).unwrap();
+
+    let make_release = |repo: &Path| {
+        sb.git(repo, &["checkout", "-qb", "release"]);
+        let sha = sb.commit(repo, "conflict.txt", "release\n", "Release commit");
+        sb.git(repo, &["checkout", "-q", "main"]);
+        sha
+    };
+    let api_release = make_release(&api);
+    let _web_release = make_release(&web);
+    // An untracked file in web collides with release so switch fails after api has switched.
+    fs::write(web_tree.join("conflict.txt"), "untracked\n").unwrap();
+
+    let act = AssembleAct {
+        branch: Some("feature/rebase".into()),
+        repos: vec![
+            AssembleRepo {
+                repo: api_p.clone(),
+                branch: None,
+                base: Some("release".into()),
+            },
+            AssembleRepo {
+                repo: web_p.clone(),
+                branch: None,
+                base: Some("release".into()),
+            },
+        ],
+        scope: None,
+    };
+    let plan = preview_assembly(&sb.state, &ws, &set.id, &act).unwrap();
+    assert!(
+        assemble(
+            &sb.state,
+            &ws,
+            &set.id,
+            &act,
+            &plan,
+            &Cancel::default(),
+            &|_| {},
+        )
+        .is_err()
+    );
+
+    let after = get(&sb.state, &ws, &set.id).unwrap();
+    let api_m = after.members.iter().find(|m| m.repo == api_p).unwrap();
+    let web_m = after.members.iter().find(|m| m.repo == web_p).unwrap();
+    assert_eq!(api_m.base.as_deref(), Some("release"));
+    assert_eq!(api_m.base_sha, api_release);
+    assert_eq!(api_m.stage, Stage::Adding);
+    assert_eq!(api_m.state, MemberState::CopyFailed);
+    assert_eq!(web_m.base_sha, web_initial);
+    assert_eq!(web_m.stage, Stage::Ready);
+    assert_eq!(web_m.state, MemberState::Ready);
+
+    let cancel = Cancel::default();
+    let provisioned = provision(&sb.state, job(&ws, &set.id, &api_p, &cancel), None).unwrap();
+    let api_m = provisioned
+        .members
+        .iter()
+        .find(|m| m.repo == api_p)
+        .unwrap();
+    assert_eq!(api_m.stage, Stage::Ready);
+    assert!(api_tree.join(".rebased").exists());
 }

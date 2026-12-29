@@ -132,16 +132,40 @@ pub struct Entry {
 pub fn list<'a>(state: &AppState, repo: impl Into<At<'a>>) -> Result<Vec<Entry>> {
     let repo = repo.into();
     let store = RepoStore::open(state, repo.path)?;
-    let items = store.list(state, Kind::Processes)?.into_iter();
-    let items = items.filter(|i| !i.overridden && i.name.ends_with(EXT));
-    let found = items
-        .map(|item| {
-            let name = item.name.strip_suffix(EXT).unwrap_or(&item.name).to_owned();
-            let def = load(&item).map(|d| Definition {
-                name: name.clone(),
-                ..d
-            });
-            Entry { name, item, def }
+    let found = store
+        .list(state, Kind::Processes)?
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Ok(item) if !item.overridden && item.name.ends_with(EXT) => {
+                let name = item.name.strip_suffix(EXT).unwrap_or(&item.name).to_owned();
+                let def = load(&item).map(|d| Definition {
+                    name: name.clone(),
+                    ..d
+                });
+                Some(Entry { name, item, def })
+            }
+            Err(fault) if !fault.overridden && fault.name.ends_with(EXT) => {
+                let name = fault
+                    .name
+                    .strip_suffix(EXT)
+                    .unwrap_or(&fault.name)
+                    .to_owned();
+                let item = Item {
+                    kind: fault.kind,
+                    name: fault.name,
+                    scope: fault.scope,
+                    path: fault.path,
+                    hash: String::new(),
+                    trusted: false,
+                    overridden: false,
+                };
+                Some(Entry {
+                    name,
+                    item,
+                    def: Err(Unusable::Broken(fault.reason)),
+                })
+            }
+            _ => None,
         })
         .collect();
     Ok(repo_defaults::with_check(state, repo, found))
@@ -307,9 +331,7 @@ pub fn remove<'a>(state: &AppState, repo: impl Into<At<'a>>, name: &str) -> Resu
 }
 
 fn find(state: &AppState, store: &RepoStore, name: &str) -> Result<Option<Item>> {
-    let file = format!("{name}{EXT}");
-    let items = store.list(state, Kind::Processes)?.into_iter();
-    Ok(items.filter(|i| !i.overridden).find(|i| i.name == file))
+    store.find(state, Kind::Processes, &format!("{name}{EXT}"))
 }
 
 pub fn check(def: &Definition) -> Result<()> {

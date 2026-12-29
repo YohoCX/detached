@@ -278,6 +278,32 @@ everywhere!(each_repository_shares_what_is_its_own, |place| {
     me.sees_no("Keep only here");
 });
 
+everywhere!(a_broken_store_item_leaves_sharing_readable, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let web = common::repo(sb, "web");
+        let outside = sb.path("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.md"), "outside").unwrap();
+        let roles = web.join(".detached/roles");
+        fs::create_dir_all(&roles).unwrap();
+        fs::write(roles.join("tester.md"), "Tests it").unwrap();
+        detached_core::testutil::symlink_file(outside.join("secret.md"), roles.join("link.md"))
+            .unwrap();
+        detached_core::testutil::symlink_dir(&outside, web.join(".detached/modes")).unwrap();
+    });
+    me.press("Repositories");
+    me.press("web");
+    me.press_tab("Sharing");
+    me.sees("tester.md");
+    me.sees("link.md");
+    me.sees("Council roles, shared — Storage paths cannot contain symlinks");
+    me.sees("shared — Storage paths cannot contain symlinks");
+    me.sees("Share new council roles");
+    me.press("Look");
+    me.press("Accept this version");
+    me.sees("Keep only here");
+});
+
 everywhere!(an_orphan_worktree_that_is_merged_is_removed, |place| {
     let mut tree = std::path::PathBuf::new();
     let me = &mut Person::at(place, |sb| {

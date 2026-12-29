@@ -104,8 +104,7 @@ pub fn recipe(state: &AppState, repo: &Path) -> Result<Recipe> {
 
 fn repo_recipe(state: &AppState, repo: &Path) -> Result<Option<Recipe>> {
     let store = RepoStore::open(state, repo)?;
-    let items = store.list(state, store::Kind::Recipes)?;
-    let Some(item) = items.into_iter().find(|i| i.name == RECIPE) else {
+    let Some(item) = store.find(state, store::Kind::Recipes, RECIPE)? else {
         return Ok(None);
     };
     if !item.trusted {

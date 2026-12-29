@@ -546,3 +546,33 @@ fn a_diff_in_the_log_keeps_its_keys_after_visiting_files() {
     me.key("p");
     me.sees("1 of 2");
 }
+
+#[test]
+fn commit_details_branches_and_load_errors_can_be_retried() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = seed(sb));
+    opens(me);
+    me.press("Tidy up");
+    me.sees("Why it was untidy.");
+
+    me.loses_the_line();
+    me.press("Show branches containing this commit");
+    me.comes_to("Branches error did not stay retryable", |look| {
+        look.called("Show branches containing this commit")
+            .into_iter()
+            .any(|e| {
+                e.disabled() != Some(true)
+                    && e.description()
+                        .is_some_and(|d| d.contains("Home cannot be reached now"))
+            })
+    });
+    me.has_the_line_again();
+    me.press("Show branches containing this commit");
+    me.sees("main");
+
+    me.loses_the_line();
+    me.press("Mend the second line");
+    me.sees("Home cannot be reached now");
+    me.sees("Try again");
+    me.has_the_line_again();
+    me.sees("src/old.rs");
+}

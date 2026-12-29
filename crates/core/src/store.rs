@@ -11,12 +11,14 @@ use crate::hash::Sha256;
 use crate::state::AppState;
 
 mod disk;
+mod listing;
 mod private;
 mod tiers;
 mod tracked;
 mod trust;
 pub use disk::{atomic, fresh, under_free_name};
 pub(crate) use disk::{file_lock, flush, parent_dir, persist_atomic};
+pub use listing::Fault;
 pub use private::PrivateItem;
 pub use tiers::Tiers;
 pub(crate) use trust::{TRUST, remember};
@@ -158,39 +160,6 @@ impl RepoStore {
         Ok(path)
     }
 
-    pub fn list(&self, state: &AppState, kind: Kind) -> Result<Vec<Item>> {
-        let mut items = vec![];
-        let mut seen = std::collections::BTreeSet::new();
-        for scope in [Scope::Local, Scope::Shared, Scope::Personal] {
-            if scope == Scope::Personal && !matches!(kind, Kind::Roles | Kind::Modes) {
-                continue;
-            }
-            let probe = self.path(state, kind, scope, "probe")?;
-            let dir = probe.parent().unwrap();
-            let entries = match fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            let mut names = entries
-                .map(|e| Ok(e?.file_name()))
-                .collect::<Result<Vec<_>>>()?;
-            names.sort();
-            for name in names {
-                if name == ".detached-trash" {
-                    continue;
-                }
-                let name = name
-                    .into_string()
-                    .map_err(|_| Error::Other("Invalid item name".into()))?;
-                let mut item = self.item(state, kind, scope, &name)?;
-                item.overridden = !seen.insert(name);
-                items.push(item);
-            }
-        }
-        Ok(items)
-    }
-
     /// The item `name` in `scope`, not overridden.
     pub fn item(&self, state: &AppState, kind: Kind, scope: Scope, name: &str) -> Result<Item> {
         let path = self.path(state, kind, scope, name)?;
@@ -205,26 +174,6 @@ impl RepoStore {
             hash,
             overridden: false,
         })
-    }
-
-    pub fn load(
-        &self,
-        state: &AppState,
-        kind: Kind,
-        name: &str,
-        builtin: Option<Files>,
-    ) -> Result<Option<Files>> {
-        match self.list(state, kind)?.into_iter().find(|i| i.name == name) {
-            Some(item) if item.trusted => {
-                let (files, links) = read(&item.path, false)?;
-                if hash(&files, &links) != item.hash {
-                    return Err(Error::Other("Item changed while loading".into()));
-                }
-                Ok(Some(files))
-            }
-            Some(_) => Ok(None),
-            None => Ok(builtin),
-        }
     }
 
     pub fn preview(&self, state: &AppState, item: &Item) -> Result<ItemPreview> {
@@ -715,7 +664,7 @@ mod tests {
         let shared = store.path(&sb.state, kind, Scope::Shared, name).unwrap();
         put(&shared, "shared");
         assert_eq!(store.load(&sb.state, kind, name, None).unwrap(), None);
-        let item = store.list(&sb.state, kind).unwrap().remove(0);
+        let item = store.list(&sb.state, kind).unwrap().remove(0).unwrap();
         store.accept(&sb.state, &item).unwrap();
         assert_eq!(
             store.load(&sb.state, kind, name, None).unwrap(),
@@ -726,7 +675,10 @@ mod tests {
         assert_eq!(
             items
                 .iter()
-                .map(|i| (i.scope, i.overridden))
+                .map(|i| {
+                    let i = i.as_ref().unwrap();
+                    (i.scope, i.overridden)
+                })
                 .collect::<Vec<_>>(),
             [
                 (Scope::Local, false),
@@ -751,7 +703,11 @@ mod tests {
         store
             .write(&sb.state, Kind::Skills, "check", &files)
             .unwrap();
-        let local = store.list(&sb.state, Kind::Skills).unwrap().remove(0);
+        let local = store
+            .list(&sb.state, Kind::Skills)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -770,7 +726,11 @@ mod tests {
             )
             .contains(".detached/skills/check/SKILL.md")
         );
-        let shared = store.list(&sb.state, Kind::Skills).unwrap().remove(0);
+        let shared = store
+            .list(&sb.state, Kind::Skills)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         assert_eq!(shared.scope, Scope::Shared);
         #[cfg(unix)]
         {
@@ -843,7 +803,11 @@ mod tests {
             .write(&sb.state, Kind::Roles, "review.md", &file("review"))
             .unwrap();
         for scope in [Scope::Shared, Scope::Local] {
-            let item = store.list(&sb.state, Kind::Roles).unwrap().remove(0);
+            let item = store
+                .list(&sb.state, Kind::Roles)
+                .unwrap()
+                .remove(0)
+                .unwrap();
             let to = store
                 .path(&sb.state, Kind::Roles, scope, &item.name)
                 .unwrap();
@@ -884,7 +848,11 @@ mod tests {
             .write(&sb.state, Kind::Roles, "one.md", &file("one"))
             .unwrap();
         let (local, shared) = (path(Scope::Local), path(Scope::Shared));
-        let item = store.list(&sb.state, Kind::Roles).unwrap().remove(0);
+        let item = store
+            .list(&sb.state, Kind::Roles)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         put(&shared, "one");
         assert!(store.move_item(&sb.state, &item).is_err());
         assert_eq!(trusted(), [local], "nobody accepted the other one");
@@ -894,7 +862,11 @@ mod tests {
         store
             .write(&sb.state, Kind::Roles, "one.md", &file("two"))
             .unwrap();
-        let other = store.list(&sb.state, Kind::Roles).unwrap().remove(0);
+        let other = store
+            .list(&sb.state, Kind::Roles)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         assert!(store.move_item(&sb.state, &other).is_err());
         assert!(
             accepted(&sb.state, &shared, &item.hash),
@@ -1072,6 +1044,7 @@ mod tests {
                 .list(&sb.state, Kind::Modes)
                 .unwrap()
                 .into_iter()
+                .map(std::result::Result::unwrap)
                 .find(|i| i.name == name)
                 .unwrap();
             assert!(store.move_item(&sb.state, &old).is_err());
@@ -1092,6 +1065,7 @@ mod tests {
                 .list(&sb.state, Kind::Modes)
                 .unwrap()
                 .into_iter()
+                .map(std::result::Result::unwrap)
                 .find(|i| i.name == name)
                 .unwrap();
             store.accept(&sb.state, &changed).unwrap();
@@ -1111,7 +1085,7 @@ mod tests {
                 .list(&reopened, Kind::Modes)
                 .unwrap()
                 .iter()
-                .all(|i| i.trusted)
+                .all(|i| i.as_ref().unwrap().trusted)
         );
     }
 
@@ -1125,7 +1099,12 @@ mod tests {
         for name in ["first.md", "second.md"] {
             store.write(state, Kind::Modes, name, &file(name)).unwrap();
         }
-        let entries = store.list(state, Kind::Modes).unwrap();
+        let entries: Vec<_> = store
+            .list(state, Kind::Modes)
+            .unwrap()
+            .into_iter()
+            .map(std::result::Result::unwrap)
+            .collect();
         for item in &entries {
             store.accept(state, item).unwrap();
         }
@@ -1152,7 +1131,12 @@ mod tests {
             .write(state, Kind::Modes, "one.md", &file("test"))
             .unwrap();
         assert_eq!(state.get_settings().other[TRUST], raw);
-        let items = store.list(state, Kind::Modes).unwrap();
+        let items: Vec<_> = store
+            .list(state, Kind::Modes)
+            .unwrap()
+            .into_iter()
+            .map(std::result::Result::unwrap)
+            .collect();
         let item = items.iter().find(|i| i.name == "one.md").unwrap();
         assert!(!item.trusted);
         store.accept(state, item).unwrap();
@@ -1205,7 +1189,11 @@ mod tests {
         store
             .write(&sb.state, Kind::Roles, "x", &file("local"))
             .unwrap();
-        let item = store.list(&sb.state, Kind::Roles).unwrap().remove(0);
+        let item = store
+            .list(&sb.state, Kind::Roles)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         put(&store.shared.join("roles/x"), "team");
         assert!(store.move_item(&sb.state, &item).is_err());
         assert_eq!(read(&item.path, false).unwrap().0, file("local"));
@@ -1243,7 +1231,11 @@ mod tests {
         let legacy = store.shared.join("modes/.detached-trash");
         fs::create_dir_all(&legacy).unwrap();
         symlink_file(outside.join("reviewer.md"), legacy.join(".gitignore")).unwrap();
-        let item = store.list(&sb.state, Kind::Modes).unwrap().remove(0);
+        let item = store
+            .list(&sb.state, Kind::Modes)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         store.accept(&sb.state, &item).unwrap();
         store.move_item(&sb.state, &item).unwrap();
         assert_eq!(fs::read(outside.join("reviewer.md")).unwrap(), b"outside");
@@ -1272,7 +1264,9 @@ mod tests {
             store.shared.join("skills/check/script"),
         )
         .unwrap();
-        assert!(store.list(&sb.state, Kind::Skills).is_err());
+        let listed = store.list(&sb.state, Kind::Skills).unwrap();
+        assert!(matches!(&listed[..], [Err(f)] if f.name == "check"));
+        assert!(store.load(&sb.state, Kind::Skills, "check", None).is_err());
     }
 
     #[test]
@@ -1280,7 +1274,11 @@ mod tests {
         let (sb, store) = setup();
         put(&store.shared.join("skills/check/SKILL.md"), "skill");
         put(&store.shared.join("skills/check/scripts/run"), "first");
-        let item = store.list(&sb.state, Kind::Skills).unwrap().remove(0);
+        let item = store
+            .list(&sb.state, Kind::Skills)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         store.accept(&sb.state, &item).unwrap();
         put(&store.shared.join("skills/check/scripts/run"), "second");
         assert!(

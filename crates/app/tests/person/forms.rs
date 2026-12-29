@@ -741,3 +741,34 @@ fn opening_a_form_file_at_a_line_does_not_spin_animation_frames() {
     me.press("Edit");
     me.finds_written("Create the run");
 }
+
+#[test]
+fn a_plugin_file_opened_from_a_draft_offline_attaches_after_reconnect() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| seed(sb, "run hello\n"));
+    me.goes_to("Repositories");
+    me.press("api");
+    me.sees("flow.demo");
+    me.cx.update(|_, cx| {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
+        let repo = w.repos()[0].path.clone();
+        let source = kernel::calls::FileSource::Repo {
+            repo,
+            rev: None,
+            path: "flow.demo".into(),
+        };
+        let key = scope.draft_key(source.draft_path().unwrap());
+        let draft = detached_core::drafts::Draft {
+            text: "run draft\nrun hello\n".into(),
+            base: Some("run hello\n".into()),
+        };
+        key.save(&kernel::core(cx).data_dir, &draft).unwrap();
+    });
+
+    me.loses_the_line();
+    me.press("flow.demo");
+    me.finds_written("run draft");
+    assert_eq!(me.stands_still().times("Demo: draft"), 0);
+    me.has_the_line_again();
+    me.sees("Demo: draft");
+}

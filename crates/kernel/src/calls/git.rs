@@ -129,9 +129,7 @@ pub(super) fn sync(repo: String, op: SyncOp, scope: &ScopeId, cx: &mut App) -> T
 pub(super) fn worktree_recipe(core: &AppState, repo: &str) -> Result<Reply> {
     let store = RepoStore::open(core, Path::new(repo))?;
     let recipe = store
-        .list(core, Kind::Recipes)?
-        .into_iter()
-        .find(|item| item.name == RECIPE)
+        .find(core, Kind::Recipes, RECIPE)?
         .map(|item| WorktreeRecipe {
             path: item.path.display().to_string(),
             trusted: item.trusted,

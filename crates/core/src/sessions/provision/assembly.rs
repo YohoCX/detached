@@ -165,7 +165,8 @@ pub fn assemble(
         let _guard = lock(core)?;
         worktree::cancelled(cancel)?;
         let path = path(core, ws, id)?;
-        let (set, plan) = plan_assembly(core, ws, load(&path)?, act)?;
+        let mut saved = load(&path)?;
+        let (mut set, plan) = plan_assembly(core, ws, saved.clone(), act)?;
         // The mission may have got its name meanwhile.
         if (&plan.branch, &plan.worktrees) != (&approved.branch, &approved.worktrees) {
             return Err(Error::Other(
@@ -174,10 +175,28 @@ pub fn assemble(
         }
         worktree::cancelled(cancel)?;
         for row in &plan.worktrees {
-            let member = set.members.iter().find(|m| m.repo == row.request.repo);
-            if let Some(member) = member.filter(|m| m.stage == Stage::Adding) {
-                restart::switch(core, member)?;
+            let Some(i) = set
+                .members
+                .iter()
+                .position(|m| m.repo == row.request.repo && m.stage == Stage::Adding)
+            else {
+                continue;
+            };
+            worktree::cancelled(cancel)?;
+            if let Some(head) = restart::switch(core, &set.members[i])? {
+                set.members[i].base_sha = head;
+                set.members[i].state = MemberState::CopyFailed;
             }
+            if let Some(j) = saved
+                .members
+                .iter()
+                .position(|m| m.repo == row.request.repo)
+            {
+                saved.members[j] = set.members[i].clone();
+            } else {
+                saved.add_member(set.members[i].clone());
+            }
+            save(&path, &saved)?;
         }
         save(&path, &set)?;
         (set, plan)

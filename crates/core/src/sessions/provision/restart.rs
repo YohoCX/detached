@@ -56,18 +56,20 @@ pub(super) fn plan(
 }
 
 /// Git refuses when a file it does not track is in the way.
-pub(super) fn switch(core: &AppState, member: &Member) -> Result<()> {
+pub(super) fn switch(core: &AppState, member: &Member) -> Result<Option<String>> {
     let (Some(branch), Some(base)) = (&member.branch, &member.base) else {
-        return Ok(());
+        return Ok(None);
     };
     let env = core.env();
     let to = worktree::sha(&env, Path::new(&member.repo), base)?;
-    let args = ["switch", "--no-track", "-C", branch, to.trim()];
+    let head = to.trim().to_owned();
+    let args = ["switch", "--no-track", "-C", branch, &head];
     let tree = Path::new(&member.path);
-    let cred = lfs_cred(core, tree, to.trim())?;
+    let cred = lfs_cred(core, tree, &head)?;
     let opts = Opts {
         cred: cred.as_ref(),
         ..Default::default()
     };
-    run(&env, tree, &args, Kind::Write, opts)?.ok().map(drop)
+    run(&env, tree, &args, Kind::Write, opts)?.ok()?;
+    Ok(Some(head))
 }

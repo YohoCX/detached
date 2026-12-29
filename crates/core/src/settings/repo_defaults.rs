@@ -666,8 +666,14 @@ pub(crate) fn skills_for(
 
 /// The checks in `repo`'s store, the one that wins first.
 fn stored_checks(core: &AppState, repo: &Path) -> Result<Vec<Item>> {
-    let mut items = RepoStore::open(core, repo)?.list(core, Kind::Processes)?;
-    items.retain(|i| i.name == gate::FILE);
+    let mut items = vec![];
+    for entry in RepoStore::open(core, repo)?.list(core, Kind::Processes)? {
+        match entry {
+            Ok(item) if item.name == gate::FILE => items.push(item),
+            Err(fault) if fault.name == gate::FILE => return Err(Error::Other(fault.reason)),
+            _ => {}
+        }
+    }
     Ok(items)
 }
 

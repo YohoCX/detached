@@ -280,7 +280,8 @@ fn a_shared_recipe_asks_for_trust_before_it_runs() {
     let item = store
         .list(&sb.state, store::Kind::Recipes)
         .unwrap()
-        .remove(0);
+        .remove(0)
+        .unwrap();
     store.accept(&sb.state, &item).unwrap();
     let path = new(&sb, &repo, "feat").unwrap();
     assert!(path.join("install.log").exists());

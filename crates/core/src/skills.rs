@@ -720,7 +720,11 @@ mod tests {
             copy(&s.all[0], &sb.path(to)).unwrap();
             let copied = store::read(&sb.path(to).canonicalize().unwrap(), false);
             assert_eq!(copied.unwrap().0, files);
-            let item = store.list(&sb.state, Kind::Skills).unwrap().remove(0);
+            let item = store
+                .list(&sb.state, Kind::Skills)
+                .unwrap()
+                .remove(0)
+                .unwrap();
             store.move_item(&sb.state, &item).unwrap();
         };
         moved(Source::Local, "a");
@@ -742,7 +746,7 @@ mod tests {
         put(&store.shared.join("skills/team/SKILL.md"), "team");
         assert_eq!(active(&sb.state, &repo), []);
         for item in store.list(&sb.state, Kind::Skills).unwrap() {
-            store.accept(&sb.state, &item).unwrap();
+            store.accept(&sb.state, &item.unwrap()).unwrap();
         }
         let s = Skills::load(&sb.state, Some(&repo)).unwrap();
         assert_eq!(

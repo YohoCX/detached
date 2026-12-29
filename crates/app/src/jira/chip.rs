@@ -317,6 +317,7 @@ struct OwnCommitEntry {
     seq: u64,
     in_flight: Option<(OwnRef, u64)>,
     loaded: Option<(OwnRef, u64)>,
+    failed: Option<(OwnRef, u64)>,
     subjects: Vec<String>,
 }
 
@@ -339,16 +340,17 @@ impl OwnCommits {
                     |this: &mut Self, _, event: &WorkspaceEvent, cx| match event {
                         WorkspaceEvent::Status(path) => {
                             let w = Workspace::get(cx);
-                            let scope_id = w.scope().id();
+                            let scope_id = w.scope().id().clone();
                             let changed = this
                                 .repos
-                                .get(&(scope_id.clone(), path.clone()))
+                                .get_mut(&(scope_id.clone(), path.clone()))
                                 .is_some_and(|entry| {
+                                    let retry = entry.failed.take().is_some();
                                     let st =
-                                        Repo::get_in(cx, scope_id, path).and_then(Repo::status);
+                                        Repo::get_in(cx, &scope_id, path).and_then(Repo::status);
                                     let now = st.and_then(OwnRef::of).map(|r| (r, entry.seq));
                                     let had = entry.in_flight.as_ref().or(entry.loaded.as_ref());
-                                    now.as_ref() != had
+                                    retry || now.as_ref() != had
                                 });
                             if changed {
                                 cx.notify();
@@ -360,6 +362,7 @@ impl OwnCommits {
                         | WorkspaceEvent::SessionGone => {
                             for entry in this.repos.values_mut() {
                                 entry.seq += 1;
+                                entry.failed = None;
                             }
                             cx.notify();
                         }
@@ -392,12 +395,10 @@ impl OwnCommits {
         };
         let want = (ref_key, entry.seq);
         let same = entry.loaded.as_ref().is_some_and(|(k, _)| k == &want.0);
-        let need_load =
-            entry.loaded.as_ref() != Some(&want) && entry.in_flight.as_ref() != Some(&want);
+        let need_load = entry.loaded.as_ref() != Some(&want)
+            && entry.in_flight.as_ref() != Some(&want)
+            && entry.failed.as_ref() != Some(&want);
         if need_load {
-            if !same {
-                entry.subjects.clear();
-            }
             entry.in_flight = Some(want.clone());
             let head = want.0.head.clone();
             let of = calls::OwnCommits::Rev {
@@ -406,14 +407,22 @@ impl OwnCommits {
             };
             let own = scope.own_commits(cx, repo.to_string(), of);
             kernel::spawn_entity(cx, async move |this, cx| {
-                let loaded = own.await.unwrap_or_default().remove(&head);
+                let loaded = own.await;
                 this.update(cx, |this, cx| {
                     let entry = this.repos.entry(key).or_default();
                     if entry.in_flight.as_ref() == Some(&want) {
                         entry.in_flight = None;
-                        entry.loaded = Some(want);
-                        entry.subjects = loaded.unwrap_or_default();
-                        cx.notify();
+                        match loaded {
+                            Ok(mut map) => {
+                                entry.failed = None;
+                                entry.loaded = Some(want);
+                                entry.subjects = map.remove(&head).unwrap_or_default();
+                                cx.notify();
+                            }
+                            Err(_) => {
+                                entry.failed = Some(want);
+                            }
+                        }
                     }
                 })
                 .ok();
@@ -449,8 +458,8 @@ impl OwnCommits {
         known: &HashSet<String>,
     ) -> Option<String> {
         let entry = self.entry(scope_id, repo)?;
-        let want = (OwnRef::of(st)?, entry.seq);
-        if entry.loaded.as_ref() != Some(&want) {
+        let want = OwnRef::of(st)?;
+        if entry.loaded.as_ref().map(|(k, _)| k) != Some(&want) {
             return None;
         }
         entry

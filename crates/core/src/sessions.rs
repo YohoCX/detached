@@ -45,6 +45,9 @@ pub struct Workset {
     /// Its agent named it, not the owner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     by_agent: bool,
+    /// Repos taken out of the mission, so retrying preparation does not add them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dropped: Vec<String>,
     /// Unix milliseconds.
     #[serde(deserialize_with = "in_ms")]
     created: i64,
@@ -133,6 +136,7 @@ impl Workset {
             awaiting_repos: false,
             prompted: false,
             by_agent: false,
+            dropped: vec![],
             created: crate::council::record::now(),
         }
     }
@@ -154,8 +158,15 @@ impl Workset {
     }
 
     fn add_member(&mut self, member: Member) {
+        self.dropped.retain(|r| r != &member.repo);
         self.members.push(member);
         self.awaiting_repos = false;
+    }
+
+    fn drop_repo(&mut self, repo: String) {
+        if !self.dropped.contains(&repo) {
+            self.dropped.push(repo);
+        }
     }
 
     pub fn default_branch(&self) -> Option<&str> {
@@ -528,6 +539,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         awaiting_repos: false,
         prompted: false,
         by_agent: false,
+        dropped: vec![],
         created: crate::council::record::now(),
     };
     let parent = root(core).join(workspace).join("sessions");

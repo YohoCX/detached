@@ -225,10 +225,21 @@ impl PluginFile {
         self.detach(cx);
         let query = scope.plugin_files_takers(cx, path.clone());
         let key = choice_key(&path);
+        let attached = (scope.id().clone(), path.clone());
         self.file = Some(File { scope, path, repo });
         self.selected_env = self.remembered_env(cx);
         self.takers_task = cx.spawn(async move |this, cx| {
             let Ok(takers) = query.await else {
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .file
+                        .as_ref()
+                        .is_some_and(|f| f.scope.id() == &attached.0 && f.path == attached.1)
+                    {
+                        this.file = None;
+                        cx.notify();
+                    }
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
