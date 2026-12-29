@@ -47,6 +47,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     panel::register_tool(cx, docs);
     pages::focuses(cx, pages::DOCS, pages::focus_for::<DocsApp>);
+    crate::seen::on::<DocsApp>(DocsApp::set_seen, cx);
     let tab = RepoTab {
         name: "docs",
         title: "Docs",
@@ -89,6 +90,7 @@ struct DocsApp {
     open: HashSet<String>,
     /// The groups that are folded.
     folded: HashSet<&'static str>,
+    seen: bool,
     _filter: Subscription,
     _workspace: Subscription,
 }
@@ -120,6 +122,7 @@ impl DocsApp {
             picked: None,
             open: HashSet::new(),
             folded: HashSet::new(),
+            seen: true,
             _filter,
             _workspace: Workspace::observe(cx, |v: &mut Self, cx| {
                 v.follow(cx);
@@ -134,7 +137,23 @@ impl DocsApp {
         apply_repo_scope(self, scope, |v| &mut v.repo_scope, Self::follow, cx);
     }
 
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.follow(cx);
+        }
+        if let Some(docs) = &mut self.docs {
+            docs.hold(seen, cx);
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let workspace = Workspace::get(cx);
         let route = workspace.scope().clone();
         let scope = route.id().clone();

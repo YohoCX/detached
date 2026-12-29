@@ -59,7 +59,7 @@ pub struct Proc {
     pub log: VecDeque<String>,
     /// The last line of the log has not ended.
     open: bool,
-    workspace: String,
+    pub workspace: String,
     log_revision: u64,
     /// Last revision where the buffer was cleared or an open line was rewritten in place.
     log_reset: u64,

@@ -143,6 +143,7 @@ pub struct MrList {
     focused_row: Option<(String, u64)>,
     scroll: UniformListScrollHandle,
     cache: Option<MrCache>,
+    seen: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -183,10 +184,27 @@ impl MrList {
             focused_row: None,
             scroll: UniformListScrollHandle::new(),
             cache: None,
+            seen: true,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
         this
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.sync(cx);
+        }
+        for mrs in self.mrs.values_mut() {
+            mrs.hold(seen, cx);
+        }
+        if seen {
+            cx.notify();
+        }
     }
 
     pub fn picked_repo(&self, _: &App) -> Option<String> {
@@ -217,6 +235,9 @@ impl MrList {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let repos: Vec<String> = self

@@ -253,6 +253,11 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
         }
         return Err(update);
     }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn start_again(app: &Path) -> Result<()> {
     if super::is_host() {
         let job = crate::launchd::job();
         return super::relaunch(&["/bin/launchctl", "kickstart", &job].map(AsRef::as_ref));

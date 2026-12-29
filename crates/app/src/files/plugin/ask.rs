@@ -143,6 +143,7 @@ impl PluginFile {
                 if let Some((fill, _)) = this.fill.take_if(is_own) {
                     this.then = fill.read(cx).then();
                 }
+                this.refresh_envs(cx);
                 this.read(cx);
                 cx.notify();
             });

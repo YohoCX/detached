@@ -40,6 +40,8 @@ fn send(
     };
     let dest = format!("{sha}:refs/heads/{branch}");
     worktree::cancelled(job.cancel)?;
+    let sync = crate::git::pull::sync_lock(core, checkout)?;
+    let _sync = sync.lock().unwrap_or_else(|e| e.into_inner());
     remotes::network(
         core,
         checkout,
@@ -72,46 +74,49 @@ pub(super) fn push(core: &AppState, repo: &Path, target: &str, job: &Job<'_>) ->
 }
 
 pub(super) fn request(
-    target: Option<&str>,
     title: &str,
     text: &str,
     draft: bool,
+    target: Option<&str>,
 ) -> Result<CreateMr> {
     Ok(CreateMr {
-        title: title.to_owned(),
-        description: text.to_owned(),
+        title: title.into(),
+        description: text.into(),
         target_branch: target
             .ok_or_else(|| Error::Other("No MR target.".into()))?
-            .to_owned(),
+            .into(),
         draft,
     })
 }
 
-/// Pushes and tracks the branch under local git locks; returns `Err(new)` when ready to open the MR.
-pub(super) fn push_mr(
+pub(super) fn publish(
     core: &AppState,
-    checkout: &Path,
+    path: &str,
     commit: &Commit,
-    new: CreateMr,
+    new: &CreateMr,
     job: &Job<'_>,
-) -> Result<std::result::Result<Outcome, CreateMr>> {
+) -> Result<Outcome> {
     let env = core.env();
+    let checkout = Path::new(path);
     let target = new.target_branch.as_str();
     let (remote, branch, track) = forge::push_source(core, checkout, &commit.branch, target)?;
     let remote = git::arg(&remote)?;
     send(core, checkout, &commit.sha, remote, &branch, job)?;
-    let after = || -> Result<()> {
+    let mr = || -> Result<_> {
         worktree::cancelled(job.cancel)?;
         if track {
             // `--set-upstream-to` refuses a branch that a narrow fetch does not bring.
-            for (key, value) in [
-                ("remote", remote),
-                ("merge", &format!("refs/heads/{branch}")),
-            ] {
-                let key = format!("branch.{}.{key}", commit.branch);
-                let set = ["config", "--replace-all", &key, value];
-                out(&env, checkout, &set, Kind::Write)?;
-            }
+            git::locked(core, checkout, || {
+                for (key, value) in [
+                    ("remote", remote),
+                    ("merge", &format!("refs/heads/{branch}")),
+                ] {
+                    let key = format!("branch.{}.{key}", commit.branch);
+                    let set = ["config", "--replace-all", &key, value];
+                    out(&env, checkout, &set, Kind::Write)?;
+                }
+                Ok(())
+            })?;
         }
         let (to, name, _) = forge::push_source(core, checkout, &commit.branch, target)?;
         let sha = worktree::sha(&env, checkout, "HEAD")?;
@@ -120,16 +125,6 @@ pub(super) fn push_mr(
                 "The checked-out commit or its push branch changed.".into(),
             ));
         }
-        Ok(())
-    };
-    Ok(match after() {
-        Ok(()) => Err(new),
-        Err(e) => Ok(Outcome::Published(Err(e.to_string()))),
-    })
-}
-
-pub(super) fn open_mr(core: &AppState, path: &str, new: &CreateMr, job: &Job<'_>) -> Outcome {
-    let mr = || {
         worktree::cancelled(job.cancel)?;
         if let Some(mr) = api::current_mr(core, path)? {
             if mr.target_branch != new.target_branch {
@@ -154,7 +149,11 @@ pub(super) fn open_mr(core: &AppState, path: &str, new: &CreateMr, job: &Job<'_>
         worktree::cancelled(job.cancel)?;
         api::create_mr(core, path, new)
     };
-    Outcome::Published(mr().map(Box::new).map_err(|e| e.to_string()))
+    match mr() {
+        Ok(mr) => Ok(Outcome::Published(Ok(Box::new(mr)))),
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(e) => Ok(Outcome::Published(Err(e.to_string()))),
+    }
 }
 
 #[cfg(test)]
@@ -502,5 +501,94 @@ mod tests {
         );
         sb.git(&repo, &["config", "branch.main.pushRemote", "elsewhere"]);
         assert!(forge::push_source(&sb.state, &repo, "main", "main").is_err());
+    }
+
+    #[test]
+    fn a_running_check_does_not_hold_git_locks_or_block_other_missions() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct Release(PathBuf);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = std::fs::write(&self.0, "");
+            }
+        }
+
+        let (sb, ws, set1, repo, tree1) = fixture();
+        let tree2 = sb.path("second");
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", "second", tree2.to_str().unwrap()],
+        );
+        let set2 =
+            sessions::adopt(&sb.state, &ws, "Second", &[tree2.display().to_string()]).unwrap();
+        sb.commit(&tree1, "one", "one", "first");
+        sb.commit(&tree2, "two", "two", "second");
+        crate::council::marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        let started = sb.path("gate-started");
+        let go = sb.path("gate-go");
+        let command = if cfg!(windows) {
+            format!(
+                "echo x > \"{}\"\r\n:w\r\nif not exist \"{}\" (ping -n 2 127.0.0.1 >NUL & goto w)",
+                started.display(),
+                go.display()
+            )
+        } else {
+            format!(
+                "touch '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+                started.display(),
+                go.display()
+            )
+        };
+        crate::processes::save(
+            &sb.state,
+            &tree1,
+            &crate::processes::Definition {
+                name: crate::processes::gate::NAME.into(),
+                command,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let sel1 = review(&sb.state, &ws, &set1)[0].selection().unwrap();
+        let sel2 = review(&sb.state, &ws, &set2)[0].selection().unwrap();
+        let limit = crate::testutil::scaled(Duration::from_secs(5));
+
+        let (sb_ref, ws_ref, set1_ref, set2_ref, tree1_ref, sel1_ref, sel2_ref) =
+            (&sb, &ws, &set1, &set2, &tree1, &sel1, &sel2);
+        let (snap_res, other_res, check_res) = std::thread::scope(|s| {
+            let release = Release(go.clone());
+            let check =
+                s.spawn(move || send(sb_ref, ws_ref, &set1_ref.id, sel1_ref, &Action::Check));
+            crate::testutil::eventually("the check started", || started.exists());
+
+            let (snap_tx, snap_rx) = mpsc::channel();
+            s.spawn(move || {
+                let _ = snap_tx.send(crate::git::snapshot::snapshot(&sb_ref.state, tree1_ref));
+            });
+            let snap_res = snap_rx.recv_timeout(limit);
+
+            let (other_tx, other_rx) = mpsc::channel();
+            s.spawn(move || {
+                let _ = other_tx.send(send(sb_ref, ws_ref, &set2_ref.id, sel2_ref, &Action::Merge));
+            });
+            let other_res = other_rx.recv_timeout(limit);
+
+            drop(release);
+            (snap_res, other_res, check.join().unwrap())
+        });
+        assert!(
+            matches!(snap_res, Ok(Ok(_))),
+            "snapshot waited for running check: {snap_res:?}"
+        );
+        assert!(
+            other_res.is_ok(),
+            "second mission waited for running check: {other_res:?}"
+        );
+        assert!(
+            matches!(check_res, Outcome::Checked { passed: true, .. }),
+            "{check_res:?}"
+        );
     }
 }

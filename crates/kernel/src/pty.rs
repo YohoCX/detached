@@ -341,6 +341,7 @@ impl Drop for Feed {
 
 struct Run {
     place: Place,
+    kind: processes::RunKind,
     master: Arc<Mutex<Pty>>,
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -551,19 +552,14 @@ impl Ptys {
     }
 
     pub(crate) fn live_terminals(&self) -> Vec<(u32, String)> {
-        let title = |cwd: &std::path::Path| {
-            cwd.file_name()
-                .and_then(|n| n.to_str())
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| cwd.display().to_string(), str::to_owned)
-        };
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let live = |r: &&Run| r.pid > 0 && !r.ended.load(Ordering::Acquire);
         let runs = state.runs.values().filter(live);
-        let runs = runs.map(|r| (r.pid, title(&r.place.cwd)));
+        let runs = runs.map(|r| (r.pid, processes::folder_name(&r.place.cwd)));
         #[cfg(unix)]
         let runs = runs.chain(
-            (state.durable.values().filter(|d| d.pid > 0)).map(|d| (d.pid, title(&d.place.cwd))),
+            (state.durable.values().filter(|d| d.pid > 0))
+                .map(|d| (d.pid, processes::folder_name(&d.place.cwd))),
         );
         runs.collect()
     }
@@ -576,16 +572,10 @@ impl Ptys {
         display: Option<DisplayEnv>,
         io: Io,
     ) -> io::Result<(Local, oneshot::Receiver<()>)> {
-        let cmd = command.unwrap_or_else(shell);
         let place = Place::new(workspace, cwd);
-        let (id, exited) = self.spawn_shell(place, cmd, display, Some(io))?;
-        Ok((
-            Local {
-                id,
-                ptys: self.clone(),
-            },
-            exited,
-        ))
+        let (id, exited) = self.spawn_shell(place, command, display, Some(io))?;
+        let ptys = self.clone();
+        Ok((Local { id, ptys }, exited))
     }
 
     pub fn local_plugin(
@@ -595,13 +585,8 @@ impl Ptys {
         io: Io,
     ) -> io::Result<(Local, oneshot::Receiver<()>)> {
         let (id, exited) = self.spawn_plugin(workspace, spec, Some(io))?;
-        Ok((
-            Local {
-                id,
-                ptys: self.clone(),
-            },
-            exited,
-        ))
+        let ptys = self.clone();
+        Ok((Local { id, ptys }, exited))
     }
 
     pub fn open_plugin(&self, workspace: String, spec: Spec) -> io::Result<Id> {
@@ -614,7 +599,7 @@ impl Ptys {
         command: Option<CommandBuilder>,
         display: Option<DisplayEnv>,
     ) -> io::Result<Id> {
-        self.spawn_shell(place, command.unwrap_or_else(shell), display, None)
+        self.spawn_shell(place, command, display, None)
             .map(|(id, _)| id)
     }
 
@@ -638,10 +623,11 @@ impl Ptys {
     fn spawn_shell(
         &self,
         place: Place,
-        mut cmd: CommandBuilder,
+        command: Option<CommandBuilder>,
         display: Option<DisplayEnv>,
         io: Option<Io>,
     ) -> io::Result<(Id, oneshot::Receiver<()>)> {
+        let (mut cmd, kind) = processes::prepare(command, shell);
         let socket = self.0.lock().unwrap().socket.clone();
         #[cfg(unix)]
         let broker = self.0.lock().unwrap().broker.clone();
@@ -694,7 +680,7 @@ impl Ptys {
         {
             shell::integrate(&mut cmd, &dir);
         }
-        self.spawn(place, cmd, tabs, io, None)
+        self.spawn((place, kind), cmd, tabs, io, None)
     }
 
     fn spawn_plugin(
@@ -711,12 +697,18 @@ impl Ptys {
         }
         cmd.cwd(&spec.cwd);
         let place = Place::new(workspace, spec.cwd);
-        self.spawn(place, cmd, None, io, spec.temporary_dir)
+        self.spawn(
+            (place, processes::RunKind::Plugin),
+            cmd,
+            None,
+            io,
+            spec.temporary_dir,
+        )
     }
 
     fn spawn(
         &self,
-        place: Place,
+        (place, kind): (Place, processes::RunKind),
         cmd: CommandBuilder,
         tabs: Option<Arc<Tabs>>,
         io: Option<Io>,
@@ -757,12 +749,11 @@ impl Ptys {
         let processes = Arc::new(os::Session::new(pid));
         let ended = Arc::new(AtomicBool::new(false));
         let master = Arc::new(Mutex::new(pty));
-        let read_master = Arc::downgrade(&master);
-        let read_journal = journal.clone();
-        let write_input = io.input();
-        let resize_input = io.input();
+        let (read_master, read_journal) = (Arc::downgrade(&master), journal.clone());
+        let (write_input, resize_input) = (io.input(), io.input());
         let run = Run {
             place,
+            kind,
             master,
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             killer: Some(child.clone_killer()),

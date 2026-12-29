@@ -153,6 +153,7 @@ pub struct Update {
     pub release: Option<Release>,
     cancel: Option<Cancel>,
     package: Option<TempPath>,
+    applied: bool,
     host: Option<Arc<dyn HostInstaller>>,
     host_busy: bool,
 }
@@ -171,6 +172,7 @@ pub(crate) fn init(cx: &mut App) {
         release: None,
         cancel: None,
         package: None,
+        applied: false,
         host: None,
         host_busy: false,
     });
@@ -394,7 +396,10 @@ impl Update {
             cx,
             || false,
             async move |this, cx| match applied.await {
-                Ok(()) => true,
+                Ok(()) => {
+                    this.update(cx, |u, _| u.applied = true).ok();
+                    true
+                }
                 Err(e) => {
                     this.update(cx, |u, cx| {
                         u.state = failed("The installation", &e);
@@ -406,6 +411,15 @@ impl Update {
                 }
             },
         )
+    }
+
+    /// Launches the update `apply_ready` already put in place; a no-op when none was applied.
+    pub fn start_again(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let Some(install) = self.applied.then(|| self.install.clone()).flatten() else {
+            return Task::ready(Ok(()));
+        };
+        self.applied = false;
+        blocking::run(cx, move || install.start_again())
     }
 }
 

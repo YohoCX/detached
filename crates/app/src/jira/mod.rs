@@ -35,6 +35,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     panel::register_tool(cx, app);
     pages::focuses(cx, pages::ISSUES, pages::focus_for::<JiraView>);
+    crate::seen::on::<JiraView>(JiraView::set_seen, cx);
     window::foot(cx, Foot::Head, 0, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });

@@ -82,6 +82,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
     pages::focuses(cx, pages::MERGE_REQUESTS, pages::focus_for::<MrList>);
     pages::focuses(cx, pages::PIPELINES, pages::focus_for::<Pipelines>);
+    crate::seen::on::<MrList>(MrList::set_seen, cx);
+    crate::seen::on::<Pipelines>(Pipelines::set_seen, cx);
+    crate::seen::on::<MrPage>(MrPage::set_seen, cx);
+    crate::seen::on::<JobLog>(JobLog::set_seen, cx);
     pages::on_shown(cx, pages::MERGE_REQUEST, |view, _, cx| {
         if let Ok(mr) = view.clone().downcast::<MrPage>() {
             mr.update(cx, |mr, cx| mr.shown(cx));
@@ -174,6 +178,10 @@ impl DocKind for MrDocs {
         }
     }
 
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
+    }
+
     fn replace(&self, view: &AnyView, old: &Doc, new: &Doc, _: &mut Window, cx: &mut App) -> bool {
         old == new
             && view
@@ -195,6 +203,10 @@ impl DocKind for JobDocs {
         if let Some(focus) = self.input_focus(view, cx) {
             window.focus(&focus, cx);
         }
+    }
+
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
     }
 
     fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {

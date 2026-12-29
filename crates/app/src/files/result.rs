@@ -79,6 +79,34 @@ struct Results(HashMap<FileKey, Vec<(MarkId, Rc<RunResult>)>>);
 
 impl Global for Results {}
 
+fn doc_path(doc: &kernel::doc::Doc) -> Option<String> {
+    match doc {
+        kernel::doc::Doc::File(loc) if loc.rev.is_none() => {
+            Some(crate::util::checkout_path(&loc.repo, &loc.path))
+        }
+        kernel::doc::Doc::Loose(path) => Some(path.clone()),
+        _ => None,
+    }
+}
+
+/// Drops cached run results for `path` once no open tab shows it in `scope`.
+pub(super) fn forget_file(scope: &ScopeId, path: &str, cx: &mut App) {
+    let still_open = crate::dock::tabs_in(scope, cx).into_iter().any(|tab| {
+        let tab = tab.read(cx);
+        !tab.archived() && doc_path(&tab.doc).as_deref() == Some(path)
+    });
+    if !still_open && let Some(all) = cx.try_global_mut::<Results>() {
+        all.0.retain(|(s, p, _), _| s != scope || p != path);
+    }
+}
+
+/// Drops all cached run results belonging to `scope`.
+pub(super) fn forget_workspace(scope: &ScopeId, cx: &mut App) {
+    if let Some(all) = cx.try_global_mut::<Results>() {
+        all.0.retain(|(s, _, _), _| s != scope);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum PaneEvent {
     Cancel,

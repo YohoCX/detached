@@ -294,6 +294,7 @@ pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
         open.back.remove(0);
     }
     open.forward.clear();
+    sync_seen(cx);
     notify_shown(&page, window, cx);
     window.refresh();
 }
@@ -457,6 +458,7 @@ pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
         return false;
     };
     to.push(std::mem::replace(&mut open.now, page.clone()));
+    sync_seen(cx);
     notify_shown(&page, window, cx);
     to_page(window, cx);
     window.refresh();
@@ -535,8 +537,23 @@ pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Tells every cached page view whether any window currently shows it.
+pub(crate) fn sync_seen(cx: &mut App) {
+    let all: Vec<AnyView> = cx
+        .try_global::<Pages>()
+        .into_iter()
+        .flat_map(|p| p.windows.values())
+        .flat_map(|open| open.views.values().cloned())
+        .collect();
+    for view in all {
+        let seen = crate::window::in_sight(view.entity_id(), cx);
+        crate::seen::tell(&view, seen, cx);
+    }
+}
+
 pub(crate) fn window_closed(window: WindowId, cx: &mut App) {
     cx.default_global::<Pages>().windows.remove(&window);
+    sync_seen(cx);
 }
 
 /// Lets go of what a page has built and loaded.

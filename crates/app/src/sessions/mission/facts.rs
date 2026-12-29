@@ -1,5 +1,7 @@
 //! What each repository of the mission stands at: its files, its merge request and its checks.
 
+use std::collections::HashSet;
+
 use detached_core::said::{Hold, Setup};
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::tasks::Goes;
@@ -8,7 +10,7 @@ use detached_core::settings::repo_defaults::effective;
 use detached_core::types::{
     Job, MergeRequest, MrState, Pipeline, PipelineStatus, RepoStatus, Stage,
 };
-use gpui_kit::{App, AppContext, Context, Entity, Subscription, WeakEntity};
+use gpui_kit::{App, AppContext, Context, Entity, EntityId, Subscription, WeakEntity};
 use kernel::calls::{MrDetail, PipelineHosts, ScopeId};
 use kernel::forge as kforge;
 use kernel::own::{owned, set_own};
@@ -34,6 +36,8 @@ pub(in crate::sessions) struct Facts {
     rows: Option<(Workset, Interest<Vec<Row>>)>,
     /// How many files the mission changed.
     changed: usize,
+    seen: bool,
+    holders: HashSet<EntityId>,
     _workspace: Subscription,
 }
 
@@ -83,18 +87,21 @@ fn ready<T: 'static + Send>(interest: &Interest<T>, cx: &App) -> Option<bool> {
 fn checks_of(runs: &[&Pipeline], jobs: &[Check]) -> Checks {
     let ended = |s: &PipelineStatus| !kforge::active(s);
     match kforge::worst(runs).map(|r| &r.status) {
-        None => Checks::None,
+        None | Some(PipelineStatus::Skipped) => Checks::None,
         Some(PipelineStatus::Failed) => {
             let job = jobs
                 .iter()
                 .find(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
             Checks::Failed(job.map_or_else(|| "A check".into(), |c| c.job.name.clone()))
         }
-        Some(s) if kforge::active(s) => Checks::Running {
+        Some(PipelineStatus::Running | PipelineStatus::Pending) => Checks::Running {
             done: jobs.iter().filter(|c| ended(&c.job.status)).count(),
             total: jobs.len(),
         },
-        Some(_) => Checks::Passed,
+        Some(status @ (PipelineStatus::Cancelled | PipelineStatus::Manual)) => {
+            Checks::Stopped(status.clone())
+        }
+        Some(PipelineStatus::Success) => Checks::Passed,
     }
 }
 
@@ -117,11 +124,38 @@ impl Facts {
                 repos: Vec::new(),
                 rows: None,
                 changed: 0,
+                seen: true,
+                holders: HashSet::new(),
                 _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
             };
             this.follow(cx);
             this
         })
+    }
+
+    pub fn hold_by(&mut self, id: EntityId, seen: bool, cx: &mut Context<Self>) {
+        match seen {
+            true => self.holders.insert(id),
+            false => self.holders.remove(&id),
+        };
+        self.set_seen(!self.holders.is_empty(), cx);
+    }
+
+    pub fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.follow(cx);
+        }
+        if let Some((_, rows)) = &mut self.rows {
+            rows.hold(seen, cx);
+        }
+        let all = self.mission.is_some();
+        for repo in &mut self.repos {
+            repo.hold(seen, all, cx);
+        }
     }
 
     fn set<'a>(&self, cx: &'a App) -> Option<&'a Workset> {
@@ -149,6 +183,16 @@ impl Facts {
         let w = Workspace::get(cx);
         let id = self.mission.as_deref().unwrap_or(w.session_id()).to_owned();
         let of = (w.scope().id().clone(), id.clone());
+        if !self.seen {
+            if self.mission.is_none() && self.of.as_ref() == Some(&of) {
+                let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
+                let changed = self.repos.iter().map(files).sum();
+                if std::mem::replace(&mut self.changed, changed) != changed {
+                    cx.refresh_windows();
+                }
+            }
+            return;
+        }
         if self.of.as_ref() != Some(&of) {
             self.repos.clear();
             self.rows = None;
@@ -473,8 +517,9 @@ impl RepoFacts {
         Some(
             match kforge::worst(&self.last_runs(cx)).map(|r| &r.status) {
                 Some(PipelineStatus::Failed) => Pipe::Failed,
-                Some(s) if kforge::active(s) => Pipe::Runs(mr.number),
-                _ => Pipe::Calm,
+                Some(PipelineStatus::Running | PipelineStatus::Pending) => Pipe::Runs(mr.number),
+                Some(PipelineStatus::Cancelled | PipelineStatus::Manual) => Pipe::Stopped,
+                Some(PipelineStatus::Success | PipelineStatus::Skipped) | None => Pipe::Calm,
             },
         )
     }
@@ -559,6 +604,25 @@ impl RepoFacts {
             runs.list.refresh(cx);
         }
     }
+
+    fn hold(&mut self, seen: bool, all: bool, cx: &mut App) {
+        if all {
+            self.changed.hold(seen, cx);
+        }
+        self.hosts.hold(seen, cx);
+        if let Some(branch) = &mut self.branch {
+            branch.mr.hold(seen, cx);
+        }
+        if let Some((_, before)) = &mut self.before {
+            before.hold(seen, cx);
+        }
+        if let Some(runs) = &mut self.runs {
+            runs.list.hold(seen, cx);
+        }
+        for (_, jobs) in &mut self.jobs {
+            jobs.hold(seen, cx);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -600,5 +664,38 @@ mod tests {
             checks_of(&[&runs, &failed], &[]),
             Checks::Failed("A check".into())
         );
+    }
+
+    #[test]
+    fn cancelled_manual_and_skipped_checks_are_not_passed() {
+        use PipelineStatus::*;
+        let run = |status| Pipeline {
+            id: 1,
+            workflow_id: None,
+            project: Project {
+                host: "forge.test".into(),
+                path: "team/api".into(),
+            },
+            status,
+            ref_: "topic".into(),
+            sha: "new".into(),
+            source: "push".into(),
+            created: 1,
+            started: None,
+            finished: None,
+            web_url: String::new(),
+            cancellable: false,
+            retryable: false,
+        };
+        let (passed, cancelled, manual, skipped) =
+            (run(Success), run(Cancelled), run(Manual), run(Skipped));
+        assert_eq!(checks_of(&[&cancelled], &[]), Checks::Stopped(Cancelled));
+        assert_eq!(checks_of(&[&manual], &[]), Checks::Stopped(Manual));
+        assert_eq!(
+            checks_of(&[&passed, &cancelled], &[]),
+            Checks::Stopped(Cancelled)
+        );
+        assert_eq!(checks_of(&[&passed, &manual], &[]), Checks::Stopped(Manual));
+        assert_eq!(checks_of(&[&skipped], &[]), Checks::None);
     }
 }

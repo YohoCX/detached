@@ -21,6 +21,7 @@ pub mod processes;
 pub mod remote;
 pub mod repos;
 pub mod search;
+pub(crate) mod seen;
 mod sessions;
 pub mod settings;
 pub mod shell;

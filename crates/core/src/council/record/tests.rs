@@ -119,6 +119,69 @@ fn a_log_replays_into_groups_verdicts_and_the_gate() {
 }
 
 #[test]
+fn a_dismissed_finding_does_not_block_a_gate_unless_its_severity_rose() {
+    let run = |sev: Severity, dismissed: Option<Severity>| {
+        let mut s = State::default();
+        let prior = Prior {
+            key: "r1/f1-1".into(),
+            finding: finding(Severity::Major, "f1-1"),
+            gone: false,
+            changed: false,
+            dismissed,
+        };
+        let start = Started {
+            subject: Subject {
+                repo: String::new(),
+                branch: "feat".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: "a".into(),
+                head_sha: "b".into(),
+                of: Default::default(),
+            },
+            mode: "gate".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: BTreeMap::new(),
+            cli: None,
+            schema: SCHEMA,
+            limits: vec![],
+            priors: vec![prior],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+            session: None,
+            who: Default::default(),
+        };
+        s.apply(0, &Event::RunStarted(Box::new(start)));
+        s.apply(0, &started("f1", "opus", Stage::Find));
+        s.apply(0, &found("f1", "f1-1", sev));
+        s.apply(
+            0,
+            &Event::Verdict {
+                participant: "verify-f1-1".into(),
+                model: "sonnet".into(),
+                verdict: Verdict {
+                    finding: "f1-1".into(),
+                    verdict: Judged::Confirmed,
+                    quote: "q".into(),
+                    body: None,
+                    same_as: Some("e1".into()),
+                },
+                earlier: vec!["r1/f1-1".into()],
+            },
+        );
+        s.gate(&["critical".into(), "major".into()])
+    };
+    assert_eq!(run(Severity::Major, Some(Severity::Major)), Gate::Ship);
+    assert_eq!(run(Severity::Critical, Some(Severity::Major)), Gate::Block);
+    assert_eq!(run(Severity::Major, None), Gate::Block);
+}
+
+#[test]
 fn ideas_cluster_rank_on_their_lead_and_a_degraded_cluster_unfolds_them() {
     let mut s = State::default();
     let idea = |p: &str, id: &str| Event::Idea {

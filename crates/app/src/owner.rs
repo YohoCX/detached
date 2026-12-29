@@ -292,6 +292,12 @@ pub(crate) fn stay_on_close(cx: &mut App) {
     cx.default_global::<Closing>().stay = true;
 }
 
+pub(crate) fn clear_stay(cx: &mut App) {
+    if cx.has_global::<Closing>() {
+        cx.global_mut::<Closing>().stay = false;
+    }
+}
+
 pub fn watch_window_close(keep_running: bool, cx: &mut App) {
     cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
     cx.set_global(Closing {
@@ -300,7 +306,7 @@ pub fn watch_window_close(keep_running: bool, cx: &mut App) {
     });
     cx.on_window_closed(move |cx, _| {
         if cx.windows().is_empty() {
-            if keep_running || std::mem::take(&mut cx.global_mut::<Closing>().stay) {
+            if keep_running || cx.global::<Closing>().stay {
                 go_headless(cx);
             } else {
                 cx.quit();

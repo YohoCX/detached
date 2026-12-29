@@ -15,6 +15,8 @@ pub(super) enum Pipe {
     /// Its server could not be read.
     Unknown,
     Failed,
+    /// Cancelled or waiting for a person's approval.
+    Stopped,
     /// That of the merge request with this number.
     Runs(u64),
     /// It passed, or there is none.

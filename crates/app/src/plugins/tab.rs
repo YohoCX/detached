@@ -162,6 +162,8 @@ impl DocKind for Docs {
     fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
         if let Ok(v) = view.clone().downcast::<View>() {
             v.update(cx, |v, cx| v.set_visible(visible, cx));
+        } else {
+            crate::seen::tell(view, visible, cx);
         }
     }
 

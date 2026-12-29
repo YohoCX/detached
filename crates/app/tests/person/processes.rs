@@ -10,7 +10,7 @@ use crate::common;
 use crate::hand::{Person, Place, everywhere};
 use crate::past;
 
-const SERVES: &str = if cfg!(windows) {
+pub(crate) const SERVES: &str = if cfg!(windows) {
     "echo listening on 3000 && ping -n 60 127.0.0.1 >NUL"
 } else {
     "echo listening on 3000 && sleep 60"

@@ -905,3 +905,117 @@ everywhere!(jobs_stay_when_their_server_goes_down, |place| {
     let look = me.stands_still();
     assert!(look.things.iter().any(|e| e.label() == Some("lint")));
 });
+
+#[test]
+fn finished_expanded_run_stops_refetching_jobs_and_missing_subject_loads_after_fetch() {
+    let (mut me, forge, mut seed) = reviews::servers(Place::Here, runs);
+    let gitlab = me.sb.path("repos/gitlab");
+    let other = me.sb.path("other");
+    me.sb.git(
+        me.sb.dir.path(),
+        &[
+            "clone",
+            "-q",
+            &gitlab.display().to_string(),
+            &other.display().to_string(),
+        ],
+    );
+    let unseen_sha = me
+        .sb
+        .commit(&other, "later.txt", "later\n", "Fetched later subject");
+    seed.projects[0].pipelines[1].sha = unseen_sha;
+    forge.reset(seed);
+
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    picks(&mut me, "github", "All repos");
+    me.press("Current branch");
+    me.press("All branches");
+    me.press("gitlab · main");
+    me.sees("lint");
+    me.stands_still();
+    me.sees_no("Fetched later subject");
+
+    let asks = |suffix: &str| {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with(suffix))
+            .count()
+    };
+    let jobs_before = asks("/pipelines/50/jobs");
+    assert!(jobs_before >= 1);
+    let runs_before = asks("/pipelines");
+    me.waits(16);
+    me.comes_to("active pipeline did not poll", |_| {
+        asks("/pipelines") > runs_before
+    });
+    me.stands_still();
+    assert_eq!(
+        asks("/pipelines/50/jobs"),
+        jobs_before,
+        "finished expanded pipeline re-fetched jobs during active poll"
+    );
+
+    me.sb
+        .git(&gitlab, &["fetch", "-q", &other.display().to_string()]);
+    me.press("Refresh");
+    me.sees("Fetched later subject");
+}
+
+everywhere!(
+    stopped_and_skipped_pipelines_are_not_told_as_passed,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = common::mission::topic(sb, &["api"]);
+            topic.open_mr(sb, 0, 142, &[("lint", Status::Cancelled)]);
+            topic.seed.projects[0].pipelines[0].status = Status::Cancelled;
+            topic.forge.reset(topic.seed.clone());
+            of = Some(topic);
+        });
+        let mut topic = of.unwrap();
+        let set = |topic: &mut common::mission::Topic, status: Status| {
+            let p = &mut topic.seed.projects[0].pipelines[0];
+            p.status = status;
+            p.jobs[0].status = status;
+            topic.forge.reset(topic.seed.clone());
+        };
+        me.goes_to("Retry payments");
+        me.sees("Checks were cancelled");
+        me.sees_no("Checks passed");
+        me.press("What else can be done");
+        me.press("Open !142");
+        me.sees("Can be merged, but its pipeline was cancelled");
+        me.comes_to("Merge stays enabled", |look| {
+            look.called("Merge…")
+                .first()
+                .is_some_and(|e| e.disabled() != Some(true))
+        });
+        me.sees_no("Ready to merge");
+        me.goes_to("Home");
+        me.sees("Nothing needs you");
+        assert_eq!(me.stands_still().times("Ready to ship"), 0);
+
+        set(&mut topic, Status::Manual);
+        me.goes_to("Retry payments");
+        me.press_tab("Mission");
+        me.press("What else can be done");
+        me.press("Look again");
+        me.sees("Checks start by hand");
+        me.sees_no("Checks passed");
+        me.goes_to("Home");
+        me.sees("Nothing needs you");
+        assert_eq!(me.stands_still().times("Ready to ship"), 0);
+
+        set(&mut topic, Status::Skipped);
+        me.goes_to("Retry payments");
+        me.press_tab("Mission");
+        me.press("What else can be done");
+        me.press("Look again");
+        me.sees("Ready to merge");
+        me.sees_no("Checks passed");
+        me.goes_to("Home");
+        me.sees("Ready to ship");
+    }
+);

@@ -41,6 +41,7 @@ pub(super) fn register(cx: &mut App) {
         repo: None,
     };
     panel::register_tool(cx, tool);
+    crate::seen::on::<ChecksTool>(ChecksTool::set_seen, cx);
 }
 
 /// Whether a check failed or runs, and where.
@@ -386,11 +387,18 @@ struct ChecksTool {
 
 impl ChecksTool {
     fn new(cx: &mut Context<Self>) -> Self {
+        let id = cx.entity_id();
         let facts = Facts::shared(cx);
+        facts.update(cx, |f, cx| f.hold_by(id, true, cx));
         Self {
             _facts: cx.observe(&facts, |_, _, cx| cx.notify()),
             facts,
         }
+    }
+
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        self.facts.update(cx, |f, cx| f.hold_by(id, seen, cx));
     }
 
     fn repo(&self, at: usize, repo: &RepoFacts, cx: &Context<Self>) -> Option<Section> {
