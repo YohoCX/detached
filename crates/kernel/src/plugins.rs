@@ -1,3 +1,4 @@
+mod dev;
 pub mod files;
 pub mod output;
 
@@ -27,26 +28,12 @@ use crate::resource::{self, Input, On, Policy, Resource, When};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
+use dev::sync_dev_dirs;
+pub(crate) use dev::{DevDirs, dev_dirs};
+
 const LIST: &str = "plugins";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Default)]
-pub(crate) struct DevDirs(BTreeSet<String>);
-
-impl Global for DevDirs {}
-
-pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
-    cx.try_global::<DevDirs>()
-        .map_or_else(BTreeSet::new, |d| d.0.clone())
-}
-
-fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
-    if dev_dirs(cx) != dirs {
-        cx.set_global(DevDirs(dirs));
-        // Who asks whether there is a tracker looks again.
-        Settings::global(cx).update(cx, |_, cx| cx.notify());
-    }
-}
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
     resource::named(
         cx,
