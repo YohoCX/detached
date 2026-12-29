@@ -251,21 +251,21 @@ impl Form {
             None => return Way::Reading,
         };
         let pushed = status.upstream.is_some();
-        if let Some(rows) = self.rows.as_ref().map(|rows| rows.read(cx).known()) {
-            match rows {
-                Known::Reading => return Way::Reading,
-                Known::Failed(why) | Known::Is(_, Some(why)) => return Way::No(why.to_owned()),
-                Known::Is(all, None) => {
-                    let row = all.iter().find(|row| row.checkout == line.repo);
-                    let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
-                    if let Some(row) = row.filter(work) {
-                        return Way::Work(row);
-                    }
+        let rows = self.rows.as_ref().map(|rows| rows.read(cx).known());
+        match rows {
+            Some(Known::Reading) => return Way::Reading,
+            Some(Known::Is(all, _)) => {
+                let row = all.iter().find(|row| row.checkout == line.repo);
+                let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
+                if let Some(row) = row.filter(work) {
+                    return Way::Work(row);
                 }
             }
+            _ => {}
         }
         if !pushed {
-            return Way::No(NOT_PUSHED.into());
+            let why = rows.and_then(Known::error).unwrap_or(NOT_PUSHED);
+            return Way::No(why.into());
         }
         match &line.new {
             Some((branch, new)) if Some(branch) == status.branch.as_ref() => match new {
@@ -318,37 +318,18 @@ impl Form {
             }
     }
 
-    fn off(&self, line: &Line, cx: &App) -> bool {
-        match self.way(line, cx) {
-            Way::Work(row) => !row.can_publish(),
-            Way::No(_) => true,
-            _ => false,
-        }
-    }
-
-    fn not_ready(&self, cx: &App) -> Option<&'static str> {
+    /// Why it cannot be sent yet.
+    fn lacks(&self, cx: &App) -> Option<&'static str> {
         let waits =
             |line: &Line| line.ticked && matches!(self.way(line, cx), Way::Reading | Way::Unread);
-        if self.lines.iter().any(waits) {
-            Some("Reading…")
-        } else if !self.lines.iter().any(|line| self.goes(line, cx)) {
-            let pickable = self
-                .lines
-                .iter()
-                .any(|line| self.listed(line, cx) && !self.off(line, cx));
-            match pickable {
-                true => Some("Choose a repository"),
-                false => Some("No repository is ready"),
+        match () {
+            _ if self.lines.iter().any(waits) => Some("Reading…"),
+            _ if !self.lines.iter().any(|line| self.goes(line, cx)) => {
+                Some("No repository is ready and chosen")
             }
-        } else if self.title.read(cx).value().trim().is_empty() {
-            Some("Enter a title")
-        } else {
-            None
+            _ if self.title.read(cx).value().trim().is_empty() => Some("Write a title first"),
+            _ => None,
         }
-    }
-
-    fn ready(&self, cx: &App) -> bool {
-        !self.pending && self.not_ready(cx).is_none()
     }
 
     /// Whether it could be read; what stands in the way of a request is no failure.
@@ -390,8 +371,8 @@ impl Form {
             };
             form.read_with(cx, |form, cx| match form.way(&form.lines[0], cx) {
                 Way::No(why) => {
-                    let is_err = failed.unwrap_or(why != NOT_PUSHED);
-                    Err((why, is_err))
+                    let failed = failed.unwrap_or(why != NOT_PUSHED);
+                    Err((why, failed))
                 }
                 _ => Ok(()),
             })
@@ -407,7 +388,7 @@ impl Form {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready(cx) {
+        if self.pending || self.lacks(cx).is_some() {
             return;
         }
         let publish = self.publish(cx);

@@ -15,7 +15,7 @@ use kit::controls::button;
 use kit::patterns::{Empty, empty};
 use kit::tokens::space;
 
-use super::super::{ListState, RepoList, list_summary, setup_empty};
+use super::super::{Bare, bare};
 use super::{BranchFilter, Pipelines, StatusFilter};
 
 pub(super) struct CachedPipeline {
@@ -120,69 +120,50 @@ impl Pipelines {
         rows
     }
 
+    /// The runs or why there are none, what a bar tells over them, and whether nothing can be read.
     pub(super) fn render_repos(
         &mut self,
         ringed: bool,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<String>, bool) {
-        let several = self.is_all();
         let w = Workspace::get(cx);
-        let mut any_unfiltered = false;
-        let mut states = Vec::with_capacity(self.active_repos.len());
-        for repo in &self.active_repos {
-            let state = match self.hosts.get(repo).map(|h| h.read(cx).known()) {
-                Some(Known::Is(h, _)) => match &h.setup {
-                    Some(problem) => RepoList::Setup(problem.clone()),
-                    None => match self.lists.get(repo).map(|(l, _)| l.read(cx).known()) {
-                        Some(Known::Is(items, stale)) => {
-                            any_unfiltered |= !items.is_empty();
-                            RepoList::Loaded { stale }
-                        }
-                        Some(Known::Failed(err)) => RepoList::Error(err),
-                        Some(Known::Reading) | None => RepoList::Reading,
-                    },
-                },
-                Some(Known::Failed(err)) => RepoList::Error(err),
-                Some(Known::Reading) | None => RepoList::Reading,
-            };
-            states.push((repo.clone(), w.name_of(repo).to_owned(), state));
-        }
-        let (empty_state, bar) = list_summary(states, several);
+        let mut any = false;
+        let lists = self.active_repos.iter().map(|repo| {
+            let list = self.lists.get(repo).map(|(list, _)| list.read(cx).known());
+            let list = list.unwrap_or(Known::Reading);
+            any |= matches!(list, Known::Is(runs, _) if !runs.is_empty());
+            let hosts = self.hosts.get(repo).and_then(|h| h.read(cx).value.as_ref());
+            let setup = hosts.and_then(|h| h.setup.clone());
+            (
+                repo.clone(),
+                w.name_of(repo).to_owned(),
+                setup.map_or(Ok(list), Err),
+            )
+        });
+        let (why, told) = bare(lists.collect());
         let rows = self.cached_rows(cx);
         if !rows.is_empty() {
-            return (
-                self.render_list(rows, ringed, cx),
-                self.note.clone().or(bar),
-                false,
-            );
+            let bar = self.note.clone().or(told);
+            return (self.render_list(rows, ringed, cx), bar, false);
         }
         super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
-        let (state, setup_off, bar) = if any_unfiltered {
-            (self.no_match_empty(cx), false, bar)
-        } else {
-            match empty_state {
-                ListState::Loading => (empty("Loading…").id("pipelines.note"), false, None),
-                ListState::Error(err) => (self.error_empty(err, cx), false, None),
-                ListState::Setup(setup, listed) => {
-                    let name = several.then(|| Workspace::get(cx).name_of(&setup.0).to_owned());
-                    let empty = setup_empty(setup, name.as_deref(), "pipelines");
-                    (empty.id("pipelines.setup"), !listed, None)
-                }
-                ListState::Empty => (self.none_empty(cx), false, bar),
+        let told = told.filter(|_| any || matches!(why, Bare::Empty));
+        let off = !any && matches!(why, Bare::Setup(.., false));
+        let state = match any {
+            true => self.no_match_empty(cx),
+            false => {
+                let again = button("pipelines.retry", "Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+                why.say("pipelines", again, self.none_empty(cx))
             }
         };
-        let body = scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element();
-        (body, self.note.clone().or(bar), setup_off)
-    }
-
-    fn error_empty(&self, err: String, cx: &mut Context<Self>) -> Empty {
-        let again = button("pipelines.retry", "Try again")
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-        empty(err).id("pipelines.error").button(again)
+        let state = self.placed(state.id("pipelines.note"));
+        let body = scroll("pipelines.empty", state.pb(space::XL)).into_any_element();
+        (body, self.note.clone().or(told), off)
     }
 
     fn none_empty(&self, cx: &mut Context<Self>) -> Empty {
-        let state = if self.mr.is_none() && matches!(self.branch_filter, BranchFilter::Current) {
+        if self.mr.is_none() && matches!(self.branch_filter, BranchFilter::Current) {
             let all = button("pipelines.allBranches", "All branches")
                 .quiet()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -191,13 +172,13 @@ impl Pipelines {
             empty("No pipelines").button(all)
         } else if self.mr.is_none() && !self.read_only {
             let run = button("pipelines.empty.run", "Run…")
+                .busy(self.asking.is_some())
                 .grey(self.cant_run())
                 .on_click(cx.listener(|this, _, window, cx| this.open_run_for(None, window, cx)));
             empty("No pipelines").button(run)
         } else {
             empty("No pipelines")
-        };
-        state.id("pipelines.note")
+        }
     }
 
     fn no_match_empty(&self, cx: &mut Context<Self>) -> Empty {
@@ -212,9 +193,7 @@ impl Pipelines {
                 this.prefetch_visible_jobs(cx);
                 cx.notify();
             }));
-        empty("No matching pipelines")
-            .id("pipelines.note")
-            .button(clear)
+        empty("No matching pipelines").button(clear)
     }
 
     fn render_list(

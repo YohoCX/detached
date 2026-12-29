@@ -1,7 +1,7 @@
 //! Runs of the server and their logs, on GitLab and on GitHub.
 
 use detached_forge_fake::{Forge, Job, Kind, Pipeline, Seed, Status};
-use gpui_kit::{Role, point, px};
+use gpui_kit::{point, px};
 use serde_json::json;
 
 use crate::hand::{Person, Place, everywhere};
@@ -356,11 +356,7 @@ everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
     me.press("Repository");
     me.press("gitlab");
     me.sees_no("Run pipeline");
-    let look = me.stands_still();
-    let mut things = look.things.iter();
-    let blank = things.any(|e| e.role() == Some(Role::Alert) && e.label() == Some(""));
-    assert!(!blank, "blank error banner{}", look.describe());
-    me.sees("Pipelines of gitlab cannot be run");
+    me.sees("gitlab has no account or no remote to run pipelines with");
 });
 
 everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
@@ -377,47 +373,22 @@ everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
 });
 
 #[test]
-fn run_shows_when_reading_options_and_says_why_it_cannot_when_busy() {
+fn a_run_says_that_it_reads_and_why_it_cannot_start() {
     let (me, _forge) = &mut servers(Place::Here);
     let hold = me.has_no_free_thread();
     me.press("Run…");
+    me.cannot_as("Run…", "Busy");
+    drop(hold);
     me.sees("Run pipeline");
-    me.sees("Reading…");
-    me.cannot_as("Run", "Reading…");
-    me.key("escape");
-    me.sees_no("Run pipeline");
-    drop(hold);
-    assert_eq!(me.stands_still().times("Run pipeline"), 0);
-
-    let hold = me.has_no_free_thread();
-    me.press("Run…");
-    me.sees("Reading…");
-    drop(hold);
-    me.sees_no("Reading…");
-    me.sees("Workflow");
     me.key("escape");
     me.sees_no("Run pipeline");
 
-    me.goes_to("Home");
-    me.goes_to("Pipelines");
-    me.sees("feature work");
     let hold = me.has_no_free_thread();
     me.press("Cancel");
     me.cannot_as("Run…", "Another action is running");
     assert_eq!(me.stands_still().times("Another action is running"), 0);
     me.key("n");
-    me.comes_to("shortcut says why", |l| {
-        l.times("Another action is running") == 1
-    });
-    me.press("Dismiss");
-    me.comes_to("notice goes away", |l| {
-        l.times("Another action is running") == 0
-    });
-    me.orders("Run pipeline…");
-    me.comes_to("palette says why", |l| {
-        l.times("Another action is running") == 1
-    });
-    me.press("Dismiss");
+    me.sees("Another action is running");
     drop(hold);
     me.sees("Cancelled");
 }

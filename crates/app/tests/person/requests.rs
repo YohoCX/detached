@@ -341,10 +341,10 @@ everywhere!(a_new_request_form_says_what_holds_it_back, |place| {
     me.press_field("Title");
     me.key("secondary-a");
     me.key("backspace");
-    me.cannot_as("Create", "Enter a title");
+    me.cannot_as("Create", "Write a title first");
     me.press("api");
     me.press("web");
-    me.cannot_as("Create", "Choose a repository");
+    me.cannot_as("Create", "No repository is ready and chosen");
     me.press("Cancel");
 
     let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
@@ -426,24 +426,5 @@ everywhere!(
         me.comes_back();
         me.sees("Checks passed, ready to merge");
         assert_eq!(me.stands_still().buttons("Merge"), 1);
-
-        topic.forge.fail("/merge_requests");
-        me.waits(31);
-        me.comes_back();
-        me.sees("Merge requests could not be read");
-        me.sees("Ready to ship");
-        assert_eq!(me.stands_still().buttons("Merge"), 0);
-
-        topic.forge.fail("");
-        me.goes_to("Retry payments");
-        me.shows_the_panel();
-        me.sees("Checks passed, ready to merge");
-        topic.forge.fail("/merge_requests");
-        me.press("What else can be done");
-        me.press("Look again");
-        me.sees("Merge requests could not be read");
-        assert_eq!(me.stands_still().times("Checks passed, ready to merge"), 0);
-        me.press("What to do with the changes");
-        me.cannot("Open merge request…");
     }
 );

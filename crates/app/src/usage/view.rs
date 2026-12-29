@@ -117,10 +117,8 @@ impl UsageView {
         let (from, to) = (date(), date());
         let apply =
             |this: &mut Self, _: Entity<FieldState>, event: &FieldEvent, cx: &mut Context<Self>| {
-                match event {
-                    FieldEvent::PressEnter { .. } => this.pick_period(CUSTOM, cx),
-                    FieldEvent::Change => cx.notify(),
-                    _ => {}
+                if matches!(event, FieldEvent::PressEnter { .. }) {
+                    this.pick_period(CUSTOM, cx);
                 }
             };
         let connected = machines.iter().map(|m| m.scope.is_connected()).collect();
@@ -261,35 +259,27 @@ impl UsageView {
         }
     }
 
-    fn custom_period(&self, cx: &App) -> detached_core::error::Result<Period> {
-        let day = |field: &Entity<FieldState>| field.read(cx).value().to_string();
-        Period::from_dates(&day(&self.from), &day(&self.to))
-    }
-
     fn pick_period(&mut self, n: usize, cx: &mut Context<Self>) {
         self.picked = n;
         self.fault = None;
-        if let Some(period) = PERIODS[n].1 {
-            self.period = period;
+        let period = PERIODS[n].1.map_or_else(
+            || {
+                let day = |field: &Entity<FieldState>| field.read(cx).value().to_string();
+                Period::from_dates(&day(&self.from), &day(&self.to))
+            },
+            Ok,
+        );
+        match period {
+            Ok(period) => {
+                self.period = period;
+                self.reload(cx);
+            }
+            Err(e) => self.fault = Some(e.to_string()),
         }
-        self.reload(cx);
         cx.notify();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.picked == CUSTOM {
-            match self.custom_period(cx) {
-                Ok(period) => {
-                    self.period = period;
-                    self.fault = None;
-                }
-                Err(e) => {
-                    self.fault = Some(e.to_string());
-                    cx.notify();
-                    return;
-                }
-            }
-        }
         let targets = self.selected_machines();
         if targets.is_empty() {
             return;
@@ -470,9 +460,6 @@ impl UsageView {
             .quiet()
             .grey(none.then_some("Nothing was spent"))
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
-        let invalid = (self.picked == CUSTOM)
-            .then(|| self.custom_period(cx).err().map(|e| e.to_string()))
-            .flatten();
         row()
             .flex_none()
             .flex_wrap()
@@ -490,7 +477,7 @@ impl UsageView {
                     .child(export)
                     .child(
                         icon_button("usage.refresh", Icon::Refresh, "Refresh")
-                            .grey(invalid)
+                            .grey(self.fault.clone())
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),
             )
@@ -557,10 +544,7 @@ impl UsageView {
                 .into_any_element();
         }
         let Some(report) = &self.report else {
-            return match self.loading {
-                true => empty("Counting…").into_any_element(),
-                false => div().into_any_element(),
-            };
+            return empty("Counting…").into_any_element();
         };
         if report.totals.turns == 0 {
             let none = empty("No agent worked in this period.").id("usage.none");
@@ -598,8 +582,7 @@ impl Focusable for UsageView {
 
 impl Render for UsageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let valid = self.picked != CUSTOM || self.custom_period(cx).is_ok();
-        if self.stale && !self.loading && valid {
+        if self.stale && !self.loading {
             self.reload(cx);
         }
         self.bring_council(cx);

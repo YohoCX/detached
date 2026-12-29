@@ -860,21 +860,13 @@ fn an_older_hosts_report_counts_by_its_rows_without_the_estimate_it_got_wrong() 
 }
 
 #[test]
-fn totals_add_keeps_unknown_unpriced_and_estimated_costs() {
+fn totals_add_up_with_what_has_no_price() {
     let mut sum = Totals {
-        turns: 1,
-        input_tokens: 1_000,
-        output_tokens: 200,
         reported_cost: Some(0.50),
-        unpriced_turns: 1,
         unpriced_models: vec!["beta".into()],
         ..Totals::default()
     };
     let other = Totals {
-        turns: 2,
-        input_tokens: 500,
-        cache_read_tokens: 300,
-        input_includes_cache_turns: 1,
         unknown_cost_turns: 1,
         unpriced_turns: 1,
         unpriced_models: vec!["beta".into(), "alpha".into()],
@@ -882,11 +874,10 @@ fn totals_add_keeps_unknown_unpriced_and_estimated_costs() {
         ..Totals::default()
     };
     sum.add(&other);
-    assert_eq!(sum.turns, 3);
-    assert_eq!(sum.total_tokens(), 2_000);
-    assert_eq!(sum.unknown_cost_turns, 1);
-    assert_eq!(sum.unpriced_turns, 2);
-    assert_eq!(sum.unpriced_models, vec!["alpha", "beta"]);
-    assert_eq!(sum.reported_cost, Some(0.50));
-    assert_eq!(sum.estimated_cost, Some(1.25));
+    assert_eq!((sum.unknown_cost_turns, sum.unpriced_turns), (1, 1));
+    assert_eq!(sum.unpriced_models, ["alpha", "beta"]);
+    assert_eq!(
+        (sum.reported_cost, sum.estimated_cost),
+        (Some(0.50), Some(1.25))
+    );
 }

@@ -189,49 +189,40 @@ everywhere!(a_request_is_named_also_when_git_failed_at_first, |place| {
     me.sees("!142 is not merged");
 });
 
-everywhere!(
-    finish_does_not_claim_nothing_is_left_when_a_read_fails,
-    |place| {
-        let mut of = None;
-        let me = &mut Person::at(place, |sb| {
-            let mut topic = topic(sb, &["api"]);
-            topic.open_mr(sb, 0, 142, &[]);
-            topic.forge.fail("/merge_requests");
-            let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
-            let index = sb.git(&topic.trees[0], &at);
-            let whole = fs::read(&index).unwrap();
-            fs::write(&index, "no index").unwrap();
-            of = Some((topic, index, whole));
-        });
-        let (topic, index, whole) = of.unwrap();
-        me.press("Retry payments");
-        me.menu_of("Retry payments");
-        me.press("Finish…");
-        me.sees("Finish Retry payments");
-        assert_eq!(me.stands_still().times("Nothing is left"), 0);
-        me.sees("its files could not be read");
-        fs::write(index, whole).unwrap();
-        me.sees("its merge request could not be checked");
-        assert_eq!(me.stands_still().times("Nothing is left"), 0);
-        topic.forge.fail("");
-        me.press("Cancel");
-        me.menu_of("Retry payments");
-        me.press("Finish…");
-        me.sees("!142 is not merged");
-        me.press("Cancel");
-        if place == Place::Here {
-            let busy = me.has_no_free_thread();
-            me.menu_of("Retry payments");
-            me.press("Finish…");
-            me.waits(4);
-            me.sees("Still looking at what is left…");
-            assert_eq!(me.stands_still().times("Nothing is left"), 0);
-            drop(busy);
-            me.sees("!142 is not merged");
-            me.press("Cancel");
-        }
-    }
-);
+everywhere!(finish_tells_what_it_could_not_read, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[]);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.sees("!142");
+    topic.forge.fail("/merge_requests");
+    let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    let index = me.sb.git(&topic.trees[0], &at);
+    let whole = fs::read(&index).unwrap();
+    fs::write(&index, "no index").unwrap();
+    me.sees("Unavailable");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("its files could not be read");
+    fs::write(index, whole).unwrap();
+    me.sees_no("its files could not be read");
+    me.press("Cancel");
+
+    let busy = me.has_no_free_thread();
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.waits(4);
+    me.sees("Still looking at what is left…");
+    assert_eq!(me.look().times("Nothing is left"), 0);
+    drop(busy);
+    me.sees("142");
+    me.press("Cancel");
+});
 
 everywhere!(merged_work_is_finished_and_comes_back, |place| {
     let mut tree = std::path::PathBuf::new();

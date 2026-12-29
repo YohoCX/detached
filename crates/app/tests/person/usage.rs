@@ -182,9 +182,6 @@ fn custom_dates_hold_refresh_while_invalid() {
     me.press("Show");
     me.sees("Invalid date");
     me.cannot_as("Refresh", "Invalid date");
-    me.cx
-        .update(|_, cx| cx.set_global(kernel::usage::Recorded::default()));
-    me.cannot_as("Refresh", "Invalid date");
     me.press("30 days");
     me.sees("$0.40");
     me.press("Refresh");

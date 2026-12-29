@@ -392,9 +392,6 @@ everywhere!(
             sb.git(&docs, &["switch", "-qc", "work"]);
             sb.commit(&docs, "note.txt", "note\n", "Note");
             let topic = topic(sb, &["api", "web"]);
-            for n in 10..22 {
-                fs::write(topic.trees[0].join(format!("new_{n}.rs")), "one\n").unwrap();
-            }
             let ws = common::mission::workspace(sb);
             let (_, empty) = detached_core::sessions::new_mission(&sb.state, Some(&ws)).unwrap();
             detached_core::sessions::rename(&sb.state, &ws, &empty.id, "Empty mission").unwrap();
@@ -408,7 +405,7 @@ everywhere!(
         assert_eq!(me.stands_still().times("Against main"), 0);
 
         me.goes_to("Retry payments");
-        me.sees("2 repositories, 14 files");
+        me.sees("2 repositories, 2 files");
         let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
         let index = me.sb.git(&topic.trees[1], &at);
         let was = fs::read(&index).unwrap();

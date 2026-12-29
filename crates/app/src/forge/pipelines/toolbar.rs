@@ -42,6 +42,7 @@ impl Pipelines {
         let run = (!off && !self.read_only).then(|| {
             button("pipelines.run", "Run…")
                 .main()
+                .busy(self.asking.is_some())
                 .grey(self.cant_run())
                 .on_click(cx.listener(|this, _, window, cx| this.open_run_for(None, window, cx)))
         });

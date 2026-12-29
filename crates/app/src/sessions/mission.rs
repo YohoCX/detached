@@ -205,55 +205,48 @@ impl Mission {
     }
 
     /// What other missions change in the same places.
-    fn elsewhere(&self, cx: &Context<Self>) -> Option<Section> {
-        let (overlaps, error) = match self.overlaps.as_ref()?.known(cx) {
-            Known::Reading => return None,
-            Known::Failed(why) => (&[][..], Some(why)),
-            Known::Is(overlaps, why) => (overlaps.as_slice(), why),
+    fn elsewhere(&self, cx: &App) -> Option<Section> {
+        let compared = self.overlaps.as_ref()?;
+        let known = compared.known(cx);
+        let overlaps = match known {
+            Known::Is(overlaps, _) => &overlaps[..],
+            _ => &[],
         };
         let w = Workspace::get(cx);
-        let mut rows: Vec<_> = overlaps
-            .iter()
-            .enumerate()
-            .map(|(i, o)| {
-                let what = match o.conflicts.len() {
-                    0 => count(o.paths.len(), "file", "files"),
-                    n => count(n, "conflict", "conflicts"),
-                };
-                let of = w
-                    .sessions()
-                    .iter()
-                    .find(|s| s.name == o.session || s.id == o.session);
-                let id = of.map(|s| s.id.clone());
-                let order = (o.merge_order.len() > 1)
-                    .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
-                let said: Vec<_> = order.into_iter().chain(places(o)).collect();
-                let row = list_row(("mission.overlap", i), o.session.clone())
-                    .leading(Icon::Warning.size(kit::tokens::ICON_SMALL))
-                    .aside(format!("{what} in {}", w.name_of(&o.repo)))
-                    .under(said.join(" · "))
-                    .tip(said.join("\n"));
-                match id {
-                    Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
-                    None => row,
-                }
-            })
-            .collect();
-        if let Some(why) = error {
-            let again = button("mission.overlaps.retry", "Try again")
+        let rows = overlaps.iter().enumerate().map(|(i, o)| {
+            let what = match o.conflicts.len() {
+                0 => count(o.paths.len(), "file", "files"),
+                n => count(n, "conflict", "conflicts"),
+            };
+            let of = w
+                .sessions()
+                .iter()
+                .find(|s| s.name == o.session || s.id == o.session);
+            let id = of.map(|s| s.id.clone());
+            let order = (o.merge_order.len() > 1)
+                .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
+            let said: Vec<_> = order.into_iter().chain(places(o)).collect();
+            let row = list_row(("mission.overlap", i), o.session.clone())
+                .leading(Icon::Warning.size(kit::tokens::ICON_SMALL))
+                .aside(format!("{what} in {}", w.name_of(&o.repo)))
+                .under(said.join(" · "))
+                .tip(said.join("\n"));
+            match id {
+                Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
+                None => row,
+            }
+        });
+        let failed = known.error().map(|why| {
+            let compared = compared.resource().clone();
+            let again = button("mission.overlaps.again", "Try again")
                 .quiet()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(overlaps) = &this.overlaps {
-                        overlaps.refresh(cx);
-                    }
-                }));
-            rows.push(
-                list_row("mission.overlaps.error", "Could not be compared")
-                    .tone(Tone::Dim)
-                    .under(why.to_owned())
-                    .offers(again),
-            );
-        }
+                .on_click(move |_, _, cx| compared.update(cx, |r, cx| r.refresh(cx)));
+            list_row("mission.overlaps.failed", "Could not be compared")
+                .tone(Tone::Dim)
+                .under(why.to_owned())
+                .offers(again)
+        });
+        let rows: Vec<_> = rows.chain(failed).collect();
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
 }

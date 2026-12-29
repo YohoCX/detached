@@ -228,7 +228,6 @@ impl Totals {
         }
     }
 
-    /// Adds `other`'s counts and costs into `self`.
     pub fn add(&mut self, other: &Self) {
         self.turns = self.turns.saturating_add(other.turns);
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
@@ -269,16 +268,13 @@ impl Totals {
 
     /// Adds the sums of an older host, which names neither unknown costs nor models without a price.
     fn merge_from(&mut self, other: &Self) {
-        if other.input_includes_cache_turns == 0 {
-            return self.add(other);
+        let mut other = other.clone();
+        // It prices the cached input of Codex's old turns in full.
+        if other.input_includes_cache_turns > 0 {
+            other.estimated_cost = None;
+            other.unknown_cost_turns = other.input_includes_cache_turns;
         }
-        // An older host prices the cached input of Codex's old turns in full.
-        let mut adjusted = other.clone();
-        adjusted.estimated_cost = None;
-        adjusted.unknown_cost_turns = adjusted
-            .unknown_cost_turns
-            .saturating_add(adjusted.input_includes_cache_turns);
-        self.add(&adjusted);
+        self.add(&other);
     }
 }
 

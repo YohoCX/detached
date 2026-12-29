@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use detached_core::processes::{Unusable, gate::Status};
-use detached_core::said::Setup;
 use detached_core::sessions::acceptance::{Action, Merge, Row};
 use detached_core::types::PipelineStatus;
 use gpui_kit::base::TestSupportExt;
@@ -11,12 +10,11 @@ use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window,
 };
-use kernel::resource::Known;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
 use kit::controls::{button, dot, icon_button};
-use kit::patterns::{ListRow, Section, empty, list_row, section};
+use kit::patterns::{ListRow, Section, banner, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::mission::acts::{accept, can_run_check, open_log, run_again};
@@ -371,24 +369,8 @@ impl ChecksTool {
     }
 
     fn repo(&self, at: usize, repo: &RepoFacts, cx: &Context<Self>) -> Option<Section> {
-        let mut rows = rows("checks", at, &self.facts, cx);
+        let rows = rows("checks", at, &self.facts, cx);
         let runs = repo.last_runs(cx);
-        if let Some(why) = repo.runs_state(cx).and_then(Known::error) {
-            let again = button(("checks.retry", at), "Try again")
-                .quiet()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.facts.update(cx, |facts, cx| facts.refresh(cx));
-                }));
-            rows.push(
-                list_row(
-                    SharedString::from(format!("checks.error.{at}")),
-                    "The checks could not be read",
-                )
-                .leading(dot(Tone::Bad, "Failed"))
-                .under(why.to_owned())
-                .offers(again),
-            );
-        }
         if rows.is_empty() && runs.is_empty() {
             return None;
         }
@@ -411,45 +393,42 @@ impl ChecksTool {
 
 impl Render for ChecksTool {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let facts = self.facts.read(cx);
-        let reading = !Workspace::get(cx).loaded()
-            || facts
-                .repos
-                .iter()
-                .any(|r| matches!(r.runs_state(cx), Some(Known::Reading)));
-        let runs: Vec<_> = facts
-            .repos
-            .iter()
-            .enumerate()
+        let repos = &self.facts.read(cx).repos;
+        let sections = repos.iter().enumerate();
+        let runs: Vec<_> = sections
             .filter_map(|(at, repo)| self.repo(at, repo, cx))
             .collect();
+        let known = |r: &RepoFacts| (r.path.clone(), r.name.clone(), r.runs_known(cx));
+        let (why, told) = forge::bare(repos.iter().map(known).collect());
+        let why = match Workspace::get(cx).loaded() {
+            true => why,
+            false => forge::Bare::Reading,
+        };
+        let again = || {
+            button("checks.retry", "Try again").on_click(cx.listener(|this, _, _, cx| {
+                this.facts.update(cx, |facts, cx| facts.refresh(cx));
+            }))
+        };
+        let told = told.filter(|_| !runs.is_empty() || matches!(why, forge::Bare::Empty));
+        let told = told.map(|why| {
+            let bar = banner("checks.trouble", why).tone(Tone::Bad);
+            bar.button(again())
+        });
+        let none = runs.is_empty().then(|| {
+            let none = empty("No checks have run for this branch.");
+            why.say("checks", again(), none)
+        });
         let more = list_row("checks.all", "All runs")
             .leading(Icon::History.size(ICON_SMALL))
             .on_click(|_, w, cx| panel::open_tool("pipelines", w, cx));
-        let note = runs.is_empty().then(|| {
-            if reading {
-                return empty("Reading the checks…");
-            }
-            let hosted = facts.repos.iter().any(|r| r.hosted(cx));
-            let setup = facts
-                .repos
-                .iter()
-                .filter_map(|r| Some((r, r.setup(cx)?)))
-                .min_by_key(|(_, problem)| matches!(problem, Setup::NoRemote(_)))
-                .filter(|(_, problem)| !hosted || !matches!(problem, Setup::NoRemote(_)));
-            if let Some((repo, problem)) = setup {
-                let name = (facts.repos.len() > 1).then_some(repo.name.as_str());
-                return forge::setup_empty((repo.path.clone(), problem), name, "checks");
-            }
-            empty("No checks have run for this branch.")
-        });
         column()
             .id("checks")
             .test_support()
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
-            .children(note)
+            .children(told)
+            .children(none)
             .child(scroll(
                 "checks.runs",
                 column()

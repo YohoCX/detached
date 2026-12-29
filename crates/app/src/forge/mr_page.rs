@@ -22,7 +22,7 @@ use gpui_kit::{
 use kernel::activity::{Activity, Level};
 use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope};
 use kernel::forge;
-use kernel::resource::{Interest, Known};
+use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -179,24 +179,20 @@ impl MrPage {
             let detail = entity.read(cx);
             if detail.value.is_none() && detail.error.is_none() && this.mr.is_some() {
                 this.mr = None;
-                this.error = None;
                 this.refs = Refs::Unresolved;
                 this.merge = MergeWidget::default();
                 this.threads.clear();
                 (this.file, this.diff, this.draft) = (None, None, None);
             }
             if !detail.loading() {
-                let known = match detail.known() {
-                    Known::Is(d, None) => Ok((d.mr.clone(), d.threads.clone())),
-                    Known::Is(_, Some(e)) | Known::Failed(e) => Err(e.to_owned()),
-                    Known::Reading => return cx.notify(),
-                };
-                match known {
-                    Ok((mr, threads)) => this.set(mr, threads, cx),
-                    Err(err) if this.mr.is_none() || this.scope.is_connected() => {
-                        this.error = Some(err);
-                    }
-                    Err(_) => {}
+                let error = detail.error.clone();
+                if let Some(MrDetail { mr, threads }) =
+                    detail.value.clone().filter(|_| error.is_none())
+                {
+                    this.set(mr, threads, cx);
+                } else if error.is_some() && (this.mr.is_none() || this.scope.is_connected()) {
+                    this.error = error;
+                    this.resolve(cx);
                 }
             }
             cx.notify();
@@ -245,9 +241,7 @@ impl MrPage {
             (&old.base_sha, &old.start_sha, &old.head_sha)
                 != (&m.base_sha, &m.start_sha, &m.head_sha)
         });
-        let stale_refs = matches!(&self.refs, Refs::Failed(_))
-            || matches!(&self.refs, Refs::Ready(r) if r.moved);
-        if changed || stale_refs {
+        if changed {
             self.refs = Refs::Unresolved;
         }
         let old = mem::take(&mut self.threads);
@@ -273,6 +267,7 @@ impl MrPage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refs = Refs::Unresolved;
         if let Some(runs) = &self.pipelines {
             runs.update(cx, |runs, cx| runs.refresh(cx));
         }
@@ -471,7 +466,7 @@ impl MrPage {
 impl Render for MrPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = self.mr.as_ref().and(self.error.clone()).map(|why| {
-            let again = button("mr.retry", "Try again")
+            let again = button("mr.again", "Try again")
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
             banner("mr.stale", why).tone(Tone::Bad).button(again)
         });

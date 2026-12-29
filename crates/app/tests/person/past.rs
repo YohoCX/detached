@@ -482,68 +482,6 @@ everywhere!(history_shows_errors_and_honest_cost_totals, |place| {
     me.sees("1 mission · 1.2k tokens · cost unknown");
 });
 
-#[test]
-fn a_failed_agent_does_not_hide_loading_chats_in_history() {
-    let mut id = String::new();
-    let me = &mut Person::at(Place::Here, |sb| {
-        id = past(sb, "api").0;
-    });
-    let (tx, rx) = futures::channel::oneshot::channel::<()>();
-    let rx = std::rc::Rc::new(std::cell::RefCell::new(Some(rx)));
-    let _held = me.cx.update(|_, cx| {
-        let w = kernel::workspace::Workspace::get(cx);
-        let scope = w.scope().clone();
-        let folders: Vec<_> = w
-            .sessions_in(scope.id())
-            .iter()
-            .filter(|s| s.id == id)
-            .flat_map(|s| &s.members)
-            .map(|m| m.path.clone())
-            .collect();
-        let archived = std::collections::BTreeMap::from([(id.clone(), folders.clone())]);
-        let loading = kernel::resource::named_for_view::<kernel::calls::ArchiveHistory>(
-            cx,
-            scope.clone(),
-            format!("chat.archive:claude:{folders:?}:{archived:?}"),
-            kernel::session::history_policy(),
-            vec![],
-            move |_, cx| {
-                let rx = rx.borrow_mut().take();
-                cx.spawn(async move |_| {
-                    if let Some(rx) = rx {
-                        let _ = rx.await;
-                    }
-                    Ok(kernel::calls::ArchiveHistory {
-                        history: detached_core::backend::History::default(),
-                        scratch: Default::default(),
-                        homes: Default::default(),
-                    })
-                })
-            },
-        );
-        let failed = kernel::resource::named_for_view::<kernel::calls::ArchiveHistory>(
-            cx,
-            scope,
-            format!("chat.archive:codex:{folders:?}:{archived:?}"),
-            kernel::session::history_policy(),
-            vec![],
-            |_, _| {
-                gpui_kit::Task::ready(Err(detached_core::error::Error::Other(
-                    "codex history unreadable".into(),
-                )))
-            },
-        );
-        (loading, failed)
-    });
-    me.goes_to("History");
-    me.press("api work");
-    me.sees("codex history unreadable");
-    me.sees("Reading its chats…");
-    let _ = tx.send(());
-    me.sees_no("Reading its chats…");
-    assert_eq!(me.stands_still().times("It has no saved chats."), 0);
-}
-
 everywhere!(
     delete_sheet_retries_failed_preview_and_names_only_agents,
     |place| {

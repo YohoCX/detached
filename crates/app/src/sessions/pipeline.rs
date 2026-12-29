@@ -12,7 +12,7 @@ use kernel::workspace::Workspace;
 pub(super) enum Pipe {
     /// Not read at this commit, so nobody can say that it passed.
     Unread,
-    /// The forge could not be read at this commit.
+    /// Its server could not be read.
     Unknown,
     Failed,
     /// That of the merge request with this number.
@@ -39,8 +39,12 @@ pub(super) fn keep(path: &str, at: Pipe, cx: &mut App) -> bool {
     let Some((key, head)) = place(path, cx) else {
         return false;
     };
-    let new = (head, at);
     let seen = &mut cx.default_global::<Seen>().0;
+    // A server that is down takes away nothing it said of this commit before.
+    if at == Pipe::Unknown && seen.get(&key).is_some_and(|(of, _)| *of == head) {
+        return false;
+    }
+    let new = (head, at);
     seen.insert(key, new.clone()).as_ref() != Some(&new)
 }
 

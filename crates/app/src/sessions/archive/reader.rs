@@ -227,21 +227,16 @@ impl Archive {
             parts.push(pick_chat(all.clone(), open, cx));
         }
         let failed = errors(chats, cx);
-        let has_errors = !failed.is_empty();
+        let whole = failed.is_empty();
         parts.extend(failed);
-        if let Some(past) = &open.past {
-            parts.push(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(past.clone())
-                    .into_any_element(),
-            );
-        } else if chats.loading(cx) {
-            parts.push(empty("Reading its chats…").into_any_element());
-        } else if !has_errors {
-            parts.push(empty("It has no saved chats.").into_any_element());
-        }
+        parts.extend(match &open.past {
+            Some(past) => {
+                let past = div().flex_1().min_h_0().child(past.clone());
+                Some(past.into_any_element())
+            }
+            None if chats.loading(cx) => Some(empty("Reading its chats…").into_any_element()),
+            None => whole.then(|| empty("It has no saved chats.").into_any_element()),
+        });
         parts
     }
 
