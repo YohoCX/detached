@@ -7,8 +7,8 @@ use detached_core::api::SessionBase;
 use detached_core::sessions::acceptance::Row;
 use detached_core::types::MrFilter;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::forge::Listed;
 use kernel::resource::Interest;
@@ -67,7 +67,7 @@ impl Today {
         ];
         Self {
             field: cx.new(|cx| Field::new(window, cx)),
-            picks: AskPicks::default(),
+            picks: AskPicks::new(cx.focus_handle(), false),
             confirm: None,
             reviews: HashMap::new(),
             previews: HashMap::new(),
@@ -183,7 +183,8 @@ impl Today {
             .px(space::SM)
             .child(tiny("Needs you").faint())
             .child(tiny(needs.len().to_string()).faint());
-        column().gap(space::SM).child(head).children(cards)
+        let list = column().track_focus(self.picks.focus());
+        list.gap(space::SM).child(head).children(cards)
     }
 }
 

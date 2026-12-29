@@ -1,10 +1,9 @@
 //! The small window over other apps where an agent's ask is answered.
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, point, size,
+    AnyElement, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, size,
 };
 use kernel::waiting::{Kind, Waiting};
 use kit::basis::{Icon, row, small, tiny};
@@ -21,12 +20,6 @@ pub(super) struct AskWindow {
     shown: String,
     focus: FocusHandle,
     _waiting: Subscription,
-}
-
-impl Focusable for AskWindow {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
 }
 
 pub(super) fn is_ask(need: &Need) -> bool {
@@ -64,7 +57,7 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
                 cx.notify();
             });
             AskWindow {
-                picks: AskPicks::with_digits(),
+                picks: AskPicks::new(focus.clone(), true),
                 shown: key,
                 focus,
                 _waiting: waiting,

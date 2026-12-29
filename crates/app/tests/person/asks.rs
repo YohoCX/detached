@@ -432,3 +432,17 @@ everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
     let look = me.stands_still();
     assert!(look.answers("Clean containers"), "{}", look.describe());
 });
+
+#[test]
+fn enter_after_an_answer_on_home_begins_no_mission() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question");
+    me.goes_to("Home");
+    me.types("Half written");
+    me.press("In my own words");
+    me.types("Both");
+    me.key("enter");
+    me.sees("Nothing needs you");
+    me.key("enter");
+    me.stands_still();
+    me.comes_to("the draft has begun", |look| look.holds("Half written"));
+}

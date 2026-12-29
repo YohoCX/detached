@@ -6,9 +6,9 @@ use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
 use detached_core::sessions::MAIN;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item, Session};
@@ -50,19 +50,25 @@ impl Picked {
 }
 
 /// Unsent question answers held by a view while asks wait.
-#[derive(Default)]
 pub(crate) struct AskPicks {
     asks: HashMap<String, Vec<Picked>>,
+    /// Has the keyboard after an answer.
+    focus: FocusHandle,
     /// One card at a time shows here, and digits pick its options.
     digits: bool,
 }
 
 impl AskPicks {
-    pub(crate) fn with_digits() -> Self {
+    pub(crate) fn new(focus: FocusHandle, digits: bool) -> Self {
         Self {
-            digits: true,
-            ..Self::default()
+            asks: HashMap::new(),
+            focus,
+            digits,
         }
+    }
+
+    pub(crate) fn focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
     pub(crate) fn retain_waiting(&mut self, cx: &App) {
@@ -86,7 +92,7 @@ impl AskPicks {
         }
     }
 
-    fn own_words<V: Focusable>(
+    fn own_words<V: 'static>(
         &mut self,
         ask: &str,
         at: (usize, bool),
@@ -111,7 +117,7 @@ impl AskPicks {
                         if let Some(entry) = Waiting::get(cx).ask(&id).cloned()
                             && get(this).send(&entry, cx)
                         {
-                            window.focus(&this.focus_handle(cx), cx);
+                            window.focus(&get(this).focus, cx);
                         }
                     }
                     _ => {}
@@ -252,14 +258,14 @@ fn answer_entry(entry: &Entry, answer: Answer, cx: &mut App) {
 }
 
 /// The second click of a double one would fall on the ask that comes next: it does nothing.
-fn answers<V: Focusable>(button: Button, entry: &Entry, answer: Answer, cx: &Context<V>) -> Button {
-    let entry = entry.clone();
-    button.on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+fn answers(button: Button, entry: &Entry, answer: Answer, picks: &AskPicks) -> Button {
+    let (entry, focus) = (entry.clone(), picks.focus.clone());
+    button.on_click(move |click, window, cx| {
         if click.click_count() < 2 {
             answer_entry(&entry, answer, cx);
-            window.focus(&this.focus_handle(cx), cx);
+            window.focus(&focus, cx);
         }
-    }))
+    })
 }
 
 /// What is asked, in the words of its card.
@@ -312,7 +318,7 @@ fn asker(entry: &Entry, session: &Entity<Session>, cx: &App) -> String {
         .unwrap_or_else(|| crate::chat::label(&entry.repo, cx))
 }
 
-pub(crate) fn ask_card<V: Focusable>(
+pub(crate) fn ask_card<V: 'static>(
     slot: (&'static str, usize),
     card_id: SharedString,
     entry: &Entry,
@@ -352,7 +358,7 @@ pub(crate) fn ask_card<V: Focusable>(
     let given = crate::chat::is_answered(session.entity_id(), id, cx);
     let act = |name: &str, label: &'static str, answer| {
         let id = SharedString::from(format!("{prefix}.{name}.{i}"));
-        answers(button(id, label).busy(given), entry, answer, cx)
+        answers(button(id, label).busy(given), entry, answer, picks)
     };
     let yes = said
         .yes
@@ -370,7 +376,7 @@ pub(crate) fn ask_card<V: Focusable>(
     )
 }
 
-fn question_card<V: Focusable>(
+fn question_card<V: 'static>(
     mut card: Ask,
     slot: (&'static str, usize),
     asked: (&str, &Entry, &[Question]),
@@ -407,18 +413,19 @@ fn question_card<V: Focusable>(
     .busy(given)
     .grey((!ready).then_some("Answer every question first"))
     .on_click(cx.listener(move |this, _, window, cx| {
-        if get(this).send(&answered, cx) {
-            window.focus(&this.focus_handle(cx), cx);
+        let picks = get(this);
+        if picks.send(&answered, cx) {
+            window.focus(&picks.focus, cx);
         }
     }));
     let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip")
         .quiet()
         .busy(given);
     card.answer(send)
-        .answer(answers(skip, entry, Answer::Rejected, cx))
+        .answer(answers(skip, entry, Answer::Rejected, picks))
 }
 
-fn choices<V: Focusable>(
+fn choices<V: 'static>(
     slot: (&'static str, usize),
     at: (&str, usize, bool),
     question: &Question,

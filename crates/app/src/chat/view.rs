@@ -164,6 +164,7 @@ impl ChatView {
         if local {
             agents.update(cx, |a, cx| a.ensure_loaded(cx));
         }
+        let keys = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
         let subscriptions = Self::subscriptions(&session, &agents, &input, local, window, cx);
         if local {
             session.update(cx, |s, cx| s.check_trust(cx));
@@ -213,7 +214,7 @@ impl ChatView {
             picked: HashMap::new(),
             pages: HashMap::new(),
             waiting_ask: None,
-            waiting_picks: AskPicks::with_digits(),
+            waiting_picks: AskPicks::new(keys, true),
             telling: None,
             changed_files: HashSet::new(),
             past,
