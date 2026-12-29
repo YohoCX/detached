@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use detached_core::error::Result;
 use detached_core::sessions::tasks::{Edit, List, State, Task};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
@@ -12,11 +13,12 @@ use kernel::resource::Interest;
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
+use kernel::{activity, ui_state};
 use kit::Tone;
 use kit::basis::{Icon, brings, row, small, spinner_in};
 use kit::controls::{
     Button, FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
-    icon_button, item, mark, menu,
+    go_on, icon_button, item, mark, menu,
 };
 use kit::patterns::{ListRow, Section, list_row, movable, section};
 use kit::tokens::{ICON_SMALL, space};
@@ -33,6 +35,28 @@ enum Writes {
     Tell(u32),
 }
 
+/// What is being written; it stays under its key until its machine has it.
+struct Writing {
+    what: Writes,
+    key: String,
+    field: Entity<FieldState>,
+    saving: bool,
+    _events: Subscription,
+}
+
+impl Writing {
+    fn words(&self, cx: &App) -> String {
+        self.field.read(cx).value().trim().to_owned()
+    }
+
+    fn keep(&self, cx: &mut App) {
+        match self.words(cx) {
+            words if words.is_empty() => ui_state::remove(&self.key, cx),
+            words => ui_state::set(&self.key, words, cx),
+        }
+    }
+}
+
 /// The task of a mission whose answer is written as soon as that mission shows.
 struct Answers(ScopeId, String, u32);
 
@@ -46,7 +70,7 @@ pub(super) struct Tasks {
     of: ScopeId,
     mission: String,
     all: Interest<All>,
-    field: Option<(Writes, Entity<FieldState>, Subscription)>,
+    field: Option<Writing>,
     /// The field has just opened and is to be brought into view.
     opened: bool,
     /// Whether every task shows past the summary limit.
@@ -59,10 +83,14 @@ fn watch(cx: &mut Context<Mission>) -> Interest<All> {
 }
 
 fn edit(edit: Edit, cx: &mut App) {
+    let done = write(edit, cx);
+    super::acts::report(done, cx);
+}
+
+fn write(edit: Edit, cx: &mut App) -> gpui_kit::Task<Result<()>> {
     let w = Workspace::get(cx);
     let (scope, session) = (w.scope().clone(), w.session_id().to_owned());
-    let done = tasks::edit(cx, scope, session, edit);
-    super::acts::report(done, cx);
+    tasks::edit(cx, scope, session, edit)
 }
 
 impl Tasks {
@@ -104,18 +132,38 @@ impl Tasks {
             Writes::Add => "What else is there to do?",
             Writes::Tell(_) => "What should its agent know?",
         };
-        let state = cx.new(|cx| FieldState::new(window, cx).placeholder(hint));
-        state.update(cx, |field, cx| field.focus(window, cx));
-        let events = cx.subscribe_in(
-            &state,
+        let task = match what {
+            Writes::Add => "add".to_owned(),
+            Writes::Tell(id) => id.to_string(),
+        };
+        let key = self.of.ui_key("mission.words", &[&self.mission, &task]);
+        let words: String = ui_state::get(&key, cx).unwrap_or_default();
+        let field = cx.new(|cx| {
+            let field = FieldState::new(window, cx).placeholder(hint);
+            field.default_value(words)
+        });
+        go_on(&field, window, cx);
+        let _events = cx.subscribe_in(
+            &field,
             window,
             |this: &mut Mission, _, e, window, cx| match e {
+                FieldEvent::Change => {
+                    if let Some(writing) = &this.tasks.field {
+                        writing.keep(cx);
+                    }
+                }
                 FieldEvent::PressEnter { .. } => this.tasks.save(window, cx),
                 FieldEvent::Blur => this.tasks.leave(cx),
                 _ => {}
             },
         );
-        self.field = Some((what, state, events));
+        self.field = Some(Writing {
+            what,
+            key,
+            field,
+            saving: false,
+            _events,
+        });
         self.opened = true;
         cx.notify();
     }
@@ -135,8 +183,10 @@ impl Tasks {
     /// Words begun for the same task stay.
     pub fn tell(&mut self, id: u32, window: &mut Window, cx: &mut Context<Mission>) {
         match &self.field {
-            Some((what, state, _)) if *what == Writes::Tell(id) => {
-                state.update(cx, |field, cx| field.focus(window, cx));
+            Some(writing) if writing.what == Writes::Tell(id) => {
+                writing
+                    .field
+                    .update(cx, |field, cx| field.focus(window, cx));
                 self.opened = true;
                 cx.notify();
             }
@@ -146,35 +196,49 @@ impl Tasks {
 
     /// Saves what is written; after a new task the field stays for one more.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Mission>) {
-        let Some((what, state, _)) = &self.field else {
+        let Some(writing) = self.field.as_mut().filter(|writing| !writing.saving) else {
             return;
         };
-        let words = state.read(cx).value().trim().to_owned();
+        cx.notify();
+        let words = writing.words(cx);
         if words.is_empty() {
             self.field = None;
-            cx.notify();
             return;
         }
-        match *what {
-            Writes::Add => {
-                state.update(cx, |field, cx| field.set_value("", window, cx));
-                edit(Edit::add(words, State::Next), cx);
-            }
-            Writes::Tell(id) => {
-                self.field = None;
-                edit(Edit::tell(id, words), cx);
-            }
-        }
-        cx.notify();
+        writing.saving = true;
+        let (what, key) = (writing.what, writing.key.clone());
+        let done = match what {
+            Writes::Add => write(Edit::add(words, State::Next), cx),
+            Writes::Tell(id) => write(Edit::tell(id, words), cx),
+        };
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let done = done.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                cx.notify();
+                if done.is_ok() {
+                    ui_state::remove(&key, cx);
+                }
+                let writing = this.tasks.field.as_mut().filter(|w| w.key == key);
+                if let Some(writing) = writing {
+                    writing.saving = false;
+                    match (&done, what) {
+                        (Err(_), _) => {}
+                        (_, Writes::Add) => writing
+                            .field
+                            .update(cx, |field, cx| field.set_value("", window, cx)),
+                        (_, Writes::Tell(_)) => this.tasks.field = None,
+                    }
+                }
+                if let Err(e) = done {
+                    activity::say(e.to_string(), true, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn leave(&mut self, cx: &mut Context<Mission>) {
-        let empty = |state: &Entity<FieldState>| state.read(cx).value().trim().is_empty();
-        if self
-            .field
-            .as_ref()
-            .is_some_and(|(_, state, _)| empty(state))
-        {
+        if (self.field.as_ref()).is_some_and(|writing| writing.words(cx).is_empty()) {
             self.field = None;
             cx.notify();
         }
@@ -188,12 +252,13 @@ impl Tasks {
 
     fn line(&mut self, scroll: &ScrollHandle) -> Option<AnyElement> {
         let opened = std::mem::take(&mut self.opened);
-        let (_, state, _) = self.field.as_ref()?;
+        let writing = self.field.as_ref()?;
+        let words = field("mission.tasks.field", &writing.field, "A task").disabled(writing.saving);
         let line = div()
             .relative()
             .px(space::SM)
             .py(space::XS)
-            .child(field("mission.tasks.field", state, "A task"))
+            .child(words)
             .children(opened.then(|| brings(scroll.clone(), whole)));
         Some(line.into_any_element())
     }
@@ -205,7 +270,7 @@ impl Tasks {
     }
 
     fn answers(&self, cx: &App) -> Option<u32> {
-        let Some((Writes::Tell(id), ..)) = self.field else {
+        let Writes::Tell(id) = self.field.as_ref()?.what else {
             return None;
         };
         let task = self.list(cx)?.tasks.iter().find(|t| t.id == id)?;
@@ -243,9 +308,9 @@ impl Tasks {
         };
         let has_more = !self.expanded && picked.len() < total;
         // The field stands under what was pressed: the head, or a task.
-        let under = self.field.as_ref().map(|(what, ..)| match what {
+        let under = self.field.as_ref().map(|writing| match writing.what {
             Writes::Add => 0,
-            Writes::Tell(id) => (picked.iter().position(|t| t.id == *id)).map_or(0, |at| at + 1),
+            Writes::Tell(id) => (picked.iter().position(|t| t.id == id)).map_or(0, |at| at + 1),
         });
         let mut rows: Vec<_> = picked
             .into_iter()
