@@ -331,7 +331,9 @@ impl Repositories {
                     continue;
                 }
                 repo_count += 1;
-                rows.push(removed_row(r, Workspace::get(cx).scope().id().is_local()));
+                let w = Workspace::get(cx);
+                let local = w.scope().id().is_local();
+                rows.push(menus::removed_row(r, local, w.excluded_missing(&r.path)));
                 continue;
             }
             let (matched, wt_hit) = matches_find(&group.name, r, find);
@@ -504,19 +506,6 @@ fn badge_cell(
 /// A row keeps its open menu when others come or go over it.
 fn row_id(path: &str) -> SharedString {
     format!("repository:{path}").into()
-}
-
-fn removed_row(row: &Row, local: bool) -> ListRow {
-    let path = row.path.clone();
-    list_row(row_id(&row.path), row.name.clone())
-        .tone(Tone::Dim)
-        .tip(path.clone())
-        .aside(crate::util::shown_path(&path, local))
-        .action(
-            button("put-back", "Put back")
-                .quiet()
-                .on_click(move |_, _, cx| menus::put_back(path.clone(), cx)),
-        )
 }
 
 fn repository_row(

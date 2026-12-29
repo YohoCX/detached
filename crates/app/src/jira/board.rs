@@ -256,6 +256,7 @@ impl JiraView {
                             this.board.only_mine = false;
                             this.board.assignee_filter = None;
                             this.board.type_filter = None;
+                            this.board.focus.focus(w, cx);
                             cx.notify();
                         }),
                     ))

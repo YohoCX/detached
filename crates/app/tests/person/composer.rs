@@ -677,3 +677,40 @@ fn composer_suggestions_leave_queued_edits_and_moved_carets_alone() {
     me.sees_no("Edit queued message");
     me.finds_written("@paym");
 }
+
+everywhere!(
+    clicking_another_queued_message_saves_the_open_edit,
+    |place| {
+        let me = &mut begins_to(
+            place,
+            "Retry payments\nfake: say Payments wait; wait gate",
+            "{}",
+        );
+        me.sees("Payments wait");
+        me.types("First queued");
+        me.key("enter");
+        me.sees("First queued");
+        me.types("Second queued");
+        me.key("enter");
+        me.sees("Second queued");
+
+        me.press("First queued");
+        me.sees("Edit queued message");
+        me.types(" edited");
+        me.press("Second queued");
+        me.sees("First queued edited");
+        me.finds_written("Second queued");
+
+        me.key("secondary-a");
+        me.key("backspace");
+        me.press("First queued edited");
+        me.sees("Write a prompt or attach a file.");
+        me.sees("Edit queued message");
+        me.key("escape");
+        me.sees_no("Edit queued message");
+
+        std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+        me.hears("said First queued edited");
+        me.hears("said Second queued");
+    }
+);

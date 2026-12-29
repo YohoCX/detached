@@ -573,3 +573,33 @@ fn settings_are_read_while_a_change_goes_to_the_disk() {
         })
         .unwrap();
 }
+
+#[test]
+fn removing_a_folder_prunes_exclusions_no_remaining_folder_covers() {
+    let sb = crate::git::testutil::Sandbox::new();
+    let [a, b, sub] = ["one/a", "two/b", "one/sub/c"].map(|p| sb.path(p));
+    for repo in [&a, &b, &sub] {
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+    }
+    let s = |p: &Path| p.display().to_string();
+    let one = s(&sb.path("one"));
+    let two = s(&sb.path("two"));
+    let one_sub = s(&sb.path("one/sub"));
+    let (ws, _) = sb.state.add_folder_in(None, one.clone(), false).unwrap();
+    sb.state.add_folder(Some(ws.clone()), two.clone()).unwrap();
+    sb.state
+        .add_folder(Some(ws.clone()), one_sub.clone())
+        .unwrap();
+    sb.state.exclude_repo(ws.clone(), s(&a)).unwrap();
+    sb.state.exclude_repo(ws.clone(), s(&b)).unwrap();
+    sb.state.exclude_repo(ws.clone(), s(&sub)).unwrap();
+
+    sb.state.remove_folder(ws.clone(), one).unwrap();
+    let excluded = &sb.state.get_settings().workspaces[0].excluded_repos;
+    assert!(!excluded.contains(&s(&a)), "uncovered exclusion remained");
+    assert!(excluded.contains(&s(&b)), "other folder exclusion dropped");
+    assert!(
+        excluded.contains(&s(&sub)),
+        "exclusion still covered by sub-folder dropped"
+    );
+}

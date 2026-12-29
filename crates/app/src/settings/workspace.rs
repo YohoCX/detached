@@ -191,14 +191,27 @@ impl Render for Page {
             .map(|(n, (ws, path))| {
                 let (of, scope) = (ws.id.clone(), scope.clone());
                 let to = path.clone();
-                let back = button("restore", "Put back")
+                let target = ScopeId {
+                    machine: scope.id().machine.clone(),
+                    workspace: ws.id.clone(),
+                };
+                let missing = w.excluded_missing_in(&target, path);
+                let label = if missing { "Forget" } else { "Put back" };
+                let back = button("restore", label)
+                    .when(missing, |b| b.quiet())
                     .grey(off)
                     .on_click(move |_, _, cx| {
                         let (workspace, path) = (of.clone(), to.clone());
                         edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
                     });
+                let about = match (all.len() > 1, missing) {
+                    (true, true) => Some(format!("{} · Not on disk", ws.name)),
+                    (true, false) => Some(ws.name.clone()),
+                    (false, true) => Some("Not on disk".into()),
+                    (false, false) => None,
+                };
                 setting(("settings.excluded", n), shown_path(path, local))
-                    .when(all.len() > 1, |row| row.about(ws.name.clone()))
+                    .when_some(about, |row, about| row.about(about))
                     .control(back)
             })
             .collect();

@@ -4,15 +4,18 @@ use std::collections::HashMap;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{CompareBase, FileChange};
-use gpui_kit::{App, ElementId, Entity, Global, Window, prelude::FluentBuilder};
+use gpui_kit::{App, ElementId, Entity, FocusHandle, Global, Window, prelude::FluentBuilder};
 
-use super::api::{DiffDoc, Side};
+use super::api::{DiffDoc, Side, history_item, path_items};
 use super::content::file_input;
+use crate::keymap::act_item;
+use crate::panel;
 use crate::util::{Status, base_name, dir_name, status_of, tone, word};
 use kernel::calls::{Scope, ScopeId};
-use kernel::doc::Doc;
+use kernel::doc::{Doc, Location};
 use kernel::resource::{self, On, Policy, Resource};
 use kernel::workspace::Workspace;
+use kit::controls::{Menu, item, menu};
 use kit::patterns::{ListRow, list_row};
 
 /// Around the tool; Show Diff takes the selected change while focus is inside.
@@ -126,4 +129,33 @@ pub(crate) fn changed_row(id: impl Into<ElementId>, change: &FileChange) -> List
         .when(status != Status::Modified, |row| {
             row.aside(word(status)).aside_tone(tone(status))
         })
+}
+
+/// What can be done with a changed file; `text` has the diff's keyboard when it is in sight.
+pub(crate) fn changed_menu(
+    doc: &DiffDoc,
+    change: &FileChange,
+    text: Option<FocusHandle>,
+    cx: &App,
+) -> Menu {
+    let deleted = status_of(change) == Status::Deleted;
+    let at = Location {
+        repo: doc.repo.clone(),
+        rev: None,
+        path: doc.path.clone(),
+        line: None,
+        doc: None,
+    };
+    let edit = item("edit", "Edit")
+        .grey(deleted.then_some("The file is deleted"))
+        .on_click(move |window, cx| panel::open_doc(Doc::File(at.clone()), window, cx));
+    let find = text.map(|text| {
+        act_item("find.here", "Find in the diff", cx)
+            .on_click(move |window, cx| kit::find::open_at(text.clone(), window, cx))
+    });
+    let all = find.into_iter().fold(menu().item(edit), Menu::item);
+    let all = all.item(history_item(&doc.repo, &doc.path)).line();
+    let full = crate::util::checkout_path(&doc.repo, &doc.path);
+    let reveal = !deleted && doc.right == Side::Worktree;
+    path_items(all, Some(&doc.path), &full, reveal, cx)
 }

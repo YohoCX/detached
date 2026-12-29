@@ -183,14 +183,37 @@ impl Workspace {
         sessions: Vec<Workset>,
         cx: &mut Context<Self>,
     ) {
+        self.project_listing(
+            scope,
+            crate::remote::Listing {
+                repos,
+                aliases,
+                sessions,
+                missing_excluded: HashSet::new(),
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn project_listing(
+        &mut self,
+        scope: Scope,
+        listing: crate::remote::Listing,
+        cx: &mut Context<Self>,
+    ) {
         let id = scope.id().clone();
         if id.is_local() {
             return;
         }
+        let list = RepoList {
+            repos: listing.repos,
+            aliases: listing.aliases,
+            missing_excluded: listing.missing_excluded,
+        };
         let moved = self.sources.update(cx, |s, cx| {
             let source = s.ensure(scope.clone());
             source.scope = scope;
-            let moved = source.apply_listing(RepoList { repos, aliases }, Some(sessions), true, cx);
+            let moved = source.apply_listing(list, Some(listing.sessions), true, cx);
             cx.notify();
             moved
         });

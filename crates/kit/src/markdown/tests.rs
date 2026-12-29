@@ -596,6 +596,71 @@ fn a_page_not_drawn_yet_opens_at_a_line(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_heading_link_waits_for_a_long_page_to_finish_loading(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let text = format!(
+        "[Jump](#middle)\n\n{}## Middle\n\n{}",
+        "one\ntwo\n\n".repeat(2 * PIECE),
+        "three\nfour\n\n".repeat(200),
+    );
+    let options = Options {
+        page: true,
+        ..Options::default()
+    };
+    let md = cx.new(|cx| Markdown::new(text.clone(), options, cx));
+    let view = md.clone();
+    let mut window = stage(cx, move |_, _| view.clone());
+    window.run_until_parked();
+    assert!(md.read_with(&window, |m, _| m.preparing.is_none() && !m.rest.is_empty()));
+    md.update(&mut window, |m, cx| m.go_to("middle", cx));
+    assert_eq!(
+        md.read_with(&window, |m, _| m.sought_heading.clone()),
+        Some("middle".into())
+    );
+    for _ in 0..40 {
+        window.run_until_parked();
+        window.update(|w, cx| w.render_frame(cx));
+        if md.read_with(&window, |m, _| m.rest.is_empty()) {
+            break;
+        }
+    }
+    window.run_until_parked();
+    window.update(|w, cx| w.render_frame(cx));
+    assert!(md.read_with(&window, |m, _| {
+        m.rest.is_empty() && m.sought_heading.is_none()
+    }));
+    let expected = heading(&text, "middle").unwrap().0;
+    let top = |m: &Markdown, cx: &App| m.state.read(cx).list_state().logical_scroll_top().item_ix;
+    assert_eq!(md.read_with(&window, top), expected);
+
+    // An anchor that never appears clears once loading ends.
+    let md2 = cx.new(|cx| {
+        Markdown::new(
+            text,
+            Options {
+                page: true,
+                ..Options::default()
+            },
+            cx,
+        )
+    });
+    md2.update(cx, |m, cx| m.go_to("nowhere", cx));
+    let view2 = md2.clone();
+    let mut window2 = stage(cx, move |_, _| view2.clone());
+    for _ in 0..40 {
+        window2.run_until_parked();
+        window2.update(|w, cx| w.render_frame(cx));
+        if md2.read_with(&window2, |m, _| m.preparing.is_none() && m.rest.is_empty()) {
+            break;
+        }
+    }
+    window2.run_until_parked();
+    window2.update(|w, cx| w.render_frame(cx));
+    assert!(md2.read_with(&window2, |m, _| m.sought_heading.is_none()));
+}
+
+#[gpui_kit::test]
 fn a_wide_table_keeps_its_words_whole_and_scrolls_sideways(cx: &mut TestAppContext) {
     let words =
         "service | customer_notification_preferences | 2026-12-26 | international_settlement";

@@ -7,7 +7,9 @@ use gpui_kit::{AnyView, App, FocusHandle, Global, WeakEntity, Window};
 
 pub use detached_core::types::Side;
 
-pub(crate) use super::changes::{Compared, FIND, changed_row, compared, select_change};
+pub(crate) use super::changes::{
+    Compared, FIND, changed_menu, changed_row, compared, select_change,
+};
 pub(crate) use super::content::format as image_format;
 pub use super::diff::DiffView;
 pub use super::markdown::web::ImageFetch;

@@ -108,6 +108,23 @@ impl State {
         self.mode
     }
 
+    /// `Side::Old` when the diff has no new-side lines, otherwise `Side::New`.
+    pub fn default_side(&self) -> Side {
+        match self.file.side(Side::New).lines.is_empty() {
+            true => Side::Old,
+            false => Side::New,
+        }
+    }
+
+    /// Whether `line` appears on its side of the diff.
+    pub fn has_line(&self, line: Line) -> bool {
+        self.file
+            .side(line.side)
+            .lines
+            .binary_search_by_key(&line.number, |l| l.number)
+            .is_ok()
+    }
+
     /// Shows another file from its top. Its colors come a little later.
     pub fn set_file(&mut self, file: File, cx: &mut Context<Self>) {
         self.clear_selection(cx);
@@ -280,10 +297,7 @@ impl State {
     fn side(&self, cx: &App) -> Side {
         let lines = self.lines.map(|(_, to)| to.side);
         let side = lines.or_else(|| selected_bytes(&self.text, cx).map(|(side, _)| side));
-        side.unwrap_or(match self.file.side(Side::New).lines.is_empty() {
-            true => Side::Old,
-            false => Side::New,
-        })
+        side.unwrap_or_else(|| self.default_side())
     }
 
     /// Moves the end of the selection to the next line up or down.

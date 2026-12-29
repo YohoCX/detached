@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use detached_core::adapters::testutil::{Fixture, Member};
-use detached_core::adapters::{self, ANTIGRAVITY, BLOCK, CODEX, Config};
+use detached_core::adapters::{self, ANTIGRAVITY, BLOCK, CODEX, Config, CouncilStart};
 use detached_core::backend::Limit;
 use kernel::agents::Agents;
 use serde_json::{Value, json};
@@ -487,3 +487,33 @@ fn agent_details_show_scanning_and_custom_path_instead_of_not_on_path() {
     });
     assert_eq!(me.stands_still().times("codex is not on the path"), 0);
 }
+
+everywhere!(
+    a_chat_awaiting_a_worker_does_not_offer_another_agent,
+    |place| {
+        let me = &mut begins_over(place, WORDS, "{}", |sb, _| {
+            common::codex(sb);
+            sb.state
+                .change_block(BLOCK, |c: &mut Config| c.council = CouncilStart::Free)
+                .unwrap();
+        });
+        me.hears("Payments wait");
+        let act = json!({
+            "action": "work",
+            "args": {"brief": "fake: say Working; wait worker-gate; say Done"}
+        })
+        .to_string()
+        .replace(';', "\\u003b");
+        me.says(&format!("Split\nfake: act {act}; limited-until 4070908800"));
+        me.sees("Claude's limit is out until ");
+        me.sees_no("Go on with Codex");
+        me.press("Default model");
+        me.cannot_as("Agent", "Can be changed once it is done");
+        me.key("escape");
+
+        std::fs::write(me.sb.path("claude/worker-gate"), "").unwrap();
+        me.sees("Go on with Codex");
+        me.press("Go on with Codex");
+        me.sees("Went on with Codex");
+    }
+);

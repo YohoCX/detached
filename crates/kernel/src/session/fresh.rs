@@ -38,7 +38,9 @@ impl Session {
             && self.who.can.contains(&"track")
             && self.can_swap()
             && Settings::get(cx).block(memory::FRESH_START) == Some(true);
-        let Some(id) = (self.id.clone()).filter(|id| on && !inbox::awaited(cx, id)) else {
+        let Some(id) =
+            (self.id.clone()).filter(|id| on && !inbox::awaited(cx, &self.workspace, id))
+        else {
             return false;
         };
         self.renewal.fresh = Some(Fresh {
@@ -56,7 +58,7 @@ impl Session {
             && !self.finishing
             && !self.is_worker()
             && match &self.id {
-                Some(id) => !inbox::awaited(cx, id),
+                Some(id) => !inbox::awaited(cx, &self.workspace, id),
                 None => matches!(self.state, State::Ended(End::Failed(_) | End::Crashed(_))),
             }
     }
