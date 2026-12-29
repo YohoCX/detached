@@ -6,7 +6,6 @@ crates/core/src/council/run.rs src 926
 crates/core/src/plugins/git.rs src 1149
 crates/core/src/plugins/mcp.rs src 1217
 crates/core/src/store.rs src 1291
-crates/core/src/tracker.rs src 1072
 crates/kernel/src/plugins.rs src 1470
 crates/kernel/src/pty.rs src 1236
 crates/kernel/src/remote/devices.rs src 958
