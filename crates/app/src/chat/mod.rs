@@ -25,7 +25,7 @@ use crate::shell::popups::alerts;
 
 fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "chat", tabs::ChatDocs);
-    dock::register_live_work(cx, "chat", live);
+    dock::register_live_work(cx, "chat", tabs::live_in);
     register_chat_visibility(cx, visibility);
     cx.set_global(crate::notices::ChatBack(open::bring_back));
 }

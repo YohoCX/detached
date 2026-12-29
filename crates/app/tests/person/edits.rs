@@ -488,3 +488,87 @@ everywhere!(
         holds(me, "notes.txt", "My one\n");
     }
 );
+
+#[test]
+fn quitting_names_running_processes_once_and_asks_about_ops_and_terminals() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        crate::windows::three(sb);
+        let api = sb.path("repos/api");
+        let def = detached_core::processes::Definition {
+            name: "serve".into(),
+            command: crate::processes::SERVES.into(),
+            ..Default::default()
+        };
+        detached_core::processes::save(&sb.state, &api, &def).unwrap();
+    });
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    me.goes_to_the_window_of("Default");
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Processes");
+    me.press("Start");
+    me.sees("Running");
+    me.cx.update(|_, cx| detached_app::dock::quit(cx));
+    me.sees("Quit Detached and stop live work?");
+    assert_eq!(me.stands_still().times("Process: serve"), 1);
+    me.press("Cancel");
+    me.press("Stop");
+    me.sees_no("Running");
+
+    let (go, held) = mpsc::channel::<()>();
+    let op = me.cx.update(|_, cx| {
+        kernel::activity::Activity::global(cx).update(cx, |a, cx| {
+            a.run_op("api", "Clone", move |_, _, _| _ = held.recv(), cx)
+        })
+    });
+    me.key("secondary-2");
+    me.sees_no("Clone");
+    me.cx.update(|_, cx| detached_app::dock::quit(cx));
+    me.sees("Quit Detached and stop live work?");
+    me.sees("Clone");
+    me.press("Cancel");
+    me.key("secondary-2");
+    drop(go);
+    me.cx.foreground_executor().block_test(op);
+
+    #[cfg(unix)]
+    {
+        me.goes_to_the_window_of("Other");
+        me.closes_the_window();
+        me.goes_to_the_window_of("Default");
+        me.press("Terminal");
+        me.types(&crate::terminals::says_42("ok"));
+        me.key("enter");
+        me.sees("ok-42");
+        me.cx.update(|_, cx| detached_app::dock::quit(cx));
+        assert_eq!(
+            me.stands_still().times("Quit Detached and stop live work?"),
+            0
+        );
+        me.press_tab("api");
+        me.types("sleep 60");
+        me.key("enter");
+        me.press_tab("sleep");
+        assert!(
+            !me.cx.simulate_close(),
+            "last window closed with sleep running"
+        );
+        me.sees("Close the last window with work in progress?");
+        me.sees("sleep");
+        me.press("Cancel");
+        // Hide the terminal panel so the Quit sheet is the only text naming `sleep`.
+        me.press("Terminal");
+        me.key("secondary-shift-n");
+        me.is_taken_to("Other");
+        me.goes_to_the_window_of("Default");
+        me.cx.update(|_, cx| detached_app::dock::quit(cx));
+        me.sees("Quit Detached and stop live work?");
+        assert_eq!(me.stands_still().times("sleep"), 1);
+        me.press("Cancel");
+        me.press("Terminal");
+        me.press_tab("sleep");
+        me.key("ctrl-c");
+        me.press_tab("api");
+    }
+}

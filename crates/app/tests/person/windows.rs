@@ -610,3 +610,85 @@ fn a_window_opened_on_another_machine_still_knows_this_computer() {
     });
     host.quit();
 }
+
+#[test]
+fn deleting_a_workspace_or_machine_asks_about_unsaved_files_and_live_work() {
+    let mut me = two();
+    me.key("secondary-p");
+    me.types("plan");
+    me.press_line("plan.txt");
+    me.press("Edit");
+    me.key("secondary-up");
+    me.types("MINE ");
+    me.finds_written("MINE The plan");
+    begins(&mut me, "Work in web\nfake: wait gate; say Web done");
+    me.sees("Working 1");
+    let plan = me.sb.path("web/plan.txt");
+    let original = std::fs::read_to_string(&plan).unwrap();
+
+    me.goes_to_the_window_of("Default");
+    let ask_delete = |me: &mut Person| {
+        me.key("secondary-o");
+        me.types("Other");
+        me.menu_of("Other");
+        me.tries("Delete…");
+        me.press("Delete");
+    };
+    ask_delete(&mut me);
+    me.sees("Save changes before closing?");
+    me.sees("plan.txt");
+    me.press("Cancel");
+    assert_eq!(me.cx.windows().len(), 2);
+    assert_eq!(std::fs::read_to_string(&plan).unwrap(), original);
+
+    ask_delete(&mut me);
+    me.sees("Save changes before closing?");
+    me.press_by("Cancel", "Save");
+    me.comes_to("plan.txt is not saved", |_| {
+        std::fs::read_to_string(&plan).unwrap().starts_with("MINE ")
+    });
+    me.sees("Work in web");
+    me.press("Cancel");
+    assert_eq!(me.cx.windows().len(), 2);
+
+    ask_delete(&mut me);
+    me.sees("Work in web");
+    me.press_by("Cancel", "Delete");
+    let windows = me.cx.clone();
+    me.comes_to("Other's window did not close", |_| {
+        windows.windows().len() == 1
+    });
+    drop(me);
+
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "plan.txt", "Remote plan\n", "Plan");
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("plan.txt");
+    me.press("Edit");
+    me.types("MINE ");
+    me.finds_written("MINE Remote");
+    let remote_plan = me.sb.path("repos/api/plan.txt");
+    me.goes_to("Machines");
+    me.press("Disconnect…");
+    me.press_by("Cancel", "Disconnect");
+    me.sees("Save changes before closing?");
+    me.sees("plan.txt");
+    me.press("Cancel");
+    me.sees("Disconnect…");
+    assert_eq!(
+        std::fs::read_to_string(&remote_plan).unwrap(),
+        "Remote plan\n"
+    );
+    me.press("Disconnect…");
+    me.press_by("Cancel", "Disconnect");
+    me.sees("Save changes before closing?");
+    me.press_by("Cancel", "Save");
+    me.sees_no("Disconnect…");
+    assert_eq!(
+        std::fs::read_to_string(&remote_plan).unwrap(),
+        "MINE Remote plan\n"
+    );
+}

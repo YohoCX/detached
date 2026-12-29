@@ -53,6 +53,8 @@ pub(crate) use controls::{
 use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
 fn register_hosts(cx: &mut App) {
+    use dock::{HostView, ShellHost};
+
     actions::set_gate(cx, |w, cx| actions::GateState {
         covered: window::covered(w, cx),
         tour: crate::tour::runs(w, cx),
@@ -63,10 +65,9 @@ fn register_hosts(cx: &mut App) {
     window::register_controls(cx, window::Controls { enter_session });
     dock::register_shell_host(
         cx,
-        dock::ShellHost {
+        ShellHost {
             enter_session,
             active_view: |cx| {
-                use dock::HostView;
                 window::active_view(cx).map(|v| match v {
                     ShellView::Overview => HostView::Overview,
                     ShellView::Session => HostView::Session,
@@ -74,6 +75,12 @@ fn register_hosts(cx: &mut App) {
                 })
             },
             main_window: window::main_window,
+            show: |cx| {
+                let shown = crate::owner::show(crate::owner::current_display(), cx);
+                cx.spawn(async move |_| {
+                    _ = shown.await;
+                })
+            },
         },
     );
     dock::register_close_policy(
@@ -377,7 +384,7 @@ impl Shell {
                 crate::sessions::talk(window, cx);
             }
             Event::Raised => window.activate_window(),
-            Event::Homeless => window.remove_window(),
+            Event::Homeless => dock::close_window(window, cx),
             Event::Changed(_) | Event::Status(_) => {
                 self.invalidate_all();
                 cx.notify();
@@ -402,6 +409,7 @@ impl Shell {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::owner::clear_stay(cx);
         crate::appearance::init(cx);
         appearance::follow(window, cx);
         let workspace = Workspace::global(cx);

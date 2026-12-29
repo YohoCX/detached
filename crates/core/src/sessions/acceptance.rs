@@ -271,93 +271,84 @@ fn apply_row(
     expected: &Selection,
     action: &Action,
 ) -> Result<Outcome> {
-    let sessions = super::lock(core)?;
-    worktree::cancelled(job.cancel)?;
-    let set = provision::load(&provision::path(core, job.ws, job.id)?)?;
-    let member = set
-        .members
-        .iter()
-        .find(|m| {
-            m.repo == job.repo
-                && m.repo == expected.repo
-                && m.path == expected.checkout
-                && set.visible()
-        })
-        .ok_or_else(|| Error::Other("This checkout is no longer in the open session.".into()))?;
-    provision::repository(core, job.ws, &member.repo)?;
-    let repo = Path::new(&member.repo);
-    crate::knowledge::require_writable(core, repo)?;
-    let checkout = Path::new(&member.path);
-    if repo == checkout {
-        return Err(Error::Other("The session has no separate worktree.".into()));
+    enum Next<'a> {
+        Done(Outcome),
+        Check,
+        Publish(Commit, CreateMr),
+        Push(&'a Path, String),
     }
-    git::locked_pair(core, repo, checkout, || {
+    let err = |s: &str| Error::Other(s.into());
+    let member = {
+        let _sessions = super::lock(core)?;
         worktree::cancelled(job.cancel)?;
-        let row = row(core, job.ws, member);
+        let set = provision::load(&provision::path(core, job.ws, job.id)?)?;
+        let visible = set.visible();
+        let ok = |m: &Member| {
+            visible && m.repo == job.repo && m.repo == expected.repo && m.path == expected.checkout
+        };
+        let member = set.members.into_iter().find(ok);
+        let member =
+            member.ok_or_else(|| err("This checkout is no longer in the open session."))?;
+        provision::repository(core, job.ws, &member.repo)?;
+        member
+    };
+    let (repo, checkout) = (Path::new(&member.repo), Path::new(&member.path));
+    crate::knowledge::require_writable(core, repo)?;
+    if repo == checkout {
+        return Err(err("The session has no separate worktree."));
+    }
+    let next = git::locked_pair(core, repo, checkout, || {
+        worktree::cancelled(job.cancel)?;
+        let row = row(core, job.ws, &member);
         let current = row
             .selection()
             .ok_or_else(|| Error::Other(row.commit.as_ref().err().cloned().unwrap_or_default()))?;
         if current.base != expected.base
             || current.commit != expected.commit
-            // A request may go into another branch than the one the work began at.
             || current.target != expected.target && !matches!(action, Action::Publish { .. })
         {
-            return Err(Error::Other(
-                "The reviewed checkout or base changed. Review it again.".into(),
+            return Err(err(
+                "The reviewed checkout or base changed. Review it again.",
             ));
         }
         worktree::cancelled(job.cancel)?;
         match action {
-            Action::Check if row.can_check() => {
-                drop(sessions);
-                let report = gate::run_for_review(core, (job.ws, checkout).into(), job.cancel)?;
-                Ok(Outcome::Checked {
-                    passed: report.exit_code == Some(0),
-                    summary: report.summary,
-                })
-            }
+            Action::Check if row.can_check() => Ok(Next::Check),
             Action::Merge | Action::Rebase if row.gated() => {
                 let merge = row.merge.map_err(Error::Other)?;
                 if Some(&merge) != expected.merge.as_ref() {
-                    return Err(Error::Other(
-                        "The merge target changed. Review it again.".into(),
-                    ));
+                    return Err(err("The merge target changed. Review it again."));
                 }
-                drop(sessions);
-                accept(core, member, expected, action, merge, &job)
+                accept(core, &member, expected, action, merge, &job).map(Next::Done)
             }
             Action::Publish { title, text, draft } if row.can_publish() => {
-                drop(sessions);
-                let mr = CreateMr {
-                    title: title.clone(),
-                    description: text.clone(),
-                    target_branch: (expected.target.clone())
-                        .ok_or_else(|| Error::Other("No MR target.".into()))?,
-                    draft: *draft,
-                };
-                publish::publish(core, &member.path, &current.commit, &mr, &job)
+                let mr = publish::request(title, text, *draft, expected.target.as_deref())?;
+                Ok(Next::Publish(current.commit, mr))
             }
-            Action::Push => {
-                drop(sessions);
-                let (at, branch) = match row.merge == Ok(Merge::AlreadyMerged) {
-                    true => (
-                        repo,
-                        current
-                            .target
-                            .as_deref()
-                            .ok_or_else(|| Error::Other("No target branch.".into()))?,
-                    ),
-                    false => (checkout, current.commit.branch.as_str()),
-                };
-                publish::push(core, at, branch, &job)
-            }
+            Action::Push if row.merge == Ok(Merge::AlreadyMerged) => current
+                .target
+                .map(|target| Next::Push(repo, target))
+                .ok_or_else(|| err("No target branch.")),
+            Action::Push => Ok(Next::Push(checkout, current.commit.branch)),
             _ => Err(Error::Other(
                 row.gate.err().map(String::from).unwrap_or_else(|| {
                     "The gate or checkout readiness changed. Review this repository again.".into()
                 }),
             )),
         }
-    })
+    })?;
+    match next {
+        Next::Done(outcome) => Ok(outcome),
+        Next::Check => {
+            let r = gate::run_for_review(core, (job.ws, checkout).into(), job.cancel)?;
+            Ok(Outcome::Checked {
+                passed: r.exit_code == Some(0),
+                summary: r.summary,
+            })
+        }
+        Next::Publish(commit, mr) => publish::publish(core, &member.path, &commit, &mr, &job),
+        Next::Push(at, branch) => publish::push(core, at, &branch, &job),
+    }
 }
 
 fn accept(
