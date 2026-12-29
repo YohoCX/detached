@@ -412,5 +412,5 @@ fn commits_that_a_filter_hides_are_no_longer_picked() {
     me.press_field("Text or hash");
     me.types("untidy");
     me.sees("1 commit");
-    assert_eq!(me.stands_still().times("Why it was untidy."), 0);
+    assert_eq!(me.stands_still().buttons("Close commit details"), 0);
 }
