@@ -578,3 +578,48 @@ fn resolved_asks_show_lead_decision_reason_and_stored_question_answers(cx: &mut 
     })
     .unwrap();
 }
+
+#[test]
+fn always_words_matches_rule_length_kind_and_danger() {
+    use detached_core::said::Rule;
+
+    let cases = [
+        (
+            "cargo test",
+            false,
+            "Always allow cargo test",
+            "From now on allows cargo test, with no question",
+        ),
+        (
+            "this exact rm -rf build command",
+            false,
+            "Always allow exactly this",
+            "From now on allows this exact rm -rf build command, with no question",
+        ),
+        (
+            "running commands across every folder",
+            false,
+            "Always allow",
+            "From now on allows running commands across every folder, with no question",
+        ),
+        (
+            "push to main in api",
+            true,
+            "Always let it push to main in api",
+            "From now on it may push to main in api, with no question",
+        ),
+        (
+            "stop programs it did not start",
+            true,
+            "Always let it",
+            "From now on it may stop programs it did not start, with no question",
+        ),
+    ];
+    for (rule, danger, label, tip) in cases {
+        assert_eq!(
+            super::ask::always_words(&Rule::from(rule), danger),
+            (label.into(), tip.into()),
+            "{rule:?}"
+        );
+    }
+}

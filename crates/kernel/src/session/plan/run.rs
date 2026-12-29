@@ -12,7 +12,9 @@ use futures::{FutureExt, StreamExt};
 use gpui::{App, AsyncApp, Task};
 
 use super::worker::{Turn, runs_on};
-use super::{Control, Key, LOOK, Owner, change, changed, freed, plans, plans_mut, wake, work};
+use super::{
+    Control, Key, LOOK, Owner, change, changed, freed, look_later, plans, plans_mut, wake, work,
+};
 use crate::calls::ScopeId;
 use crate::{blocking, clock, inbox, invalidate, keep_awake};
 
@@ -55,8 +57,12 @@ pub(super) fn start(cx: &mut App, owner: Owner, task: &Entry, lead: Option<&Lead
             keep_awake::refresh(cx);
             inbox::changed(cx);
             match ended {
-                Ok(()) | Err(Error::Cancelled) => freed(cx, &run.owner),
-                Err(e) => crate::activity::say(format!("A task stopped. {e}"), true, cx),
+                Ok(()) | Err(Error::Cancelled) => freed(cx, &run.owner, true),
+                Err(e) => {
+                    crate::activity::say(format!("A task stopped. {e}"), true, cx);
+                    freed(cx, &run.owner, false);
+                    look_later(cx, run.owner.clone());
+                }
             }
         });
     });
@@ -147,7 +153,7 @@ impl Run {
     fn rest(&self, cx: &mut AsyncApp) {
         cx.update(|cx| {
             if !std::mem::replace(&mut self.control(cx).rests, true) {
-                freed(cx, &self.owner);
+                freed(cx, &self.owner, true);
             }
         });
     }

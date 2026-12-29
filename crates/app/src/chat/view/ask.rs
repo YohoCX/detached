@@ -39,6 +39,21 @@ use kinds::Kind;
 /// The letters of a rule its button says; a longer one is in its tip.
 const RULE: usize = 24;
 
+/// Label and tooltip for the "Always" button, shared by the chat and summary cards.
+pub(super) fn always_words(rule: &Rule, danger: bool) -> (String, String) {
+    // The guard's own rule is what it would do: `deploy`, `drop databases`.
+    let (word, tip) = match danger {
+        true => ("Always let it", "From now on it may"),
+        false => ("Always allow", "From now on allows"),
+    };
+    let label = match rule.chars().count() > RULE {
+        true if matches!(rule, Rule::Exact(_)) => format!("{word} exactly this"),
+        true => word.to_owned(),
+        false => format!("{word} {rule}"),
+    };
+    (label, format!("{tip} {rule}, with no question"))
+}
+
 /// An ask as it stands in the talk.
 #[derive(Clone, Copy)]
 pub(super) struct Asked<'a> {
@@ -341,17 +356,8 @@ impl ChatView {
             .map(|(id, label)| act(id, label.into(), Answer::Once).main());
         let always = asked.always.filter(|_| answers.yes.is_some());
         let always = answers.always.zip(always).map(|(id, rule)| {
-            // The guard's own rule is what it would do: `deploy`, `drop databases`.
-            let (word, tip) = match asked.danger {
-                Some(_) => ("Always let it", "From now on it may"),
-                None => ("Always allow", "From now on allows"),
-            };
-            let label = match rule.chars().count() > RULE {
-                true if matches!(rule, Rule::Exact(_)) => format!("{word} exactly this"),
-                true => word.to_owned(),
-                false => format!("{word} {rule}"),
-            };
-            act(id, label, Answer::Always).tip(format!("{tip} {rule}, with no question"))
+            let (label, tip) = always_words(rule, asked.danger.is_some());
+            act(id, label, Answer::Always).tip(tip)
         });
         let (id, label) = answers.no;
         let no = act(id, label.into(), Answer::Rejected).quiet();

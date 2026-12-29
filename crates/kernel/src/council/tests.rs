@@ -22,6 +22,7 @@ use crate::{clock, wait_for};
 
 mod debate;
 mod fixes;
+mod health;
 mod launch;
 mod modes;
 mod real;

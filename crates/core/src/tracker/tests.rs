@@ -245,3 +245,46 @@ fn prefix_precedence_prefers_workspace_plugin_over_global_plugin_over_jira() {
         detail.issue.summary
     );
 }
+
+#[test]
+fn plugin_fallback_board_pages_and_reports_more() {
+    let install_with_count = |sb: &Sandbox, id: &str, count: usize| {
+        let dir = sb.path(&format!("src-{id}"));
+        fs::create_dir_all(&dir).unwrap();
+        let bin_name = format!("fake_tracker{EXE_SUFFIX}");
+        fs::copy(crate::testutil::fake_tracker(), dir.join(&bin_name)).unwrap();
+        let toml = format!(
+            "detached = 2\nid = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\n\n\
+             [tracker]\nrun = [\"./{bin_name}\", \"--prefix\", \"ENG\", \"--count\", \"{count}\"]\n"
+        );
+        fs::write(dir.join("plugin.toml"), toml).unwrap();
+        let installed = plugins::install(&sb.state, &dir, &plugins::Scope::Global).unwrap();
+        plugins::set_on(&sb.state, &installed, true).unwrap();
+        plugins::accept(&sb.state, &installed).unwrap();
+        plugins::list(&sb.state, None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.manifest.id == id)
+            .unwrap()
+    };
+
+    let sb = Sandbox::new();
+    let p60 = install_with_count(&sb, "paged-60", 60);
+    let data = PluginTracker::new(&sb.state, p60).board(None, "").unwrap();
+    assert_eq!(data.issues.len(), 60);
+    assert!(!data.more);
+
+    let p205 = install_with_count(&sb, "paged-205", 205);
+    let cut = PluginTracker::new(&sb.state, p205).board(None, "").unwrap();
+    assert_eq!(cut.issues.len(), 200);
+    assert!(cut.more);
+
+    let legacy: BoardData = serde_json::from_value(serde_json::json!({
+        "board": null,
+        "columns": [],
+        "issues": []
+    }))
+    .unwrap();
+    assert!(!legacy.more);
+    assert!(serde_json::to_value(&legacy).unwrap().get("more").is_none());
+}
