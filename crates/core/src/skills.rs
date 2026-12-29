@@ -1,6 +1,8 @@
 //! Skills from the folder list: the repo's stores, the repo's `.claude`, enabled consented
 //! plugins, the user's `~/.claude` and `~/.agents`, in that precedence.
 
+mod of_repo;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -9,9 +11,12 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::settings::repo_defaults;
 use crate::state::AppState;
-use crate::store::{self, Kind, RepoStore, Scope};
-use crate::{claude, plugins, proc, trust};
+use crate::store;
+use crate::{claude, plugins, proc};
+
+pub(crate) use of_repo::same_skill;
 
 pub const BLOCK: &str = "skills";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -124,61 +129,23 @@ impl Skills {
 
     /// The folder list and every skill in it; `workspace` adds workspace-scoped plugins, `repo` the repo's folders.
     pub fn load_in(core: &AppState, workspace: Option<&str>, repo: Option<&str>) -> Result<Skills> {
+        Self::load_trusted(core, workspace, repo, false)
+    }
+
+    /// The same for a session: its worktree may be `trusted` through the main checkout.
+    pub fn load_trusted(
+        core: &AppState,
+        workspace: Option<&str>,
+        repo: Option<&str>,
+        trusted: bool,
+    ) -> Result<Skills> {
         let env = core.env();
         let get = proc::parent(&env);
         let home = claude::home(&get);
-        let config = crate::settings::repo_defaults::skills_for(core, workspace, repo);
+        let mut config = repo_defaults::skills_for(core, workspace, repo);
         let mut s = Skills::default();
         if let Some(repo) = repo {
-            let store = RepoStore::open(core, repo.as_ref())?;
-            let repo_key = store.repo.to_string_lossy().into_owned();
-            for (source, scope, path) in [
-                (
-                    Source::Local,
-                    Scope::Local,
-                    store.local.join("local/skills"),
-                ),
-                (Source::Shared, Scope::Shared, store.shared.join("skills")),
-            ] {
-                s.folders.push(Folder {
-                    source,
-                    plugin: None,
-                    present: path.is_dir(),
-                    path: path.clone(),
-                    on: true,
-                });
-                for entry in entries(&path) {
-                    match store.item(core, Kind::Skills, scope, &entry.0) {
-                        Ok(i) if entry.1.join("SKILL.md").is_file() => s.add(
-                            (source, Some(repo_key.clone()), None),
-                            entry,
-                            Some(i.hash),
-                            i.trusted,
-                            None,
-                            &config.disabled,
-                        ),
-                        Ok(_) => {}
-                        Err(e) => s.add(
-                            (source, Some(repo_key.clone()), None),
-                            entry,
-                            None,
-                            false,
-                            Some(e.to_string()),
-                            &config.disabled,
-                        ),
-                    }
-                }
-            }
-            let project = trust::project(&env, repo.as_ref())?;
-            let trusted = trust::trusted(&core.config_dir, repo, &project);
-            s.load_folder(
-                Source::Project,
-                Some(repo_key),
-                Some(Path::new(repo).join(".claude")),
-                true,
-                trusted,
-                &config.disabled,
-            );
+            s.load_repo(core, repo, trusted, &mut config)?;
         }
         let mut installed = plugins::list(core, workspace)?;
         installed.sort_by_key(|p| (p.scope == plugins::Scope::Global, p.manifest.id.clone()));
@@ -633,7 +600,8 @@ mod link_tests;
 mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
-    use crate::store::Files;
+    use crate::store::{Files, Kind, RepoStore, Scope};
+    use crate::trust;
 
     pub(super) fn put(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
