@@ -103,10 +103,13 @@ fn page_in(
             _hosts: None,
             busy: false,
             error: None,
+            seen: true,
             _workspace,
             _settings: cx.observe(&Settings::global(cx), |this: &mut Page, _, cx| {
-                this.load_hosts(cx);
-                cx.notify();
+                if this.seen {
+                    this.load_hosts(cx);
+                    cx.notify();
+                }
             }),
         };
         page.follow(cx);
@@ -132,7 +135,7 @@ struct Destination {
     level: Level,
 }
 
-struct Page {
+pub(super) struct Page {
     /// It stands among the settings of a workspace or a repository.
     fixed: bool,
     prefix: String,
@@ -146,11 +149,25 @@ struct Page {
     _hosts: Option<Task<()>>,
     busy: bool,
     error: Option<String>,
+    seen: bool,
     _workspace: Subscription,
     _settings: Subscription,
 }
 
 impl Page {
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.load_hosts(cx);
+            cx.notify();
+        } else {
+            self._hosts = None;
+        }
+    }
+
     fn id(&self, name: &str) -> SharedString {
         super::prefixed(&self.prefix, name)
     }
@@ -180,6 +197,9 @@ impl Page {
     }
 
     fn load_hosts(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let target = (self.target.clone(), self.level);
         let repo = (self.level == Level::Repository)
             .then(|| self.target.1.clone())

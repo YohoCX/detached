@@ -199,6 +199,7 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.types("Cap it");
     me.key("escape");
     me.comes_to("the field stayed", |l| l.buttons("Add the note") == 0);
+    me.sees("Send 1 note");
     me.press("new_10.rs");
     me.moves_over("1 added, 0 removed", "Write a note");
     me.press("Write a note");
@@ -212,7 +213,7 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.press_by("Remove", "Edit");
     me.types(" a minute");
     me.press("Add the note");
-    me.sees("Send 1 note");
+    me.sees("Send 2 notes");
     me.press("new_10.rs");
     me.moves_over("1 added, 0 removed", "Write a note");
     me.press("Write a note");

@@ -875,6 +875,54 @@ fn a_search_reaches_every_setting_with_the_keys() {
 }
 
 #[test]
+fn closed_settings_stop_reloading_accounts_until_reopened() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (forge, _) = common::make_forge(sb, &sb.path("repos"));
+        of = Some(forge);
+    });
+    let forge = of.unwrap();
+    let user_hits = || {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with("/user"))
+            .count()
+    };
+
+    me.opens_settings("Connections", "Accounts");
+    me.sees("Signed in as tester");
+    me.stands_still();
+    me.key("escape");
+    me.sees_no("Add account");
+    me.stands_still();
+
+    let before = user_hits();
+    let extra = AccountInput {
+        id: None,
+        provider: Provider::GitlabSelfHosted,
+        label: "Second GitLab".into(),
+        base_url: forge.gitlab(),
+        username: "tester".into(),
+        token: Some("second-token".into()),
+    };
+    api::save_account(&me.sb.state, extra).unwrap();
+    me.comes_back();
+    me.stands_still();
+    assert_eq!(
+        user_hits(),
+        before,
+        "closed Settings reloaded and verified accounts in the background"
+    );
+
+    me.opens_settings("Connections", "Accounts");
+    me.sees("Second GitLab");
+    me.comes_to("reopened Accounts did not verify the new account", |_| {
+        user_hits() > before
+    });
+}
+
+#[test]
 fn a_context_menu_in_settings_blocks_page_navigation() {
     let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
     me.key("secondary-,");

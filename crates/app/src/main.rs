@@ -10,6 +10,7 @@ use detached_core::owner::Bound;
 use detached_core::state::AppState;
 use detached_core::store::Tiers;
 use gpui_kit::{App, QuitMode, WindowingRequest};
+use kernel::host::{self, Identity};
 use kernel::ui_state;
 
 #[cfg(debug_assertions)]
@@ -162,10 +163,13 @@ fn main() {
         keys.detach();
         owner::watch_window_close(headless, cx);
         // Before the window: the tabs it restores start their shells as it opens.
-        if let Some(bound) = bound
-            && let Err(e) = owner::attach(bound, owner::query, cx)
-        {
-            fail(e);
+        if let Some(bound) = bound {
+            let read = |scope: kernel::calls::ScopeId, q: &str, cx: &mut App| {
+                host::query_in(cx, scope, &Identity::owner(), q)
+            };
+            if let Err(e) = owner::attach(bound, read, cx) {
+                fail(e);
+            }
         }
         owner::sync_display(cx);
         #[cfg(any(target_os = "linux", target_os = "macos"))]

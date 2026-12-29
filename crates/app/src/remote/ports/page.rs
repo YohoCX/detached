@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use kernel::calls::{Machine, Scope, ScopeId};
 use kernel::ports::{self as kports, Owner, Port};
-use kernel::remote::LinkState;
+use kernel::remote::{LinkState, Remote};
 use kernel::resource::{Interest, Known};
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -111,7 +111,7 @@ struct Edit {
 
 struct Ports {
     machine: Machine,
-    listening: Option<Interest<Vec<Port>>>,
+    listening: Option<(ScopeId, Interest<Vec<Port>>)>,
     /// Those of programs that were not started from here stand in the list too.
     others: bool,
     query: Entity<FieldState>,
@@ -119,7 +119,7 @@ struct Ports {
     edit: Option<Edit>,
     focus: FocusHandle,
     seen: bool,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 impl Ports {
@@ -142,6 +142,7 @@ impl Ports {
             _subs: [
                 cx.observe(&forwards, |_, _, cx| cx.notify()),
                 cx.observe(&hosts, |this, _, cx| this.follow(cx)),
+                Workspace::observe(cx, Self::follow),
                 cx.subscribe_in(&query, window, typed),
             ],
             query,
@@ -162,7 +163,7 @@ impl Ports {
         if seen {
             self.follow(cx);
         }
-        if let Some(listening) = &mut self.listening {
+        if let Some((_, listening)) = &mut self.listening {
             listening.hold(seen, cx);
         }
     }
@@ -171,9 +172,10 @@ impl Ports {
         if !self.seen {
             return;
         }
-        if self.listening.is_none() {
-            let scope = scope_of(&self.machine, cx);
-            self.listening = scope.map(|s| Interest::view(kports::listening(cx, s), cx));
+        let scope = scope_of(&self.machine, cx);
+        if self.listening.as_ref().map(|(at, _)| at) != scope.as_ref().map(Scope::id) {
+            self.listening =
+                scope.map(|s| (s.id().clone(), Interest::view(kports::listening(cx, s), cx)));
         }
         cx.notify();
     }
@@ -185,10 +187,14 @@ impl Ports {
         }
     }
 
-    /// The machine, when nothing can be asked of it now.
+    /// Why nothing can be asked of the machine now.
     fn away(&self, cx: &App) -> Option<String> {
-        let host = host_for(&scope_id(&self.machine)?, cx)?;
-        (host.state != LinkState::Online).then_some(host.name)
+        let id = scope_id(&self.machine)?;
+        match host_for(&id, cx) {
+            Some(host) if host.state == LinkState::Online => None,
+            Some(host) => Some(format!("Ports show once {} is connected.", host.name)),
+            None => Some("This machine is no longer connected.".into()),
+        }
     }
 
     /// The lines to show, and how many of other programs are left out. A filter looks in all.
@@ -198,7 +204,7 @@ impl Ports {
             false => self
                 .listening
                 .as_ref()
-                .and_then(|l| l.read(cx).value.clone())
+                .and_then(|(_, l)| l.read(cx).value.clone())
                 .unwrap_or_default(),
         };
         let forwards = self.host().map(|id| for_host(id, cx));
@@ -301,7 +307,7 @@ impl Ports {
     }
 
     fn refresh(&self, cx: &mut Context<Self>) {
-        if let Some(listening) = &self.listening {
+        if let Some((_, listening)) = &self.listening {
             listening.refresh(cx);
         }
     }
@@ -456,8 +462,7 @@ impl Ports {
         let at = self.at(&lines);
         let typed = self.query.read(cx).text().len() > 0;
         let mut rows = vec![];
-        if let Some(name) = away {
-            let note = format!("Ports show once {name} is connected.");
+        if let Some(note) = away {
             if lines.is_empty() {
                 return quiet(match typed {
                     true => "No port like this.".into(),
@@ -466,7 +471,7 @@ impl Ports {
             }
             rows.push(said("ports.away", note, Tone::Dim).into_any_element());
         } else if lines.is_empty() {
-            match self.listening.as_ref().map(|l| l.read(cx).known()) {
+            match self.listening.as_ref().map(|(_, l)| l.read(cx).known()) {
                 None | Some(Known::Reading) => rows.push(quiet("Looking for ports…".into())),
                 Some(Known::Failed(_)) => {}
                 Some(Known::Is(..)) => rows.push(quiet(match typed {
@@ -541,7 +546,7 @@ impl Render for Ports {
         let error = self
             .listening
             .as_ref()
-            .and_then(|l| l.read(cx).error.clone())
+            .and_then(|(_, l)| l.read(cx).error.clone())
             .filter(|_| self.away(cx).is_none());
         let lines = Rc::new(self.lines(cx).0);
         let cur = self.at(&lines);
@@ -641,9 +646,10 @@ fn scope_of(machine: &Machine, cx: &App) -> Option<Scope> {
     let Some(id) = scope_id(machine) else {
         return Some(Scope::local(workspace.local_id().workspace.clone()));
     };
+    let host = host_for(&id, cx)?;
     let active = workspace.scope();
-    if active.id().machine == *machine {
+    if active.id().machine == *machine && Remote::get(active.id(), cx).is_some() {
         return Some(active.clone());
     }
-    host_for(&id, cx).map(|h| h.remote.read(cx).scope().clone())
+    Some(host.remote.read(cx).scope().clone())
 }

@@ -16,10 +16,13 @@ use crate::settings::repo_defaults::{self, At};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Item, Kind, RepoStore, Scope};
 
+mod check;
 pub mod gate;
 mod lines;
 mod run;
 pub mod scripts;
+
+pub use check::start as start_check;
 
 const EXT: &str = ".toml";
 pub use crate::redact::REDACTED;

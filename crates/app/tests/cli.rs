@@ -28,7 +28,7 @@ fn open(cx: &mut TestAppContext) -> (TestApp, Arc<Mutex<Vec<String>>>) {
     let s = seen.clone();
     app.update(|_, cx| {
         let socket = detached_core::owner::socket(&kernel::core(cx).data_dir);
-        let query = move |_, q: &str, _: &mut gpui_kit::App| {
+        let query = move |_: kernel::calls::ScopeId, q: &str, _: &mut gpui_kit::App| {
             s.lock().unwrap().push(q.to_string());
             Task::ready(Ok(json!({ "stub": 42 })))
         };

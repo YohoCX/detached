@@ -309,6 +309,9 @@ pub fn host_for(scope: &ScopeId, cx: &App) -> Option<HostView> {
         return None;
     };
     let rec = cx.try_global::<GlobalHosts>().map(|g| g.0.read(cx));
+    if rec.as_ref().is_some_and(|h| h.removed.contains(host_id)) {
+        return None;
+    }
     let record = rec.as_ref().and_then(|h| h.entries.get(host_id));
     let own = Remote::get(scope, cx);
     let linked = own.is_some() || scope.workspace.is_empty();

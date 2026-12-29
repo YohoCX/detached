@@ -265,7 +265,7 @@ struct Entry {
     key: u64,
     /// That of the view it came with; one without a window is of all.
     window: Option<WindowId>,
-    /// `None` is always active; `Some(n)` is active while `n > 0`, hidden at `0`.
+    /// `None` is always active; `Some(0)` is hidden; `Some(1..)` is drawn now.
     drawn: Option<usize>,
     handler: Handler,
     disabled: Available,
@@ -414,7 +414,7 @@ impl Drop for Drawn {
             let mut h = h.borrow_mut();
             for entry in &mut h.stack {
                 if self.keys.contains(&entry.key) {
-                    entry.drawn = entry.drawn.map(|n| n.saturating_sub(1));
+                    entry.drawn = Some(entry.drawn.unwrap_or(0).saturating_sub(1));
                 }
             }
         }

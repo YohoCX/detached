@@ -5,8 +5,9 @@
 To look at: returning to a paused view calls `refresh` once when no other interest held the resource (matching
 `shared_view`), while keeping its last value visible without a loading flash. Watch whether quick switching between
 Home and Repositories stays within git budgets when `Today` holds comparison bases and acceptance previews.
-To look at: `crates/app/src/forge/runs.rs` (`Shell::_runs`) still follows the active session's branch runs on Home,
-and `crates/app/src/sessions/changes.rs` still listens to `On::Status`; both were left outside this set.
+To look at: `crates/app/src/sessions/changes.rs` still listens to `On::Status` and was left outside this set.
+To look at: bounded job log ranges infer `more` from `Content-Range` on `206`, falling back to a trailing `416`
+when a proxy omits the total length; check real proxies that alter `Content-Range`.
 To look at: archiving or deleting a mission drops its mounted dock layout, while live unarchived missions stay mounted
 (paused while hidden) with no LRU cap on their count.
 To look at: `PluginFile::watch_envs` watches `http-client.env.json` and `http-client.private.env.json` up to the repo
@@ -23,6 +24,8 @@ docks polling the forge, OS listening ports and git forever after leaving or arc
   `window::in_sight` across all windows, floats and Settings covers), `ToolDocs::set_visible`, `DocKind::set_visible`,
   and `Repository::pick`.
 - `Services` and `Processes` also gate `ports::listening` on a running process in scope.
+- `Today::set_seen` pauses `Field` (`quota`, `trackers`, `issues`), and Settings `Host` sends `seen::tell` on close
+  and reopen so cached `accounts`, `env` and `project` draft views stop reloading while closed.
 - Archived, deleted and ended missions persist drafts and saved layout, mark their tabs hidden, and drop their mounted
   dock layouts through `dock::forget_session`.
 
@@ -33,8 +36,9 @@ Rule: `Interest::hold` (`crates/kernel/src/resource.rs`), `seen::on` and `seen::
 `pages::sync_seen` (`crates/app/src/pages.rs`), `dock::forget_session` (`crates/app/src/dock/tabs.rs`), and
 `Services::sync_ports` (`crates/app/src/sessions/mission/group.rs`).
 Tests: `holding_false_pauses_polling_while_keeping_the_value`,
-`hidden_pages_stop_polling_and_archived_missions_drop_their_docks`, and
-`mission_services_poll_ports_only_while_seen_with_a_running_process`.
+`hidden_pages_stop_polling_and_archived_missions_drop_their_docks`,
+`mission_services_poll_ports_only_while_seen_with_a_running_process`, `leaving_home_pauses_the_issue_menu_until_back`,
+`closed_settings_stop_reloading_accounts_until_reopened`.
 
 ## Docs staleness runs git log only when HEAD moves
 
@@ -90,6 +94,35 @@ Rule: `result::forget_file` and `result::forget_workspace` (`crates/app/src/file
 `PluginFile::watch_envs` (`crates/app/src/files/plugin.rs`).
 Test: `closed_file_drops_results_and_edits_do_not_reload_environments`.
 
+## Forge reads wait for the MR and ignore local commits
+
+Opening a mission fetched branch pipelines before `current_mr` settled, local commits hit the forge, and an errored
+`current_mr` in `Runs` still subscribed to branch pipelines. `Runs::follow` now skips `pipelines` on error,
+`RepoFacts::follow` drops `HEAD` from `Branch.key`, shares resources (`refresh: false`), and waits for `branch.mr`, and
+`kernel::forge::pipelines` listens to `On::Head` only for current-branch lists. Rejected: removing the 60 s idle poll
+in `Resource::poll` (needed for server-started runs).
+Rule: `Runs::follow` (`crates/app/src/forge/runs.rs`), `RepoFacts::follow` (`crates/app/src/sessions/mission/facts.rs`),
+`pipelines` (`crates/kernel/src/forge/resources.rs`).
+Tests: `runs_only_watches_a_missions_repositories`, `mission_waits_for_mr_before_pipelines_and_ignores_local_commits`.
+
+## Machine-wide History and Usage keep data across workspaces
+
+Switching local workspaces embedded the workspace id in `Scope::local`, making `Archive` and `UsageView` drop and
+re-fetch every machine's data. `Archive::sync` now matches shelves by `Machine` (rebuilding a remote shelf only if its
+`Remote` is gone) and skips `reload` when `seen` changes workspace; `UsageView` keys `Target::One` and `set_machines`
+by `Machine`. Rejected: keeping `Archive` across `pages::reset` (workspace switches must still close loose chats).
+Rule: `Archive::sync` (`crates/app/src/sessions/archive.rs`), `UsageView::set_machines` (`crates/app/src/usage/view.rs`).
+Tests: `switching_local_workspaces_keeps_ledger_shelves`, `switching_local_workspaces_keeps_usage_target_and_report`.
+
+## Job log pages ask for bounded byte ranges
+
+Paging a large job log in 4 MB chunks sent no `Range` on GitHub and open-ended `bytes=offset-` on GitLab.
+`Api::log_range` now sends `Range: bytes=offset-(offset+limit-1)` when bounded (for GitLab and GitHub's signed URL),
+keeps `200` slicing as fallback, and reads `Content-Range` on `206` so `chunk_slice` keeps `more` and UTF-8 boundaries.
+Rejected: caching whole logs in host memory (bounded ranges avoid transferring unread bytes).
+Rule: `Api::log_range` (`crates/core/src/forge/http.rs`), `chunk_slice` (`crates/core/src/forge/log.rs`).
+Test: `job_log_pages_send_bounded_ranges_on_gitlab_and_github`.
+
 ## Small ones
 
 - `Code::render` (`crates/app/src/files/code.rs`) checks `restored` and `center` and requests animation frames only
@@ -100,3 +133,7 @@ Test: `closed_file_drops_results_and_edits_do_not_reload_environments`.
   expanded runs whose last job load errored, while manual `Refresh` still refreshes expanded runs; `load_subjects`
   clears `None` placeholders on error and `retry_subjects` clears them on `Refresh` and `Event::Status`
   (`finished_expanded_run_stops_refetching_jobs_and_missing_subject_loads_after_fetch`).
+- `Ports::follow` (`crates/app/src/remote/ports/page.rs`) tracks its `ScopeId`, rebinds on workspace change, and clears
+  removed hosts while `host_for` (`crates/app/src/remote/api.rs`) returns `None` for removed hosts
+  (`ports_rebinds_on_workspace_change_and_stops_when_host_is_removed`).
+- `usage/settings.rs` uses `Settings::observe_shown` so remote settings arriving later still update the page.

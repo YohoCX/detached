@@ -374,7 +374,13 @@ fn boot_two_windows(
         kernel::init(Arc::new(state), cx);
         crate::register(cx);
     });
-    let (_tabs, handle) = cx.update(|cx| setup(owner::socket(&data), query, cx));
+    let (_tabs, handle) = cx.update(|cx| {
+        setup(
+            owner::socket(&data),
+            |scope, q, cx| kernel::host::query_in(cx, scope, &kernel::host::Identity::owner(), q),
+            cx,
+        )
+    });
     let s1 = ScopeId::local(ws1.clone());
     let s2 = ScopeId::local(ws2.clone());
     wait_until(cx, |cx| {
