@@ -2438,7 +2438,7 @@ fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut 
     use detached_core::proc::pty::CommandBuilder;
     use detached_core::sessions::{self, MAIN};
 
-    use crate::pty::{Place, Ptys};
+    use crate::pty::{Emulator, Place, Ptys};
 
     let f = boot(cx);
     f.list(cx);
@@ -2470,6 +2470,12 @@ fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut 
     group(&[&lead_id, &peer_id], &[], cx);
 
     let ptys = cx.read(Ptys::get).clone();
+    ptys.set_emulator(|_| {
+        Ok(Emulator {
+            change: Box::new(|_| {}),
+            snapshot: None,
+        })
+    });
     let mut cmd = CommandBuilder::new("sleep");
     cmd.arg("30");
     let tab = ptys

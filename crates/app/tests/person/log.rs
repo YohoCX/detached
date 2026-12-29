@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use detached_core::git::testutil::Sandbox;
 use detached_forge_fake::Seed;
-use gpui_kit::{Modifiers, point, px};
+use gpui_kit::{Modifiers, Role, point, px};
 
 use crate::common;
 use crate::hand::{Look, Person, Place, everywhere};
@@ -204,8 +204,20 @@ everywhere!(the_history_of_a_file_and_of_its_lines_is_read, |place| {
     me.press("old.rs");
     me.sees("1 of 1");
 
+    let tree_menu = |me: &mut Person, name: &str| {
+        let mut was = None;
+        let at = me.until(&format!("no {name:?} in the tree"), |look| {
+            let row = look.things.iter().find(|e| {
+                e.visible() && e.role() == Some(Role::TreeItem) && e.label() == Some(name)
+            })?;
+            let at = row.bounds().center();
+            (was.replace(at) == Some(at)).then_some(at)
+        });
+        me.clicks(at, true);
+    };
+
     me.press_tab("Files");
-    me.menu_of("new.rs");
+    tree_menu(me, "new.rs");
     me.press("File history");
     me.sees("Add retries");
     me.sees("Mend the second line");
@@ -234,7 +246,7 @@ everywhere!(the_history_of_a_file_and_of_its_lines_is_read, |place| {
             })
         })
     });
-    me.menu_of("newer.rs");
+    tree_menu(me, "newer.rs");
     me.press("File history");
     me.sees("Add retries");
     me.sees_no("Cap the delay");

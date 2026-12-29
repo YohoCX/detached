@@ -180,10 +180,11 @@ impl Council {
             session::State::Idle if !self.live[i].prompted && self.state.paused.is_none() => {
                 let text = self.prompt_text(i, name);
                 let l = &mut self.live[i];
-                (l.prompted, l.briefed, l.restart, l.last) = (true, true, false, now);
+                (l.prompted, l.restart, l.last) = (true, false, now);
                 s.update(cx, |s, cx| s.prompt(text, cx));
             }
             session::State::Idle if self.live[i].prompted && failure.is_none() => {
+                self.live[i].prompted = false;
                 self.fail(name, prompt_cause(error, s.read(cx)), cx);
             }
             session::State::Ended(end) => {
@@ -309,6 +310,7 @@ impl Council {
         cx: &mut Context<Self>,
     ) {
         let Some(i) = self.find(name) else { return };
+        self.live[i].briefed = true;
         if self.live[i].reported
             && let Some(what) = self.missing(i)
         {
@@ -557,6 +559,7 @@ impl Council {
         let l = &mut self.live[i];
         l._watch = None;
         if let Some(s) = l.session.take() {
+            l.briefed |= l.prompted;
             l.ran = ran(s.read(cx), l.ran);
             let record = s.update(cx, |s, cx| {
                 s.end(cx);
