@@ -76,7 +76,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<(String, 
     let Some(domain) = domain else {
         anyhow::bail!("Missing --domain\n{USAGE}");
     };
-    Ok(Some((domain, state_directory)))
+    Ok(Some((domain.to_ascii_lowercase(), state_directory)))
 }
 
 #[tokio::main]

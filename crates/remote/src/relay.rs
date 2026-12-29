@@ -106,7 +106,7 @@ impl Link {
         let (domain, code) =
             parse_enrollment_code(code).context("Invalid relay enrollment code")?;
         ensure!(
-            relay.url.host_str() == Some(domain),
+            same_domain(&relay.url, domain),
             "Relay domain does not match the code"
         );
         let proof = Enroll::new(&code, relay.id, self.id());
@@ -331,6 +331,11 @@ async fn post(http: &reqwest::Client, relay: &OwnedRelay, path: &str, body: &Sig
     Ok(())
 }
 
+fn same_domain(url: &RelayUrl, domain: &str) -> bool {
+    url.host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case(domain))
+}
+
 fn route(url: &RelayUrl, path: &str) -> Result<reqwest::Url> {
     ensure!(
         url.scheme() == "https"
@@ -370,5 +375,13 @@ mod tests {
             next_sync_delay(SyncWait::Refused, &mut backoff),
             SYNC_RETRY_MAX
         );
+    }
+
+    #[test]
+    fn enroll_domain_check_ignores_ascii_case() {
+        let url: RelayUrl = "https://Relay.Example.TEST".parse().unwrap();
+        assert!(same_domain(&url, "Relay.Example.TEST"));
+        assert!(same_domain(&url, "relay.example.test"));
+        assert!(!same_domain(&url, "other.example.test"));
     }
 }

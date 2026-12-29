@@ -79,6 +79,8 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
         return;
     }
     let scope = Workspace::get(cx).scope().id().clone();
+    let since = crate::window::Since::now(window, cx);
+    let at = window.window_handle().window_id();
     let id = id.to_owned();
     window.defer(cx, move |window, cx| {
         if !is_current(&scope, &id, cx) {
@@ -86,14 +88,12 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
         }
         restore(window, cx);
         // One goes to a mission to talk to its agent.
-        if chat_in_sight(cx).is_some() {
+        if chat_in_sight(cx).is_some() && is_open(at, &scope, &id, cx) && since.quiet(window, cx) {
             focus_chat(window, cx);
         }
-        let at = window.window_handle().window_id();
         when_indexed(cx, move |cx| {
             let asks = crate::waiting::asks_in(&scope.workspace, &id, cx);
-            let over = crate::pages::is_floating_in(at, cx);
-            if over || !is_open(at, &scope, &id, cx) || asks.count() == 0 {
+            if !is_open(at, &scope, &id, cx) || !since.quiet_in(cx) || asks.count() == 0 {
                 return;
             }
             let chats = crate::chat::chats_of(&scope, &id, cx);
@@ -112,19 +112,25 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
 pub(crate) fn talk(window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     let (scope, id) = (w.scope().id().clone(), w.session_id().to_owned());
+    let since = crate::window::Since::now(window, cx);
     let at = window.window_handle().window_id();
     // By then the chat that one goes to there is shown.
     crate::spawn_window(window, cx, async move |cx| {
         _ = cx.update(|_, cx| {
             when_indexed(cx, move |cx| {
                 // `restore` has asked for the chat it found, which may not stand in its place yet.
-                if is_open(at, &scope, &id, cx)
-                    && chat_comes(cx)
-                    && !crate::chat::chats_of(&scope, &id, cx)
+                if !is_current(&scope, &id, cx)
+                    || !chat_comes(cx)
+                    || crate::chat::chats_of(&scope, &id, cx)
                         .iter()
                         .any(|c| c.conductor)
                 {
+                    return;
+                }
+                if is_open(at, &scope, &id, cx) && since.quiet_in(cx) {
                     crate::chat::new_session_chat(cx);
+                } else if since.page().is_some_and(|p| p.id == crate::pages::MISSION) {
+                    crate::chat::add_session_chat(cx);
                 }
             });
         });
@@ -143,6 +149,7 @@ pub(crate) fn restore(window: &mut Window, cx: &mut App) {
     restore_dock(window, cx);
     let w = Workspace::get(cx);
     let (scope, id) = (w.scope().id().clone(), w.session_id().to_owned());
+    let since = crate::window::Since::now(window, cx);
     let at = window.window_handle().window_id();
     let key = (at, scope.clone(), id.clone());
     if !cx.default_global::<Restores>().0.insert(key.clone()) {
@@ -151,11 +158,17 @@ pub(crate) fn restore(window: &mut Window, cx: &mut App) {
     // The chats of a mission just brought back are archived until the index is read again.
     when_indexed(cx, move |cx| {
         cx.default_global::<Restores>().0.remove(&key);
-        if is_open(at, &scope, &id, cx) && chat_comes(cx) {
-            let chats = crate::chat::chats_of(&scope, &id, cx);
-            if let Some(chat) = chats.into_iter().find(|c| c.conductor) {
-                chat.open(cx);
-            }
+        if !is_current(&scope, &id, cx) || !chat_comes(cx) {
+            return;
+        }
+        let chats = crate::chat::chats_of(&scope, &id, cx);
+        let Some(chat) = chats.into_iter().find(|c| c.conductor) else {
+            return;
+        };
+        if is_open(at, &scope, &id, cx) && since.quiet_in(cx) {
+            chat.open(cx);
+        } else if since.page().is_some_and(|p| p.id == crate::pages::MISSION) {
+            chat.add(cx);
         }
     });
 }

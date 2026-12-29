@@ -668,3 +668,77 @@ everywhere!(
         assert!(picked(&me.stands_still(), "Read"));
     }
 );
+
+#[test]
+fn a_slow_file_load_does_not_steal_focus_from_home_settings_or_chat() {
+    let mut outside = PathBuf::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = crate::past::mission(sb, "api");
+        common::write(
+            &tree,
+            [
+                ("alpha.txt", "alpha body\n"),
+                ("beta.txt", "beta body\n"),
+                ("gamma.txt", "gamma body\n"),
+            ],
+        );
+        outside = sb.path("outside.txt");
+        std::fs::write(&outside, "outside body\n").unwrap();
+    });
+    me.sizes(1600., 900.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.sees("alpha.txt");
+
+    let held = me.work_waits();
+    me.press("alpha.txt");
+    me.goes_to("Home");
+    me.press_field("Message");
+    drop(held);
+    me.stands_still();
+    me.types("stay home");
+    me.finds_written("stay home");
+
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.sees("beta.txt");
+    let held = me.work_waits();
+    me.press("beta.txt");
+    me.key("secondary-,");
+    me.sees("Appearance");
+    me.key("/");
+    drop(held);
+    me.stands_still();
+    me.types("alerts");
+    me.finds_written("alerts");
+    me.key("escape");
+    me.key("escape");
+
+    let held = me.work_waits();
+    me.press("gamma.txt");
+    me.press_field("Message");
+    me.types("in chat ");
+    drop(held);
+    me.stands_still();
+    me.types("still");
+    me.finds_written("in chat still");
+
+    let held = me.work_waits();
+    let loose = outside.display().to_string();
+    me.cx.update(|_, cx| {
+        kernel::workspace::Workspace::global(cx)
+            .update(cx, |w, cx| w.show(kernel::doc::Doc::Loose(loose), cx));
+    });
+    me.key("secondary-,");
+    me.sees("Appearance");
+    me.key("/");
+    drop(held);
+    me.stands_still();
+    me.types("keys");
+    me.finds_written("keys");
+    me.key("escape");
+    me.key("escape");
+    me.finds_written("outside body");
+}

@@ -10,13 +10,15 @@ pub(super) use detail::IssueView;
 pub(super) use list::{assignee_initials, issue_menu, status_tone};
 use query::jql_of;
 
+use std::time::Duration;
+
 use detached_core::jira::DEFAULT_JQL;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
 use kernel::jira as kernel_jira;
@@ -39,6 +41,7 @@ use crate::settings;
 use crate::sizes;
 
 const LIST_WIDTH: &str = "size.jira.list";
+const STEP_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ViewMode {
@@ -80,6 +83,7 @@ pub struct JiraView {
     pub(super) search: Option<(Interest<SearchPage>, Subscription)>,
     pub(super) selected_key: Option<String>,
     pub(super) detail: Option<Entity<IssueView>>,
+    pub(super) detail_wait: Option<Task<()>>,
     pub(super) list_scroll: ScrollHandle,
     pub(super) board: BoardState,
     pub(super) width: Pixels,
@@ -131,6 +135,7 @@ impl JiraView {
             search: None,
             selected_key: None,
             detail: None,
+            detail_wait: None,
             list_scroll: ScrollHandle::new(),
             board,
             width: Pixels::ZERO,
@@ -150,7 +155,9 @@ impl JiraView {
             return;
         }
         self.seen = seen;
-        if seen {
+        if !seen {
+            self.detail_wait = None;
+        } else {
             self.sync(cx);
         }
         if let Some((sources, _)) = &mut self.sources_res {
@@ -161,6 +168,12 @@ impl JiraView {
         }
         if let Some(detail) = &self.detail {
             detail.update(cx, |d, cx| d.set_seen(seen, cx));
+        }
+        if seen
+            && self.mode == ViewMode::List
+            && let Some(key) = self.selected_key.clone()
+        {
+            self.watch_detail(key, cx);
         }
         if let Some((boards, _)) = &mut self.board.boards {
             boards.hold(seen, cx);
@@ -234,7 +247,7 @@ impl JiraView {
         if self.sources_loading(cx) {
             if scope_changed {
                 self.search = None;
-                self.detail = None;
+                (self.detail, self.detail_wait) = (None, None);
                 self.board.reset_account();
                 self.reset_page();
             }
@@ -261,7 +274,7 @@ impl JiraView {
         }
         if sources.is_empty() {
             self.search = None;
-            self.detail = None;
+            (self.detail, self.detail_wait) = (None, None);
             self.board.reset_account();
             self.reset_page();
             cx.notify();
@@ -270,7 +283,7 @@ impl JiraView {
         if scope_changed || source_changed || self.search.is_none() {
             if scope_changed || source_changed {
                 self.reset_page();
-                self.detail = None;
+                (self.detail, self.detail_wait) = (None, None);
                 self.board.reset_account();
             }
             self.watch_search(cx);
@@ -320,6 +333,7 @@ impl JiraView {
     }
 
     pub(super) fn watch_detail(&mut self, key: String, cx: &mut Context<Self>) {
+        self.detail_wait = None;
         self.selected_key = Some(key.clone());
         if self.sources(cx).is_empty() {
             self.detail = None;
@@ -334,6 +348,24 @@ impl JiraView {
         cx.notify();
     }
 
+    /// Marks `key` at once and opens its pane once arrow stepping rests.
+    fn step_detail(&mut self, key: String, cx: &mut Context<Self>) {
+        self.selected_key = Some(key.clone());
+        self.detail_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STEP_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.detail_wait = None;
+                if this.seen
+                    && this.mode == ViewMode::List
+                    && this.selected_key.as_deref() == Some(key.as_str())
+                {
+                    this.watch_detail(key, cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     fn run_jql(&mut self, cx: &mut Context<Self>) {
         let query = self.jql_input.read(cx).value().trim().to_string();
         let query = if query.is_empty() {
@@ -345,7 +377,7 @@ impl JiraView {
         };
         if self.active_jql != query {
             self.active_jql = query;
-            (self.selected_key, self.detail) = (None, None);
+            (self.selected_key, self.detail, self.detail_wait) = (None, None, None);
         }
         self.reset_page();
         self.watch_search(cx);
@@ -388,8 +420,7 @@ impl JiraView {
         self.active_jql = Self::default_query_for(Some(&src));
         (self.left, self.source) = (true, Some(src));
         self.reset_page();
-        self.detail = None;
-        self.selected_key = None;
+        (self.detail, self.detail_wait, self.selected_key) = (None, None, None);
         self.board.reset_account();
         self.watch_search(cx);
         if self.mode == ViewMode::Board {
@@ -662,7 +693,7 @@ impl Render for JiraView {
             let go_keys = keys.clone();
             let go = cx.processor(move |this, to: usize, window, cx| {
                 if let Some(key) = go_keys.get(to) {
-                    this.watch_detail(key.clone(), cx);
+                    this.step_detail(key.clone(), cx);
                     this.list_scroll.scroll_to_item(to);
                     window.focus(&this.focus, cx);
                 }

@@ -61,7 +61,7 @@ pub(super) struct Field {
     asked: bool,
     starting: bool,
     issues: Issues,
-    seen: bool,
+    pub(super) seen: bool,
     _watch: [Subscription; 6],
 }
 
@@ -314,6 +314,10 @@ impl Field {
         self.seen = seen;
         self.quota.hold(seen, cx);
         self.issues.set_seen(seen, cx);
+        self.plan.set_seen(seen, cx);
+        if seen {
+            self.replan(cx);
+        }
     }
 
     pub(super) fn sync_issues(&mut self, cx: &mut Context<Self>) {

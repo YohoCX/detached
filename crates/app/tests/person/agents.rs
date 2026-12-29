@@ -489,6 +489,28 @@ fn agent_details_show_scanning_and_custom_path_instead_of_not_on_path() {
 }
 
 everywhere!(
+    restart_all_hides_while_a_turn_finishes_and_tells_the_count,
+    |place| {
+        let words = "Retry payments\nfake: say Payments wait; wait done";
+        let me = &mut begins_over(place, words, "{}", |sb, _| common::step_by_step(sb));
+        me.sees("Payments wait");
+        std::fs::write(me.sb.path("claude/fake-version"), "2.1.401").unwrap();
+        me.opens_settings("Agents", "Installed agents");
+        me.sees("2.1.401");
+        me.sees("Restart all");
+        me.sees_no("restarts after its turn");
+        me.press("Restart all");
+        me.sees("1 mission restarts after its turn");
+        me.sees_no("Restart all");
+        std::fs::write(me.sb.path("claude/done"), "").unwrap();
+        me.sees_no("restarts after its turn");
+        me.sees_no("Restart all");
+        me.press("Back");
+        me.sees("Restarted on Claude 2.1.401");
+    }
+);
+
+everywhere!(
     a_chat_awaiting_a_worker_does_not_offer_another_agent,
     |place| {
         let me = &mut begins_over(place, WORDS, "{}", |sb, _| {

@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
@@ -61,12 +61,19 @@ struct State {
     connections: HashMap<ConnectionId, (EndpointId, Permission)>,
 }
 
-pub(crate) struct Allowlist {
-    pub(crate) relay: EndpointId,
+struct Inner {
     path: PathBuf,
     directory: File,
     _lock: File,
+    /// Serializes disk commits; always taken before `state` and never held by async hooks.
+    io: Mutex<()>,
     state: Mutex<State>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Allowlist {
+    pub(crate) relay: EndpointId,
+    inner: Arc<Inner>,
 }
 
 impl std::fmt::Debug for Allowlist {
@@ -111,12 +118,15 @@ impl Allowlist {
         Ok((
             Self {
                 relay: saved.relay,
-                path,
-                directory,
-                _lock: lock,
-                state: Mutex::new(State {
-                    saved,
-                    connections: HashMap::new(),
+                inner: Arc::new(Inner {
+                    path,
+                    directory,
+                    _lock: lock,
+                    io: Mutex::new(()),
+                    state: Mutex::new(State {
+                        saved,
+                        connections: HashMap::new(),
+                    }),
                 }),
             },
             printed_code,
@@ -124,19 +134,27 @@ impl Allowlist {
     }
 
     pub(crate) fn enroll(&self, message: Message<Enroll>) -> Reply {
-        let mut state = self.state.lock().unwrap();
-        if state.saved.host == Some(message.endpoint) {
-            return self.sync_directory();
+        let io = self.inner.io.lock().unwrap();
+        let next = {
+            let state = self.inner.state.lock().unwrap();
+            if state.saved.host == Some(message.endpoint) {
+                None
+            } else {
+                let code = state.saved.code.ok_or(StatusCode::CONFLICT)?;
+                let expected = Enroll::new(&code, self.relay, message.endpoint);
+                if !bool::from(expected.proof.ct_eq(&message.body.proof)) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let mut next = state.saved.clone();
+                next.code = None;
+                next.host = Some(message.endpoint);
+                Some(next)
+            }
+        };
+        match next {
+            Some(next) => self.commit(&io, next, |_| {}),
+            None => self.sync_directory(),
         }
-        let code = state.saved.code.ok_or(StatusCode::CONFLICT)?;
-        let expected = Enroll::new(&code, self.relay, message.endpoint);
-        if !bool::from(expected.proof.ct_eq(&message.body.proof)) {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let mut next = state.saved.clone();
-        next.code = None;
-        next.host = Some(message.endpoint);
-        self.commit(&mut state, next)
     }
 
     pub(crate) fn update(
@@ -144,35 +162,44 @@ impl Allowlist {
         message: Message<AllowlistRequest>,
         now: u64,
     ) -> Reply<Option<Snapshot>> {
-        let mut state = self.state.lock().unwrap();
-        if state.saved.host != Some(message.endpoint) {
-            return Err(StatusCode::FORBIDDEN);
-        }
         let AllowlistRequest::Sync(snapshot) = message.body else {
+            let state = self.inner.state.lock().unwrap();
+            if state.saved.host != Some(message.endpoint) {
+                return Err(StatusCode::FORBIDDEN);
+            }
             return Ok(state.saved.snapshot.clone());
         };
-        if let Some(current) = &state.saved.snapshot {
-            if &snapshot == current {
-                self.sync_directory()?;
-                return Ok(None);
+        let io = self.inner.io.lock().unwrap();
+        let next = {
+            let state = self.inner.state.lock().unwrap();
+            if state.saved.host != Some(message.endpoint) {
+                return Err(StatusCode::FORBIDDEN);
             }
-            if snapshot.revision <= current.revision {
-                return Err(StatusCode::CONFLICT);
-            }
+            let same = match &state.saved.snapshot {
+                Some(current) if &snapshot == current => true,
+                Some(current) if snapshot.revision <= current.revision => {
+                    return Err(StatusCode::CONFLICT);
+                }
+                _ => false,
+            };
+            (!same).then(|| {
+                let mut next = state.saved.clone();
+                if !snapshot.enabled {
+                    next.invite_floor = snapshot.revision.saturating_add(1);
+                }
+                next.admissions.retain_mut(|admission| {
+                    admission.used |=
+                        !snapshot.enabled || snapshot.devices.contains(&admission.endpoint);
+                    admission.grant.expires_at > now
+                });
+                next.snapshot = Some(snapshot);
+                next
+            })
+        };
+        match next {
+            Some(next) => self.commit(&io, next, |state| state.reconcile(now))?,
+            None => self.sync_directory()?,
         }
-
-        let mut next = state.saved.clone();
-        if !snapshot.enabled {
-            next.invite_floor = snapshot.revision.saturating_add(1);
-        }
-        next.admissions.retain_mut(|admission| {
-            admission.used |= !snapshot.enabled || snapshot.devices.contains(&admission.endpoint);
-            admission.grant.expires_at > now
-        });
-        next.snapshot = Some(snapshot);
-        let saved = self.commit(&mut state, next);
-        state.reconcile(now);
-        saved?;
         Ok(None)
     }
 
@@ -180,7 +207,7 @@ impl Allowlist {
         let grant = grant
             .verify::<Grant>(self.relay, GRANT_DOMAIN)
             .ok_or(StatusCode::FORBIDDEN)?;
-        let state = self.state.lock().unwrap();
+        let state = self.inner.state.lock().unwrap();
         if state.saved.host != Some(grant.endpoint) {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -205,44 +232,56 @@ impl Allowlist {
     }
 
     pub(crate) fn reserve_grant(&self, endpoint: EndpointId, grant: Grant, now: u64) -> Reply {
-        let mut state = self.state.lock().unwrap();
-        let snapshot = state
-            .saved
-            .snapshot
-            .as_ref()
-            .filter(|snapshot| snapshot.enabled)
-            .ok_or(StatusCode::FORBIDDEN)?;
-        if grant.revision < state.saved.invite_floor || grant.revision > snapshot.revision {
-            return Err(StatusCode::CONFLICT);
-        }
-
-        let mut next = state.saved.clone();
-        next.admissions
-            .retain(|admission| admission.grant.expires_at > now);
-        if next.allows(endpoint) {
-            return Err(StatusCode::CONFLICT);
-        }
-        for admission in &next.admissions {
-            if admission.grant.nonce == grant.nonce {
-                return if admission.endpoint == endpoint && !admission.used {
-                    self.sync_directory()
-                } else {
-                    Err(StatusCode::CONFLICT)
-                };
-            }
-            if admission.endpoint == endpoint && !admission.used {
+        let io = self.inner.io.lock().unwrap();
+        let next = {
+            let state = self.inner.state.lock().unwrap();
+            let snapshot = state
+                .saved
+                .snapshot
+                .as_ref()
+                .filter(|snapshot| snapshot.enabled)
+                .ok_or(StatusCode::FORBIDDEN)?;
+            if grant.revision < state.saved.invite_floor || grant.revision > snapshot.revision {
                 return Err(StatusCode::CONFLICT);
             }
+
+            let mut next = state.saved.clone();
+            next.admissions
+                .retain(|admission| admission.grant.expires_at > now);
+            if next.allows(endpoint) {
+                return Err(StatusCode::CONFLICT);
+            }
+            let mut replay = false;
+            for admission in &next.admissions {
+                if admission.grant.nonce == grant.nonce {
+                    if admission.endpoint == endpoint && !admission.used {
+                        replay = true;
+                        break;
+                    }
+                    return Err(StatusCode::CONFLICT);
+                }
+                if admission.endpoint == endpoint && !admission.used {
+                    return Err(StatusCode::CONFLICT);
+                }
+            }
+            if replay {
+                None
+            } else {
+                if next.admissions.len() >= 256 {
+                    return Err(StatusCode::TOO_MANY_REQUESTS);
+                }
+                next.admissions.push(Admission {
+                    grant,
+                    endpoint,
+                    used: false,
+                });
+                Some(next)
+            }
+        };
+        match next {
+            Some(next) => self.commit(&io, next, |_| {}),
+            None => self.sync_directory(),
         }
-        if next.admissions.len() >= 256 {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
-        }
-        next.admissions.push(Admission {
-            grant,
-            endpoint,
-            used: false,
-        });
-        self.commit(&mut state, next)
     }
 
     #[cfg(test)]
@@ -252,10 +291,27 @@ impl Allowlist {
     }
 
     fn admit(&self, endpoint: EndpointId, connection: ConnectionId, now: u64) -> Reply {
-        let mut state = self.state.lock().unwrap();
-        let permission = if state.saved.allows(endpoint) {
-            Permission::Paired
-        } else {
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            if state.saved.allows(endpoint) {
+                state
+                    .connections
+                    .insert(connection, (endpoint, Permission::Paired));
+                return Ok(());
+            }
+            if !state.saved.enabled() {
+                return Err(StatusCode::FORBIDDEN);
+            }
+        }
+        let io = self.inner.io.lock().unwrap();
+        let (next, expires_at) = {
+            let mut state = self.inner.state.lock().unwrap();
+            if state.saved.allows(endpoint) {
+                state
+                    .connections
+                    .insert(connection, (endpoint, Permission::Paired));
+                return Ok(());
+            }
             if !state.saved.enabled() {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -274,15 +330,20 @@ impl Allowlist {
             let admission = &mut next.admissions[index];
             let expires_at = admission.grant.expires_at;
             admission.used = true;
-            self.commit(&mut state, next)?;
-            Permission::Temporary(expires_at)
+            (next, expires_at)
         };
-        state.connections.insert(connection, (endpoint, permission));
+        self.commit(&io, next, |_| {})?;
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .connections
+            .insert(connection, (endpoint, Permission::Temporary(expires_at)));
         Ok(())
     }
 
     pub(crate) fn disconnect_revoked(&self, clients: &Clients, now: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.inner.state.lock().unwrap();
         state.reconcile(now);
         // iroh may still be between the access hook and connection registration.
         for (&id, &(endpoint, ref permission)) in &state.connections {
@@ -292,14 +353,23 @@ impl Allowlist {
         }
     }
 
-    fn commit(&self, state: &mut State, next: Saved) -> Reply {
-        storage(save(&self.path, &next))?;
-        state.saved = next;
+    fn commit(
+        &self,
+        _io: &MutexGuard<'_, ()>,
+        next: Saved,
+        after: impl FnOnce(&mut State),
+    ) -> Reply {
+        storage(save(&self.inner.path, &next))?;
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            state.saved = next;
+            after(&mut state);
+        }
         self.sync_directory()
     }
 
     fn sync_directory(&self) -> Reply {
-        storage(self.directory.sync_all().map_err(Into::into))
+        storage(self.inner.directory.sync_all().map_err(Into::into))
     }
 }
 
@@ -321,14 +391,24 @@ impl State {
 
 impl AccessControl for Allowlist {
     async fn on_connect(&self, request: &ClientRequest) -> Access {
-        match self.admit(request.endpoint_id(), request.connection_id(), now()) {
-            Ok(()) => Access::Allow,
-            Err(_) => Access::Deny { reason: None },
+        let allowlist = self.clone();
+        let endpoint = request.endpoint_id();
+        let connection = request.connection_id();
+        match tokio::task::spawn_blocking(move || allowlist.admit(endpoint, connection, now()))
+            .await
+        {
+            Ok(Ok(())) => Access::Allow,
+            Ok(Err(_)) | Err(_) => Access::Deny { reason: None },
         }
     }
 
     fn on_disconnect(&self, _endpoint: EndpointId, connection: ConnectionId) {
-        self.state.lock().unwrap().connections.remove(&connection);
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .connections
+            .remove(&connection);
     }
 }
 
@@ -425,13 +505,13 @@ mod tests {
         };
         sync(&relay, 1, &[device]).unwrap();
 
-        let backup = relay.path.with_extension("backup");
-        fs::rename(&relay.path, &backup).unwrap();
-        fs::create_dir(&relay.path).unwrap();
+        let backup = relay.inner.path.with_extension("backup");
+        fs::rename(&relay.inner.path, &backup).unwrap();
+        fs::create_dir(&relay.inner.path).unwrap();
         assert_eq!(sync(&relay, 2, &[]), Err(StatusCode::INTERNAL_SERVER_ERROR));
         assert!(relay.admit(device, connection(device), 0).is_ok());
-        fs::remove_dir(&relay.path).unwrap();
-        fs::rename(&backup, &relay.path).unwrap();
+        fs::remove_dir(&relay.inner.path).unwrap();
+        fs::rename(&backup, &relay.inner.path).unwrap();
         drop(relay);
 
         let (relay, _) = Allowlist::open(&path).unwrap();
@@ -489,7 +569,7 @@ mod tests {
         relay.admit(joined, joined_id, 99).unwrap();
         relay.disconnect_revoked(&Clients::default(), 100);
         assert!(matches!(
-            relay.state.lock().unwrap().connections[&joined_id].1,
+            relay.inner.state.lock().unwrap().connections[&joined_id].1,
             Permission::Revoked
         ));
         drop(relay);
@@ -540,7 +620,7 @@ mod tests {
         relay.admit(guest, conn, now).unwrap();
         relay.disconnect_revoked(&Clients::default(), now + INVITE_SECONDS);
         assert!(matches!(
-            relay.state.lock().unwrap().connections[&conn].1,
+            relay.inner.state.lock().unwrap().connections[&conn].1,
             Permission::Revoked
         ));
     }
@@ -563,5 +643,106 @@ mod tests {
         let (relay, third) = Allowlist::open(&path).unwrap();
         assert_eq!(relay.relay, id);
         assert!(third.is_none());
+    }
+
+    #[tokio::test]
+    async fn on_connect_offloads_blocking_admission_and_does_not_stall_async_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, code) = Allowlist::open(&dir.path().join("relay")).unwrap();
+        let host = SecretKey::generate();
+        let paired = SecretKey::generate().public();
+        let guest = SecretKey::generate().public();
+        enroll(&relay, code.unwrap(), host.public());
+        let ts = now();
+        relay
+            .update(
+                message(&relay, host.public(), snapshot(1, true, &[paired])),
+                ts,
+            )
+            .unwrap();
+        let grant = Grant {
+            nonce: [9; 32],
+            revision: 1,
+            expires_at: ts + INVITE_SECONDS,
+        };
+        let grant = Signed::sign(&host, relay.relay, GRANT_DOMAIN, grant).unwrap();
+        relay.reserve(message(&relay, guest, grant), ts).unwrap();
+
+        let request = |endpoint| {
+            ClientRequest::new(
+                endpoint,
+                ProtocolVersion::V2,
+                hyper::Request::new(()).into_parts().0,
+            )
+        };
+        struct Hold {
+            release: Option<std::sync::mpsc::Sender<()>>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl Drop for Hold {
+            fn drop(&mut self) {
+                drop(self.release.take());
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+
+        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let hold = Hold {
+            release: Some(release_tx),
+            thread: Some(std::thread::spawn({
+                let relay = relay.clone();
+                move || {
+                    let _io = relay.inner.io.lock().unwrap();
+                    let _ = locked_tx.send(());
+                    let _ = release_rx.recv();
+                }
+            })),
+        };
+        locked_rx.await.unwrap();
+
+        let guest_req = request(guest);
+        let guest_conn = guest_req.connection_id();
+        let guest_connect = tokio::spawn({
+            let relay = relay.clone();
+            async move { relay.on_connect(&guest_req).await }
+        });
+        tokio::task::yield_now().await;
+
+        let paired_req = request(paired);
+        let paired_conn = paired_req.connection_id();
+        assert!(matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                relay.on_connect(&paired_req),
+            )
+            .await
+            .unwrap(),
+            Access::Allow
+        ));
+        relay.disconnect_revoked(&Clients::default(), ts);
+        relay.on_disconnect(paired, paired_conn);
+        assert!(!guest_connect.is_finished());
+
+        drop(hold);
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), guest_connect)
+                .await
+                .unwrap()
+                .unwrap(),
+            Access::Allow
+        ));
+        assert!(
+            relay
+                .inner
+                .state
+                .lock()
+                .unwrap()
+                .connections
+                .contains_key(&guest_conn)
+        );
     }
 }

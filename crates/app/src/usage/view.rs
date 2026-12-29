@@ -66,6 +66,12 @@ enum Target {
     One(CallMachine),
 }
 
+fn current_pricing(cx: &App) -> Pricing {
+    Settings::in_scope(cx, Workspace::get(cx).scope().id())
+        .and_then(|s| s.block(BLOCK))
+        .unwrap_or_default()
+}
+
 pub struct UsageView {
     machines: Vec<Machine>,
     connected: Vec<bool>,
@@ -97,6 +103,7 @@ pub struct UsageView {
     bring: bool,
     seen: bool,
     reload_on_seen: bool,
+    pricing: Pricing,
     _subs: [Subscription; 6],
 }
 
@@ -145,6 +152,7 @@ impl UsageView {
             bring: false,
             seen: true,
             reload_on_seen: false,
+            pricing: current_pricing(cx),
             _subs: [
                 Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
                 cx.observe_global::<Own<Asked>>(Self::answer),
@@ -153,6 +161,11 @@ impl UsageView {
                     cx.notify();
                 }),
                 Settings::observe_shown(cx, |this, cx| {
+                    let pricing = current_pricing(cx);
+                    if pricing == this.pricing {
+                        return;
+                    }
+                    this.pricing = pricing;
                     if this.seen {
                         this.reload(cx);
                     } else {
@@ -351,9 +364,7 @@ impl UsageView {
         }
         let core = kernel::core(cx).clone();
         // Those that its button "Prices" opens.
-        let prices: Pricing = Settings::in_scope(cx, Workspace::get(cx).scope().id())
-            .and_then(|s| s.block(BLOCK))
-            .unwrap_or_default();
+        let prices = current_pricing(cx);
         self.generation += 1;
         let generation = self.generation;
         self.error = None;

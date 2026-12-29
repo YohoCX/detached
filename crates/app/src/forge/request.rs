@@ -464,7 +464,7 @@ impl Form {
             match went {
                 Ok(mr) => {
                     self.lines.retain(|line| line.repo != *repo);
-                    if !shown {
+                    if !shown || several {
                         created(&self.scope, &self.session, repo, mr, several, cx);
                     }
                 }
@@ -472,7 +472,7 @@ impl Form {
                     if let Some(line) = self.lines.iter_mut().find(|line| line.repo == *repo) {
                         line.error = Some(why.clone());
                     }
-                    if stale {
+                    if !shown || stale {
                         failed_to_create(why, cx);
                     }
                 }
@@ -480,9 +480,6 @@ impl Form {
         }
         cx.notify();
         if failed {
-            if !shown && !stale {
-                window::float(FORM, cx.entity(), window, cx);
-            }
             return;
         }
         ui_state::remove(&self.key, cx);
