@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::git::discovery;
 pub(crate) use crate::os::real as norm;
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -18,26 +19,12 @@ fn covers(entry: &Path, target: &Path) -> bool {
     target == entry || target.starts_with(entry)
 }
 
-fn worktree_main(dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join(".git")).ok()?;
-    let raw = text.strip_prefix("gitdir:")?.trim();
-    let gitdir = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        dir.join(raw)
-    };
-    let worktrees = gitdir.parent()?;
-    if worktrees.file_name()?.to_str()? != "worktrees" {
-        return None;
-    }
-    worktrees.parent()?.parent().map(Path::to_path_buf)
-}
-
 fn repo_main(path: &Path) -> Option<PathBuf> {
     for dir in path.ancestors() {
         let dot = dir.join(".git");
         if let Ok(meta) = std::fs::symlink_metadata(&dot) {
-            return meta.is_file().then(|| worktree_main(dir)).flatten();
+            let main = discovery::worktree_of(dir, &dot);
+            return main.filter(|_| meta.is_file()).map(PathBuf::from);
         }
     }
     None
@@ -620,5 +607,19 @@ mod tests {
         assert!(!is_read_only_in(&settings, &work, &api, None));
         assert!(!is_read_only(&sb.state, &api));
         snapshot::snapshot(&sb.state, &api).unwrap();
+    }
+
+    #[test]
+    fn the_folder_of_a_bare_repository_is_no_checkout_of_its_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |git: &str| {
+            let tree = dir.path().join("tree");
+            std::fs::create_dir_all(&tree).unwrap();
+            let git = dir.path().join(git).join("worktrees/tree");
+            std::fs::write(tree.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+            repo_main(&tree)
+        };
+        assert_eq!(of("shop/bare.git"), None);
+        assert_eq!(of("shop/.git"), Some(dir.path().join("shop")));
     }
 }
