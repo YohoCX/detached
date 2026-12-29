@@ -523,7 +523,7 @@ fn a_diff_in_the_log_keeps_its_keys_after_visiting_files() {
 
     // Another file raises Viewer's handlers; returning to Log must still run diff keys.
     me.press("README.md");
-    me.finds_written("hello");
+    me.sees("hello");
     me.press_tab("Log");
     me.sees("1 of 2");
     me.key("f7");

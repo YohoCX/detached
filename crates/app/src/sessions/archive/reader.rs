@@ -72,6 +72,7 @@ impl Archive {
     }
 
     pub(super) fn read(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        self.wanted = None;
         match reach(&entry.scope, cx) {
             Some(scope) if entry.state() != State::Deleted => {
                 self.read_mission(scope, &entry.line.id, cx);
@@ -90,6 +91,7 @@ impl Archive {
     }
 
     pub(super) fn read_mission(&mut self, scope: Scope, id: &str, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.open = Some(Open {
             chats: Some(Chats::of_mission(&scope, id, Self::settle, cx)),
             scope: scope.id().clone(),
@@ -101,6 +103,7 @@ impl Archive {
     }
 
     pub(super) fn read_loose(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
         let scope = Workspace::get(cx).scope().clone();
         self.open = Some(Open {
             chats: Some(Chats::of_none(&scope, |_, _| {}, cx)),
@@ -119,6 +122,7 @@ impl Archive {
         when: Option<i64>,
         cx: &mut Context<Self>,
     ) {
+        self.wanted = None;
         let id = scope.id().clone();
         let said = self.says_title(&chat, cx);
         let past = cx.new(|cx| transcript::Past::new(scope, chat, when, cx).untitled(said));
@@ -168,6 +172,7 @@ impl Archive {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
         match &mut self.open {
             Some(open) if open.mission.is_none() && open.chats.is_some() && open.past.is_some() => {
                 open.past = None;
@@ -178,9 +183,6 @@ impl Archive {
     }
 
     pub(super) fn reader(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(open) = &self.open else {
-            return div().into_any_element();
-        };
         let back = button("history.back", "Back")
             .quiet()
             .icon(Icon::Back)
@@ -191,6 +193,16 @@ impl Archive {
             .size_full()
             .min_h_0()
             .gap(space::MD);
+        let Some(open) = &self.open else {
+            if self.wanted.is_some() {
+                let head = row().flex_none().child(back);
+                return place
+                    .child(head)
+                    .child(empty("Reading the mission…"))
+                    .into_any_element();
+            }
+            return div().into_any_element();
+        };
         if let Some(id) = &open.mission {
             let entry = self.entries(cx).into_iter();
             let entry = entry
@@ -336,11 +348,20 @@ impl Archive {
     ) -> impl IntoElement + use<> {
         let all = chats.all(cx);
         let old = chats.left_over(cx);
-        let clear = (!old.is_empty()).then(|| {
-            button("archive.clear", "Clear…").on_click(cx.listener(move |this, _, window, cx| {
-                this.ask_clear(old.clone(), window, cx);
-            }))
-        });
+        let scope = self.open.as_ref().map_or_else(
+            || Workspace::get(cx).scope().id().clone(),
+            |open| open.scope.clone(),
+        );
+        let clear = (!old.is_empty())
+            .then(|| reach(&scope, cx))
+            .flatten()
+            .map(|scope| {
+                button("archive.clear", "Clear…").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.ask_clear(scope.clone(), old.clone(), window, cx);
+                    },
+                ))
+            });
         let tabs = dock::archived_tabs(cx).into_iter().enumerate();
         let tabs: Vec<_> = tabs
             .filter_map(|(n, doc)| {
@@ -359,10 +380,6 @@ impl Archive {
             _ => None,
         };
         let count = all.len();
-        let scope = self.open.as_ref().map_or_else(
-            || Workspace::get(cx).scope().id().clone(),
-            |open| open.scope.clone(),
-        );
         let active = Workspace::get(cx).scope().id() == &scope;
         let this = cx.weak_entity();
         let rows = list("archive.chats", count, move |n, _, cx| {

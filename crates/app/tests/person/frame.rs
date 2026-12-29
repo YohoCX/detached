@@ -304,3 +304,26 @@ fn the_window_stands_before_the_environment_is_read() {
     read.send(()).unwrap();
     common::wait_until(cx, fetches);
 }
+
+#[test]
+fn all_repositories_without_a_chat_hides_the_panel_toggle_and_keeps_the_panel() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-1");
+    me.sees("All repositories");
+    me.sees("Files");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Hide the panel"), 0, "{}", look.describe());
+    assert_eq!(look.buttons("Show the panel"), 0, "{}", look.describe());
+
+    me.press("This half");
+    me.cannot_as("Close", "no chat to show instead");
+    me.key("escape");
+    me.key("secondary-shift-w");
+
+    me.press_by("All repositories", "More");
+    me.press("New chat");
+    me.comes_to("panel should stay visible beside the new chat", |l| {
+        l.buttons("Hide the panel") == 1
+    });
+    me.sees("Files");
+}

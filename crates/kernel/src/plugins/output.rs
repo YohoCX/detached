@@ -22,6 +22,9 @@ pub(super) fn finish_schedule(
     result: Result<plugins::PluginOutput>,
     cx: &mut App,
 ) -> bool {
+    if !matches!(result, Err(Error::Cancelled)) {
+        super::schedules::record_run(key, cx);
+    }
     let failed = &mut cx.default_global::<Failed>().0;
     match result {
         Ok(parsed) => {

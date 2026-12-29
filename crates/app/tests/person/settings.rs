@@ -899,3 +899,35 @@ fn a_context_menu_in_settings_blocks_page_navigation() {
     me.key("j");
     me.sees("While Detached is in the background");
 }
+
+#[test]
+fn remote_repository_and_workspace_settings_lock_when_offline() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.sizes(1200., 2000.);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Settings");
+    me.sees("Take it off the list");
+    me.loses_the_line();
+    me.waits(15);
+    me.sees("It is not connected, so nothing changes here until it is back");
+    me.cannot("Read only");
+    me.cannot_as("Remove", "not connected");
+    me.opens_settings("Repositories", "Repositories");
+    me.sees("It is not connected, so nothing changes here until it is back");
+    me.cannot("Fetch in the background");
+    me.cannot("Agents may work here");
+    me.cannot_as("Set up", "not connected");
+    me.cannot_as("Add an exception…", "not connected");
+    me.goes_to("Workspaces");
+    me.cannot_as("New workspace", "not connected");
+    me.cannot_as("Add a folder", "not connected");
+    me.cannot_as("Adopt worktrees…", "not connected");
+    me.cannot_as("Rename", "not connected");
+    me.cannot_as("Add", "not connected");
+    me.has_the_line_again();
+    me.sees_no("It is not connected, so nothing changes here until it is back");
+}

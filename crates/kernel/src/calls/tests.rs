@@ -1022,3 +1022,96 @@ fn a_checkout_is_seen_while_it_runs(cx: &mut TestAppContext) {
     });
     assert!(cx.foreground_executor().block_test(done).is_err());
 }
+
+#[gpui::test]
+fn a_silent_tracker_leaves_common_reads_free(cx: &mut TestAppContext) {
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+    use detached_core::tracker::TrackerSource;
+
+    assert!(!Call::JiraRead(JiraRead::Sources).asks());
+    assert!(Call::JiraRead(JiraRead::Projects).asks());
+    let forge = |read| Call::Forge {
+        repo: String::new(),
+        read,
+    };
+    assert!(forge(ForgeRead::CurrentMr).asks());
+    assert!(!forge(ForgeRead::PipelineHosts).asks());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (seen, done) = (accepted.clone(), stop.clone());
+    let server = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { break };
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
+        }
+    });
+
+    let sb = Sandbox::new();
+    let account = jira::save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::Cloud,
+            base_url: format!("http://{addr}"),
+            email: "dev@example.com".into(),
+            label: "Silent".into(),
+            token: Some("token".into()),
+        },
+    )
+    .unwrap();
+    let file = sb.path("notes.txt");
+    std::fs::write(&file, "still responsive").unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.executor().allow_parking();
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(cx, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let source = TrackerSource::Jira {
+        account_id: account.id,
+    };
+    let reads: Vec<_> = (0..blocking::THREADS)
+        .map(|i| {
+            let source = source.clone();
+            cx.read(|cx| {
+                scope.jira_read(
+                    cx,
+                    JiraRead::IssueDetail {
+                        source: Some(source),
+                        key: format!("DET-{i}"),
+                    },
+                    |view| match view {
+                        JiraView::IssueDetail(detail) => Some(detail),
+                        _ => None,
+                    },
+                )
+            })
+        })
+        .collect();
+    crate::wait_until(cx, |_| accepted.load(Ordering::SeqCst) == 4);
+
+    let read =
+        cx.read(|cx| scope.read_file(cx, FileSource::Loose(file.display().to_string()), false));
+    let file_read = cx.foreground_executor().block_test(read).unwrap();
+    assert!(matches!(file_read.data, FileData::Content(_)));
+    assert_eq!(accepted.load(Ordering::SeqCst), 4);
+
+    drop(reads);
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    server.join().unwrap();
+    crate::wait_until(cx, blocking::idle);
+}

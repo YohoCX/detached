@@ -1,12 +1,11 @@
-//! What of the box outlives the app: the draft, and how the last turn was cut off.
+//! What of the box outlives the app: the draft and unconfirmed messages.
 
 use std::path::PathBuf;
 
-use detached_core::backend::{Part, StopReason};
+use detached_core::backend::Part;
 use gpui_kit::{App, AppContext, Context, Entity, Window};
 use kernel::calls::ScopeId;
-use kernel::chat::{Chat, DRAFT, KeptPart, by_id, delete_copies, draft_file, save_part};
-use kernel::session::{End, Item, State};
+use kernel::chat::{Chat, Cut, DRAFT, KeptPart, by_id, delete_copies, draft_file, save_part};
 use kernel::{blocking, ui_state};
 use kit::controls::fill;
 use kit::input::InputContent;
@@ -22,10 +21,6 @@ pub(super) struct Kept {
     pub(super) text: String,
     pub(super) pasted: Vec<String>,
     pub(super) files: Vec<KeptFile>,
-    /// The agent worked when the app closed.
-    cut: bool,
-    /// Why the last answer is not whole.
-    pub(super) stop: Option<StopReason>,
     pub(super) sent: Vec<Sent>,
 }
 
@@ -114,10 +109,7 @@ impl Kept {
             }
             return None;
         }
-        let mut kept: Self = ui_state::get(&key, cx)?;
-        kept.cut = false;
-        ui_state::set(&key, &kept, cx);
-        Some(kept)
+        ui_state::get(&key, cx)
     }
 
     fn has_words(&self) -> bool {
@@ -211,29 +203,10 @@ impl ChatView {
             // It was closed, and its words are put by.
             return;
         }
-        let run = chat.current().map(|s| s.read(cx));
-        let (cut, stop) = match run {
-            // What was cut off goes on there.
-            _ if chat.terminal => (false, None),
-            None => (self.kept.cut, self.kept.stop),
-            Some(s) if s.state == State::Running => (!s.stopping(), None),
-            Some(s) => {
-                let ends = s.items.iter().rev().find_map(|item| match item {
-                    Item::End { stop, .. } => Some(*stop),
-                    Item::PastTurn(_) => Some(self.kept.stop),
-                    _ => None,
-                });
-                let whole = matches!(s.state, State::Idle | State::Ended(End::Trust));
-                (self.kept.cut && !whole, ends.unwrap_or(self.kept.stop))
-            }
-        };
-        let whole = [StopReason::EndTurn, StopReason::Cancelled];
         let kept = Kept {
             text: self.input.read(cx).value().to_string(),
             pasted: self.pasted.clone(),
             files,
-            cut,
-            stop: stop.filter(|stop| !whole.contains(stop)),
             sent,
         };
         if kept == self.kept {
@@ -319,7 +292,8 @@ impl ChatView {
     /// The last turn was cut off as the app closed, and nothing was said since.
     pub(super) fn was_cut(&self, cx: &App) -> bool {
         let chat = self.session.read(cx);
-        self.kept.cut
+        chat.cut() == Some(Cut::Closed)
+            && !chat.terminal
             && chat.live(cx).is_none()
             && !chat.busy(cx)
             && chat.sessions.iter().any(|s| !s.read(cx).items.is_empty())

@@ -52,10 +52,7 @@ struct LetGo(HashMap<String, Vec<Doc>>);
 impl Global for LetGo {}
 
 pub(super) fn let_go(key: &str, cx: &mut App) {
-    let strip = own::<Layouts>(cx).terminals.remove(key);
-    // After the last window the tabs begin anew, as after a restart.
-    let others = kernel::workspace::windows(cx).len() > 1;
-    if let Some(strip) = strip.filter(|_| others) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.remove(key) {
         let docs = strip.tabs.iter().map(|t| t.read(cx).doc.clone()).collect();
         cx.default_global::<LetGo>().0.insert(key.to_owned(), docs);
     }
@@ -457,12 +454,18 @@ pub(crate) fn move_to(tab: &Entity<DocTab>, to: usize, window: &mut Window, cx: 
 }
 
 pub(crate) fn close_others(keep: &Entity<DocTab>, window: &mut Window, cx: &mut App) {
-    let others = tabs(cx)
-        .0
-        .into_iter()
-        .filter(|t| t != keep)
-        .map(|t| t.panel_id(cx))
-        .collect();
+    let mut others = Vec::new();
+    let mut blocked = None;
+    for tab in tabs(cx).0.into_iter().filter(|t| t != keep) {
+        if let Some(why) = tab.read(cx).close_blocked(cx) {
+            blocked.get_or_insert(why);
+        } else {
+            others.push(tab.panel_id(cx));
+        }
+    }
+    if let Some(why) = blocked {
+        kernel::activity::say(format!("Cannot close tab: {why}"), true, cx);
+    }
     panes::close_panels(others, window, cx);
 }
 

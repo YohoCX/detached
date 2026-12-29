@@ -5,14 +5,16 @@
 ## Acts keep their scope, mission, and board across awaits and notices
 
 Switching workspace, mission, tracker, or board while a request or save was running, or before clicking Open on a
-notice, caused the follow-up to act on the newly visible place, pop a transition menu over another board, or drop moves
-and error notices silently when the page view closed.
+notice, caused the follow-up to act on the newly visible place, pop a transition menu or recovery sheet over another
+place, leave cross-workspace resumed missions unopened, or drop moves and error notices when the view closed.
 
-Decided: capture `scope`, `session` (and `board_id` on a board) before any await or notice creation, pass them as
-plain arguments, and verify them after every await. Route notice opens through `Workspace::show_in_scope` after
-checking `chat::route` so unreachable remote scopes report an error, and delete unused `ToastAction::Session`. Run
-board transitions and their error notices via `kernel::spawn` so they outlive `JiraView`, and attach remote external
-docs to the exact chat returned by `chat::open::opening_chat` rather than `session_primary`.
+Decided: capture `scope`, `session` (and `board_id` on a board) before any await or notice creation, pass them as plain
+arguments (`tasks::edit`, `away::archive_now`, `provision::recover`, `drop_members_now`, `Archive::ask_clear`), and
+verify them after awaits. Route notice opens through `Workspace::show_in_scope` (checking `chat::route`) or
+`ToastAction::Place` (`notices::OpenPlace`), and delete unused `ToastAction::Session`. Own Resume sheets by the active
+scope while carrying the mission's scope, unify resume completion in `provision::finish_resume` (open in place or post
+an `Open` notice), and notify instead of popping a sheet when `recover` fires out of scope. Run board transitions via
+`kernel::spawn`, and attach remote external docs to the chat returned by `chat::open::opening_chat`.
 
 Why: GPUI keeps the window across spawns and defers, so only scope, mission, and board can change underneath an act.
 Explicit arguments match the existing `Scope`-passing pattern without adding wrapper state.
@@ -21,15 +23,17 @@ Rejected: a shared `Spot` struct across features (too heavy for what varies); si
 navigation back when a person has already moved on.
 
 Held by: `notices::run_action`, `drafts::say_kept`, `forge::request::created`, `plugins::attach_ext_doc_hit`,
-`chat::attach_external_doc`, `jira::board::actions::run_board_transition`, and `files::tree::private::NewPrivate`.
+`chat::attach_external_doc`, `jira::board::actions::run_board_transition`, `files::tree::private::NewPrivate`,
+`provision::{recover, finish_resume}`, and `mission::tasks::edit`.
 Watched by: `a_notice_opens_in_the_workspace_where_its_work_began`,
-`an_attached_doc_stays_in_its_mission_and_keeps_focus`, and
-`a_board_move_handles_closing_the_view_and_switching_boards`.
+`an_attached_doc_stays_in_its_mission_and_keeps_focus`, `a_board_move_handles_closing_the_view_and_switching_boards`,
+`allowing_agents_from_a_stuck_task_starts_only_that_mission_s_task`,
+`failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_it`, and
+`bringing_back_another_workspace_s_mission_tells_and_opens_it`.
 
-To look at: `chat::open::opening_chat` returns `None` if a remote chat takes over 12s to mirror, so attaching from
-Search into a slow cold remote mission stops after the "opens here once it comes" notice instead of attaching late.
-Also `notices::run_action` reports unreachable remote scopes via `chat::route`, while a deleted local workspace still
-relies on `show_in_scope` doing nothing.
+To look at: `chat::open::opening_chat` returns `None` if a remote chat takes over 12s to mirror, stopping after the
+waiting notice. `notices::run_action` reports unreachable remote scopes via `chat::route`, while a deleted local
+workspace still relies on `show_in_scope` doing nothing.
 
 ## A remote window keeps its slot's local workspace
 
@@ -101,8 +105,20 @@ Watched by: `cli_q_and_env_target_the_calling_terminals_workspace` and
 `query_in_does_not_leak_sessions_from_another_workspace`.
 
 To look at: if a local terminal was opened inside a remote window whose local workspace is not active in any window,
-`Workspace::window_of` returns `None` and `owner::ask` falls back to `main_window`. Host-wide `Recovery::Invite` still
-reads the frontmost window's local workspace.
+`Workspace::window_of` returns `None` and `owner::ask` falls back to `main_window`. `env run` on a windowless host
+still returns "No window to ask in." and awaits a choice on headless behavior.
+
+## A newly created remote workspace connects before follow-up edits
+
+On a fresh remote machine with no workspace yet, adding a folder with excluded repos, cloning, or adding from a loose
+file kept the empty-workspace scope, so exclusions failed and the window stayed on an empty workspace.
+Decided: `repos::ready_workspace` opens a `Remote` for the created id, awaits `LinkState::Online`, updates `Hosts`, and
+returns its live `Scope` before follow-up edits or `select_workspace`. Host `subscribe` waits for `Settings` to reach
+`core.revision()` before checking `workspace_exists`, and `calls::repos::edit_workspace` lists under the created id.
+Rejected: `Scope::for_workspace` alone (drops the connection gate; the host rejects writes not matching a subscription).
+Held by: `repos::ready_workspace`, `repos::list::add`, `files::loose`, `remote::host::subscribe`.
+Watched by: `first_repositories_on_a_fresh_machine_keep_their_workspace`.
+To look at: if a follow-up `ExcludeRepo` fails after `AddFolder`, the workspace exists while Add stays open with error.
 
 ## Small ones
 
@@ -112,3 +128,8 @@ reads the frontmost window's local workspace.
   (`an_attached_doc_stays_in_its_mission_and_keeps_focus`).
 - `nav::travel` steps through `kernel::nav` file history on `pages::REPOSITORY`, filtered to file locations of the open
   repository, before falling back to `pages::step` (`back_and_forward_walk_files_on_a_repository_page`).
+- `Workspace::switch` checks `!self.shows_local()`, `remote::go_to_machine` awaits local switch completion, and
+  `Machines` local Terminal dispatches `panel.terminalLocal`
+  (`machines_actions_for_this_computer_act_locally_from_a_remote_window`).
+- `open_usage_mission` routes via `Archive::find`, awaiting a loading ledger so other workspaces' chats, notes, and
+  live missions use `entry.scope` (`a_mission_of_another_workspace_opens_from_usage_with_its_chats_and_note`).

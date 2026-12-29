@@ -20,7 +20,7 @@ use kit::tokens::{space, window as size};
 use super::{Shell, bar, current_view, ground, mission, remote_state};
 use crate::dock::{columns, focus_chat, hide_panel, set_in_sight, set_panel_width};
 use crate::sizes;
-use crate::{actions, appearance, chat, keymap, pages, settings, window};
+use crate::{appearance, chat, keymap, pages, settings, window};
 
 /// All but the ground, so that a ground that moves draws nothing else again.
 pub(super) struct Content(WeakEntity<Shell>);
@@ -230,7 +230,7 @@ impl Shell {
         let menu = (beside || self.menu_is_over(window)).then(|| self.menu(window, cx));
         let has_panel = parts.panel.is_some();
         let mission = !self.blocked && self.page.id == pages::MISSION;
-        let mission = mission.then(|| bar::has_panel(window, cx));
+        let mission = mission.then(|| bar::panel_toggle(window, cx));
         let framed = frame(
             bar::line(self, menu.is_some(), mission, window, cx),
             parts.page,
@@ -252,9 +252,17 @@ impl Shell {
             self.sync_watchers(cx);
             self.meet_plugins(cx);
         }
-        if std::mem::take(&mut self.labels_after_palette) {
-            // Wait for the underlying controls to paint after the palette closes.
-            window.on_next_frame(|window, cx| actions::dispatch(window, cx, "hints.open"));
+        if std::mem::take(&mut self.open_labels) {
+            // Wait for a closing overlay or moved focus to paint before reading targets.
+            window.on_next_frame(|window, cx| {
+                if keymap::navigating(window)
+                    && !cx.has_active_drag()
+                    && let Some(shell) = super::shell(window, cx)
+                {
+                    shell.update(cx, |s, cx| s.labels.open(window, cx));
+                    window.refresh();
+                }
+            });
         }
         let label_scroll = cx.listener(|this, _, w, _| {
             if this.labels.clear() {

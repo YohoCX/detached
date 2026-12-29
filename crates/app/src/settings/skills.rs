@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use kernel::calls::{Scope, SettingsEdit};
 use kernel::resource::Interest;
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, small};
 use kit::controls::{button, toggle};
@@ -32,13 +33,16 @@ pub(super) fn repo_exception_page(
 
 fn page_in(scope: Scope, repo: Option<String>, prefix: String, cx: &mut App) -> AnyView {
     let data = kernel::skills::get(cx, scope.clone(), repo.clone());
-    cx.new(|cx| Page {
-        data: Interest::view(data, cx),
-        scope,
-        repo,
-        prefix,
-        busy: false,
-        error: None,
+    cx.new(|cx| {
+        Workspace::observe(cx, |_, cx| cx.notify()).detach();
+        Page {
+            data: Interest::view(data, cx),
+            scope,
+            repo,
+            prefix,
+            busy: false,
+            error: None,
+        }
     })
     .into()
 }
@@ -145,11 +149,12 @@ impl Page {
         let id = |what: &str| self.id(&format!("skills.{what}{of}.{}", s.name));
         let (line, tone) = state(s);
         let known = s.error.is_none() && s.trusted;
+        let off = self.busy || super::away(&self.scope).is_some();
         let switch = (known && (s.overridden.is_none() || s.disabled)).then(|| {
             let key = s.key();
             toggle(id("toggle."), format!("Agents get {}", s.name))
                 .on(!s.disabled)
-                .disabled(self.busy)
+                .disabled(off)
                 .on_change(cx.processor(move |this, on, _, cx| {
                     this.toggle_skill(key.clone(), on, cx);
                 }))
@@ -180,10 +185,11 @@ impl Page {
         let of = place(f.source, f.plugin.as_ref().map(|p| p.id.as_str()));
         let title = (f.plugin.as_ref()).map_or(f.source.title(), |p| p.name.as_str());
         let id = self.id(&format!("skills.folder.{of}"));
+        let off = self.busy || super::away(&self.scope).is_some();
         let switch = (f.source == Source::Agents).then(|| {
             toggle(self.id("skills.agents"), "Read ~/.agents/skills")
                 .on(f.on)
-                .disabled(self.busy)
+                .disabled(off)
                 .on_change(cx.processor(|this, on, _, cx| this.read_agents(on, cx)))
         });
         setting(id.clone(), title.to_owned())
@@ -201,10 +207,12 @@ impl Render for Page {
             .w_full()
             .gap(space::MD);
         let resource = self.data.read(cx);
+        let away = super::away(&self.scope);
         let read = |id: &str, label: &'static str| {
             button(self.id(id), label)
                 .quiet()
                 .disabled(self.busy)
+                .grey(away)
                 .on_click(cx.listener(|this, _, _, cx| this.data.refresh(cx)))
         };
         if let Some(e) = &resource.error {

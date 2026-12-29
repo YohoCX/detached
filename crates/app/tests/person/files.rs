@@ -510,7 +510,7 @@ everywhere!(back_and_forward_walk_files_on_a_repository_page, |place| {
     me.goes_to("Repositories");
     me.press("web");
     me.press("README.md");
-    me.finds_written("hello");
+    me.sees("hello");
 
     opens(me);
     me.press("notes.txt");
@@ -541,3 +541,97 @@ everywhere!(back_and_forward_walk_files_on_a_repository_page, |place| {
     me.sees("web");
     me.sees_no("Pick a file in the tree.");
 });
+
+everywhere!(
+    reopening_the_open_file_or_going_back_keeps_where_one_was_reading,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        me.press("notes.txt");
+        me.finds_written("number 60");
+        for _ in 0..20 {
+            me.key("down");
+        }
+        let check = |me: &mut Person| {
+            me.key("shift-end");
+            me.key("secondary-c");
+            me.has_copied("number 21");
+            me.key("left");
+        };
+        check(me);
+        // Clicking the already open file in the tree keeps the place instead of resetting to line 1.
+        me.press_by("later.txt", "notes.txt");
+        check(me);
+        // Opening another file and going Back restores the read line even without Go to Line.
+        me.press("later.txt");
+        me.finds_written("later");
+        me.key(BACK);
+        me.finds_written("number 60");
+        check(me);
+    }
+);
+
+everywhere!(
+    markdown_header_tracks_source_after_find_or_goto_and_read_only_markdown_returns_to_preview,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = seed(sb);
+            sb.commit(&api, "note.md", "# Note\n\n- [x] Ready\n", "Add note");
+            sb.git(&api, &["checkout", "-q", "cap"]);
+            sb.commit(&api, "note.md", "# Note\n\n- [x] Ready\n", "Cap note");
+            sb.git(&api, &["checkout", "-q", "main"]);
+        });
+        let picked = |look: &Look, name: &str| {
+            look.called(name).first().and_then(|e| e.checked()) == Some(true)
+        };
+        opens(me);
+        me.press("note.md");
+        me.sees("Ready");
+        me.sees_no("[x]");
+        assert!(picked(&me.stands_still(), "Read"));
+
+        me.key("secondary-f");
+        me.types("Ready");
+        me.finds_written("[x] Ready");
+        assert!(picked(&me.stands_still(), "Edit"));
+        assert!(!picked(&me.stands_still(), "Read"));
+        me.key("escape");
+        me.press("Read");
+        me.sees("Ready");
+        me.sees_no("[x]");
+        assert!(picked(&me.stands_still(), "Read"));
+
+        me.key("secondary-l");
+        me.types("3");
+        me.key("enter");
+        me.finds_written("[x] Ready");
+        assert!(picked(&me.stands_still(), "Edit"));
+        me.press("Read");
+        me.sees_no("[x]");
+
+        // Historical read-only Markdown offers Read | Source and returns to Preview after Find.
+        me.key("secondary-w");
+        me.press("Working tree");
+        me.types("cap");
+        me.key("enter");
+        me.sees("Back to the working tree");
+        me.press("note.md");
+        me.sees("Ready");
+        me.sees_no("[x]");
+        let look = me.stands_still();
+        assert!(picked(&look, "Read"));
+        assert!(look.called("Edit").is_empty());
+        assert!(!look.called("Source").is_empty());
+
+        me.key("secondary-f");
+        me.types("Ready");
+        me.finds_written("[x] Ready");
+        assert!(picked(&me.stands_still(), "Source"));
+        assert!(!picked(&me.stands_still(), "Read"));
+        me.key("escape");
+        me.press("Read");
+        me.sees("Ready");
+        me.sees_no("[x]");
+        assert!(picked(&me.stands_still(), "Read"));
+    }
+);

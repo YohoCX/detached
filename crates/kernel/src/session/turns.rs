@@ -559,7 +559,8 @@ impl Session {
         if let Some(why) = self.wake_due.take() {
             log_wake(self.id.as_deref(), why, "dropped", "session cancelled");
         }
-        (self.restart_at, self.resume_at) = (None, None);
+        (self.restart_at, self.restart_at_ms, self.resume_at) = (None, None, None);
+        self.resume_wakes = false;
         self.retries = 0;
         if self.retry_at.take().is_some() {
             self.note("It is not tried again.".into());

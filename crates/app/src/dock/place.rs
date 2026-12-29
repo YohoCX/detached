@@ -142,12 +142,17 @@ fn width_key(wide: bool) -> &'static str {
     if wide { FILE_WIDTH } else { LIST_WIDTH }
 }
 
+/// Whether the current session has a chat that can take the page when the panel hides.
+pub(crate) fn can_hide_panel(cx: &App) -> bool {
+    chats::chat(cx).is_some() || chats::chat_comes(cx)
+}
+
 pub(crate) fn columns(room: Pixels, cx: &App) -> Columns {
     if let Some(layouts) = owned::<Layouts>(cx) {
         layouts.room.set(room);
     }
     let panel = current_area(cx).is_some_and(|area| !docs(area.read(cx)).is_empty());
-    let chat = chats::chat(cx).is_some() || chats::chat_comes(cx);
+    let chat = can_hide_panel(cx);
     let place = place(cx);
     let wide = panel && wide_mode(cx);
     let chosen = sizes::share(width_key(wide), cx);
@@ -267,6 +272,9 @@ pub(crate) fn set_panel_width(to: Option<f32>, window: &mut Window, cx: &mut App
 }
 
 pub(crate) fn hide_panel(window: &mut Window, cx: &mut App) {
+    if !can_hide_panel(cx) {
+        return;
+    }
     set_place(
         |place| {
             (place.hidden, place.awaited) = (true, false);

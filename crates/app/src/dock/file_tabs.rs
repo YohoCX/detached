@@ -239,7 +239,7 @@ fn same_file(a: &Doc, b: &Doc) -> bool {
 fn draft_path(doc: &Doc) -> Option<std::path::PathBuf> {
     match doc {
         Doc::File(loc) if loc.rev.is_none() => {
-            Some(std::path::Path::new(&loc.repo).join(&loc.path))
+            Some(detached_core::any_path::join(&loc.repo, &loc.path).into())
         }
         Doc::Loose(path) => Some(path.into()),
         _ => None,
@@ -269,10 +269,12 @@ pub(super) fn replace_file(old: Doc, new: Doc, window: &mut Window, cx: &mut App
         return;
     }
     let data_dir = kernel::core(cx).data_dir.clone();
-    let wrote = kernel::blocking::run(cx, move || {
+    let wrote = kernel::blocking::save(cx, move || {
         for (old_key, new_key, draft) in moved {
             let _ = new_key.save(&data_dir, &draft);
-            old_key.remove(&data_dir);
+            if old_key.file() != new_key.file() {
+                old_key.remove(&data_dir);
+            }
         }
     });
     crate::spawn_window(window, cx, async move |cx| {

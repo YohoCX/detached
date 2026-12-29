@@ -216,7 +216,8 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
         JiraEdit::Transition { key, .. } => [On::JiraIssue(key.clone())].into(),
         JiraEdit::RememberMrTransition { .. } => BTreeSet::new(),
     };
-    let done = blocking::run(cx, move || {
+    let ask = matches!(edit, JiraEdit::SaveAccount(_) | JiraEdit::Transition { .. });
+    let done = blocking::run_as(cx, ask, move || {
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
         let mut account = None;
         let reply = match edit {

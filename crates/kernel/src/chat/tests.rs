@@ -465,3 +465,90 @@ fn what_is_kept_of_a_mission_goes_with_it_on_any_machine(cx: &mut TestAppContext
         }
     });
 }
+
+#[gpui::test]
+fn end_chat_refuses_terminal_mode_and_stops_busy_agent_before_closing(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    use detached_core::adapters::{BLOCK, CLAUDE, Config};
+    use futures::FutureExt;
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.commit(&repo, "README.md", "hi\n", "init");
+    let repo_str = repo.display().to_string();
+    sb.state.add_folder(None, repo_str.clone()).unwrap();
+    let fake = detached_core::testutil::claude::fake();
+    sb.state
+        .set_block(
+            BLOCK,
+            Config {
+                cli: [(CLAUDE.id.into(), fake.display().to_string())].into(),
+                codex: false,
+                ..Config::default()
+            },
+        )
+        .unwrap();
+    let state = Arc::new(sb.state);
+    let _dir = sb.dir;
+    cx.update(|cx| crate::init(state.clone(), cx));
+    wait_until(cx, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    let chat = cx.update(|cx| {
+        local(
+            scope.workspace.clone(),
+            MAIN.into(),
+            repo_str,
+            0,
+            vec![],
+            cx,
+        )
+    });
+    assert!(chat.update(cx, |c, cx| c.send("fake: say hi; hang", cx)));
+    wait_until(cx, |cx| {
+        chat.read(cx).busy(cx) && chat.read(cx).conversation(cx).is_some()
+    });
+    let conv_id = chat.read_with(cx, |c, cx| c.conversation(cx).unwrap().to_owned());
+    let chat_id = chat.read_with(cx, |c, _| c.id().to_owned());
+    let session = chat.read_with(cx, |c, _| c.current().unwrap().clone());
+
+    chat.update(cx, |c, _| c.terminal = true);
+    let err = cx
+        .foreground_executor()
+        .block_test(cx.update(|cx| end(&chat, cx)))
+        .unwrap_err();
+    assert!(err.to_string().contains("in a terminal"), "{err}");
+    assert!(cx.read(|cx| by_id(&scope, &chat_id, cx).is_some()));
+
+    chat.update(cx, |c, _| c.terminal = false);
+    let mut done = cx.update(|cx| end(&chat, cx)).fuse();
+    cx.run_until_parked();
+    assert!(
+        (&mut done).now_or_never().is_none(),
+        "End chat must wait for the busy agent to stop"
+    );
+    let mut finished = None;
+    for _ in 0..15 {
+        cx.run_until_parked();
+        if let Some(res) = (&mut done).now_or_never() {
+            finished = Some(res);
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_secs(1));
+    }
+    finished
+        .expect("End chat finishes after stopping agent")
+        .unwrap();
+    assert!(matches!(
+        session.read_with(cx, |s, _| s.state.clone()),
+        Run::Ended(_)
+    ));
+    assert!(cx.read(|cx| by_id(&scope, &chat_id, cx).is_none()));
+    wait_until(cx, |_| {
+        chat_index::index(&state)
+            .get(&conv_id)
+            .is_some_and(|e| e.archived)
+    });
+}

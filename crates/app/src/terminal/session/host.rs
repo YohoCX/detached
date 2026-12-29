@@ -74,7 +74,7 @@ impl Session {
                             kernel::activity::say(words, true, cx);
                             shared::settled(cx);
                         });
-                        _ = this.update(cx, Session::exited);
+                        _ = this.update(cx, |s, cx| s.exited(true, cx));
                         return;
                     }
                 };
@@ -110,7 +110,7 @@ impl Session {
             if let Some(remote) = Remote::get(scope.id(), cx) {
                 cx.observe(&remote, |session: &mut Self, remote, cx| {
                     if *remote.read(cx).state() == LinkState::Refused(Access::Revoked) {
-                        session.exited(cx);
+                        session.exited(true, cx);
                     } else {
                         cx.notify();
                     }
@@ -181,15 +181,12 @@ impl Session {
         let control = Control::Input(bytes);
         if let Some(input) = &self.input {
             Some(input.send(control))
-        } else if let Some(input) = self
-            .hosted
-            .as_mut()
-            .filter(|hosted| hosted.leader)
-            .and_then(|hosted| hosted.input.as_mut())
-        {
-            Some(input.try_send(control))
         } else {
-            None
+            self.hosted
+                .as_mut()
+                .filter(|hosted| hosted.leader)
+                .and_then(|hosted| hosted.input.as_mut())
+                .map(|input| input.try_send(control))
         }
     }
 
@@ -237,15 +234,12 @@ impl Session {
                     let bytes = s.pending_input.front()?.len();
                     if let Some(input) = &s.input {
                         Some(WaitTarget::Local(input.clone(), bytes))
-                    } else if let Some(input) = s
-                        .hosted
-                        .as_ref()
-                        .filter(|hosted| hosted.leader)
-                        .and_then(|hosted| hosted.input.clone())
-                    {
-                        Some(WaitTarget::Hosted(input, bytes))
                     } else {
-                        None
+                        s.hosted
+                            .as_ref()
+                            .filter(|hosted| hosted.leader)
+                            .and_then(|hosted| hosted.input.clone())
+                            .map(|input| WaitTarget::Hosted(input, bytes))
                     }
                 });
                 match wait {
@@ -428,7 +422,7 @@ fn apply_state(
         }
     }
     if state.exited {
-        s.exited(cx);
+        s.exited(true, cx);
     }
     if state.ready || state.exited || state.leader.is_some() {
         cx.notify();

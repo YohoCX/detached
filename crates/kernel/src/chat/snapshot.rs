@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::registry::{Chats, all, by_id, insert};
 use super::settings::provider;
-use super::{Chat, Next, Preparing};
+use super::{Chat, Cut, Next, Preparing};
 use crate::calls::ScopeId;
 use crate::session;
 
@@ -40,6 +40,8 @@ pub(crate) struct Snapshot {
     configured: bool,
     resumed: bool,
     terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut: Option<Cut>,
     #[serde(default)]
     preparing: Option<Preparing>,
 }
@@ -77,6 +79,7 @@ pub(crate) fn capture(
                 configured: chat.configured,
                 resumed: chat.resumed,
                 terminal: chat.terminal,
+                cut: chat.cut,
                 preparing: chat.preparing.clone(),
             };
             (chat.id.clone(), snapshot)
@@ -184,6 +187,7 @@ pub(crate) fn project(
             chat.configured = snapshot.configured;
             chat.resumed = snapshot.resumed;
             chat.terminal = snapshot.terminal;
+            chat.cut = snapshot.cut;
             chat.preparing = snapshot.preparing;
             if !had {
                 chat.take_draft(cx);

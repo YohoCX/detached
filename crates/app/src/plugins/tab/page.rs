@@ -68,6 +68,12 @@ impl View {
             return vec![];
         };
         let picked = self.selected(cx);
+        let rows = self.rows_res.as_ref().map(|r| r.read(cx));
+        let no_row = match rows {
+            Some(r) if r.loading() => Some("Refreshing rows…"),
+            Some(r) if r.error.is_some() => Some("Rows could not be read"),
+            _ => picked.is_none().then_some("Select a row first"),
+        };
         let refresh = icon_button("plugin.refresh", Icon::Refresh, "Refresh")
             .disabled(self.busy)
             .on_click(cx.listener(Self::reload));
@@ -76,19 +82,19 @@ impl View {
             let name = SharedString::from(format!("plugin.action.{id}"));
             button(name, action.title.clone())
                 .disabled(self.busy)
-                .grey((action.needs_row() && picked.is_none()).then_some("Select a row first"))
+                .grey(action.needs_row().then_some(no_row).flatten())
                 .on_click(cx.listener(move |v, _: &ClickEvent, window, cx| v.act(&id, window, cx)))
         });
         let open = tab.url.as_deref().map(|field| {
-            let url = picked.and_then(|row| row_url(row, field));
             let button = button("plugin.row.open", "Open in browser").quiet();
-            match url {
-                Some(url) => button
-                    .tip(format!("Open {url}"))
-                    .on_click(move |_, _, cx| crate::util::open_link(&url, cx)),
-                None => button
-                    .disabled(true)
-                    .tip("Select a row with a link to open it"),
+            match picked {
+                Some(row) => match row_url(row, field) {
+                    Some(url) => button
+                        .tip(format!("Open {url}"))
+                        .on_click(move |_, _, cx| crate::util::open_link(&url, cx)),
+                    None => button.grey(Some("This row has no link")),
+                },
+                None => button.grey(no_row),
             }
         });
         let copy = |words| icon_button("plugin.row.copy", Icon::Copy, words);
@@ -96,7 +102,7 @@ impl View {
             Some(text) => copy(format!("Copy selected row: {text}")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }),
-            None => copy("Select a row to copy it".into()).disabled(true),
+            None => copy("Copy selected row".into()).grey(no_row),
         };
         std::iter::once(refresh)
             .chain(own)

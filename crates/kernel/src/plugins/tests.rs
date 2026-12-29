@@ -1290,3 +1290,112 @@ fn a_plugin_that_warns_or_fails_is_told_by_the_system(cx: &mut TestAppContext) {
         assert_eq!(signal, want, "{level}");
     }
 }
+
+#[gpui::test]
+fn a_daily_schedule_counts_time_since_its_last_run_across_restarts(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let bin = sb.path("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        detached_core::testutil::fake_pg(),
+        bin.join(format!("pg-dev{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let dbs = bin.join("dbs.json");
+    fs::write(&dbs, r#"{"notice":{"title":"Daily one"}}"#).unwrap();
+    sb.state.env.write().unwrap().path = bin.display().to_string();
+
+    let source = sb.path("daily-plugin");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("plugin.toml"),
+        r#"detached = 2
+id = "daily"
+name = "Daily"
+
+[[schedules]]
+id = "sync"
+every_secs = 86400
+run = ["pg-dev", "list", "--json"]
+"#,
+    )
+    .unwrap();
+    let p = plugins::install(&sb.state, &source, &plugins::Scope::Global).unwrap();
+    plugins::accept(&sb.state, &p).unwrap();
+    plugins::set_on(&sb.state, &p, true).unwrap();
+
+    let Sandbox { dir: _dir, state } = sb;
+    let state = Arc::new(state);
+    cx.update(|cx| crate::init(state.clone(), cx));
+    crate::wait_until(cx, |cx| {
+        crate::settings::loaded(cx)
+            && cx
+                .try_global::<Schedules>()
+                .is_some_and(|s| s.active.len() == 1)
+    });
+
+    // Never ran before: runs after the one-minute startup floor rather than waiting 24 hours.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    crate::wait_until(cx, |cx| {
+        Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .any(|n| n.title == "Daily one")
+    });
+
+    // Restart 20 hours later: waits the remaining 4 hours, not a fresh 24 hours.
+    fs::write(&dbs, r#"{"notice":{"title":"Daily two"}}"#).unwrap();
+    cx.update(|cx| {
+        let _ = stop_all_schedules(cx);
+    });
+    crate::clock::pass(cx, Duration::from_secs(20 * 3600));
+    cx.update(|cx| {
+        cx.set_global(Schedules::default());
+        sync_schedules(true, cx);
+    });
+    crate::wait_until(cx, |cx| {
+        cx.try_global::<Schedules>()
+            .is_some_and(|s| s.active.len() == 1)
+    });
+    cx.executor().advance_clock(Duration::from_secs(3 * 3600));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| {
+        Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .any(|n| n.title == "Daily two")
+    }));
+    cx.executor().advance_clock(Duration::from_secs(3600));
+    crate::wait_until(cx, |cx| {
+        Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .any(|n| n.title == "Daily two")
+    });
+
+    // Restart 25 hours later (overdue): runs after the one-minute floor.
+    fs::write(&dbs, r#"{"notice":{"title":"Daily three"}}"#).unwrap();
+    cx.update(|cx| {
+        let _ = stop_all_schedules(cx);
+    });
+    crate::clock::pass(cx, Duration::from_secs(25 * 3600));
+    cx.update(|cx| {
+        cx.set_global(Schedules::default());
+        sync_schedules(true, cx);
+    });
+    crate::wait_until(cx, |cx| {
+        cx.try_global::<Schedules>()
+            .is_some_and(|s| s.active.len() == 1)
+    });
+    cx.executor().advance_clock(Duration::from_secs(60));
+    crate::wait_until(cx, |cx| {
+        Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .any(|n| n.title == "Daily three")
+    });
+}

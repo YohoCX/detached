@@ -50,7 +50,9 @@ pub struct Grid {
 }
 
 /// The shell has exited.
-pub struct Exited;
+pub struct Exited {
+    pub ok: bool,
+}
 
 /// Its machine has opened the shell.
 pub(super) struct Opened;
@@ -116,7 +118,7 @@ pub struct Session {
 impl EventEmitter<Exited> for Session {}
 impl EventEmitter<Opened> for Session {}
 
-type Exit = Shared<oneshot::Receiver<()>>;
+type Exit = Shared<oneshot::Receiver<bool>>;
 
 pub struct Started {
     screen: Screen,
@@ -162,7 +164,7 @@ impl Screen {
 fn started(
     screen: Screen,
     run: Local,
-    exited: oneshot::Receiver<()>,
+    exited: oneshot::Receiver<bool>,
     program: String,
     cwd: PathBuf,
 ) -> Started {
@@ -351,13 +353,18 @@ impl Session {
 
     pub fn running(&self) -> bool {
         if self.command {
-            return true;
+            return !self.ended;
         }
         match (self.shell_running, &self.processes) {
             (Some(running), _) => running,
             (None, Some(here)) => here.busy(),
             (None, None) => matches!(self.work, Some(Work::Front(_))),
         }
+    }
+
+    /// Commands that fail stay open so their error can be read.
+    pub(super) fn keep_after_exit(&self, ok: bool) -> bool {
+        self.command && !ok
     }
 
     pub fn work(&self) -> Work {
@@ -647,16 +654,19 @@ impl Session {
         cx.notify();
     }
 
-    fn exited(&mut self, cx: &mut Context<Self>) {
+    fn exited(&mut self, ok: bool, cx: &mut Context<Self>) {
         self.fail_hosted(super::ENDED.into(), cx);
-        cx.emit(Exited);
+        if self.keep_after_exit(ok) {
+            cx.refresh_windows();
+        }
+        cx.emit(Exited { ok });
     }
 }
 
 fn exit_task(exited: Exit, cx: &mut Context<Session>) -> Task<()> {
     kernel::spawn_entity(cx, async move |this, cx| {
-        let _ = exited.await;
-        let _ = this.update(cx, Session::exited);
+        let ok = exited.await.unwrap_or(false);
+        let _ = this.update(cx, |s, cx| s.exited(ok, cx));
     })
 }
 

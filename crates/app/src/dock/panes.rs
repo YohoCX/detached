@@ -557,9 +557,15 @@ fn keep(a: &DockArea, id: PanelId, cx: &mut App) {
     }
 }
 
+fn can_close_half(cx: &App) -> bool {
+    super::can_hide_panel(cx)
+        || super::current_area(cx).is_some_and(|a| groups(a.read(cx)).len() > 1)
+}
+
 fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
     let close = item("pane.close", "Close")
         .keys(crate::keymap::keys_for("pane.close", cx))
+        .grey((!can_close_half(cx)).then_some("no chat to show instead"))
         .on_click(move |w, cx| close_half(Some(node), w, cx));
     [
         ("Second tool under this one", "pane.splitDown"),
@@ -628,7 +634,7 @@ pub(super) fn new_menu(node: NodeId) -> impl IntoElement {
 
 type Run = fn(&mut Window, &mut App);
 
-const ACTIONS: [(&str, Run); 16] = [
+const ACTIONS: [(&str, Run); 15] = [
     ("pane.splitDown", |w, cx| split(w, cx)),
     ("pane.next", |w, cx| next(1, w, cx)),
     ("pane.prev", |w, cx| next(-1, w, cx)),
@@ -645,7 +651,6 @@ const ACTIONS: [(&str, Run); 16] = [
     ("pane.maximize", |w, cx| {
         super::toggle_fill(super::Fill::Window, w, cx)
     }),
-    ("pane.close", |w, cx| close_half(None, w, cx)),
     ("tab.close", close),
     ("pane.resizeLeft", |w, cx| super::widen(1., w, cx)),
     ("pane.resizeRight", |w, cx| super::widen(-1., w, cx)),
@@ -661,7 +666,16 @@ pub(super) fn register(cx: &mut App) -> Vec<Registration> {
     super::register_doc(cx, "new-tab", EmptyDoc);
     hooks::register_new_tab(cx, "dock.tools", 20, tool_items);
     let register = |(id, run)| actions::register(cx, id, run);
-    ACTIONS.into_iter().map(register).collect()
+    ACTIONS
+        .into_iter()
+        .map(register)
+        .chain([actions::register_when(
+            cx,
+            "pane.close",
+            can_close_half,
+            |w, cx| close_half(None, w, cx),
+        )])
+        .collect()
 }
 
 struct EmptyDoc;
