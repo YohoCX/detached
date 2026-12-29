@@ -664,3 +664,36 @@ everywhere!(
         });
     }
 );
+
+#[test]
+fn n_p_and_find_action_walk_changes_in_changes_view() {
+    let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));
+    me.sizes(1600., 900.);
+    opens(me);
+    me.press("long.txt");
+    me.sees("number 5 changed");
+    me.key("n");
+    me.sees("number 150 changed");
+    me.key("p");
+    me.sees("number 5 changed");
+    me.orders("Next change");
+    me.sees("number 150 changed");
+    me.orders("Previous change");
+    me.sees("number 5 changed");
+
+    me.menu_of("long.txt");
+    me.press("Find in the diff");
+    me.key("n");
+    me.key("p");
+    me.finds_written("np");
+    me.key("escape");
+    me.key("n");
+    me.sees("number 150 changed");
+
+    me.press_tab("Files");
+    me.sees("README.md");
+    me.press_tab("Changes");
+    me.sees("number 150 changed");
+    me.orders("Previous change");
+    me.sees("number 5 changed");
+}

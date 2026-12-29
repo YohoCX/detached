@@ -289,6 +289,7 @@ fn keyed<E: InteractiveElement>(list: E, this: &Entity<Opener>) -> E {
     finds(list, move |back, cx| {
         walk.update(cx, |s, cx| s.walk(false, back, cx))
     })
+    .key_context("Menu Select Tree")
     .on_action(move |_: &SelectRight, window, cx| {
         right.update(cx, |s, cx| s.enter(window, cx));
     })

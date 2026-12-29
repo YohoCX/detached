@@ -275,7 +275,7 @@ impl ChatView {
         let parts = parts.into_iter().map(Attached::restored);
         self.attached.extend(parts);
         if text.is_empty() {
-            return self.composer_changed(cx);
+            return self.composer_changed(window, cx);
         }
         self.input.update(cx, |s, cx| {
             let input = s.value();
@@ -289,7 +289,7 @@ impl ChatView {
             let range = range.start + offset..range.end + offset;
             s.set_selected_range_with_direction(range, reversed, cx);
         });
-        self.composer_changed(cx);
+        self.composer_changed(window, cx);
     }
 
     pub(super) fn observe_outgoing(entry: &Entity<Outgoing>, cx: &mut Context<Self>) {
@@ -644,7 +644,7 @@ impl ChatView {
             .update(cx, |s, cx| fill(s, draft.text, window, cx));
         self.focus(window, cx);
         self.transcript = None;
-        self.composer_changed(cx);
+        self.composer_changed(window, cx);
     }
 
     /// The one sent from here that waits on its machine as `queued`.

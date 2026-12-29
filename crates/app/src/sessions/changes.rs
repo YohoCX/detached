@@ -35,7 +35,6 @@ use kit::tokens::{ICON_SMALL, files as file_size, space};
 
 use super::changed::{Changed, ChangedFile};
 use super::mission;
-use crate::actions::Run;
 use crate::keymap::act_item;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
@@ -739,23 +738,18 @@ impl Render for Changes {
                 d.child(list.flex_1().min_h_0())
             });
         let list_w = sizes::share(LIST_WIDTH, cx).map_or(file_size::tree(), |s| self.width * s);
-        let own = match beside {
-            true => self.width - list_w,
-            false => self.width,
-        };
-        self.pane.update(cx, |pane, cx| {
-            pane.split(own >= file_size::diff_split(), cx)
-        });
+        let own = self.width - if beside { list_w } else { Pixels::ZERO };
+        let split = own >= file_size::diff_split();
+        self.pane.update(cx, |pane, cx| pane.split(split, cx));
         let strip = has_diff.then(|| self.strip(list_shown, cx));
+        let diff = has_diff && !(narrow && list_shown) && self.pane.read(cx).has_diff(cx);
+        let ctx = if diff { "Changes Diff" } else { "Changes" };
         let body = self.body(list_pane, has_diff, narrow, list_shown, list_w);
         let view = cx.entity();
         column()
             .id("changes")
             .test_support()
-            .key_context("Changes")
-            .on_action(cx.listener(|this, run: &Run, _, cx| {
-                this.pane.update(cx, |pane, cx| pane.walk(run, cx));
-            }))
+            .key_context(ctx)
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
