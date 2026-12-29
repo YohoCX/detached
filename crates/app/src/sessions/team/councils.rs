@@ -1,7 +1,6 @@
 //! The mission's Councils, and what they found and nobody closed yet.
 
 use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use detached_core::council::Run;
@@ -145,9 +144,10 @@ impl Councils {
             .collect();
         self.0.retain(|path, _| repos.contains(path));
         for path in repos {
-            if let Entry::Vacant(slot) = self.0.entry(path) {
-                let all = rounds::rounds(cx, slot.key());
-                slot.insert(Interest::shared_view(all, cx));
+            // Another workspace may have a repository at the same path.
+            let all = rounds::rounds(cx, &path);
+            if self.0.get(&path).map(Interest::resource) != Some(&all) {
+                self.0.insert(path, Interest::shared_view(all, cx));
             }
         }
     }
