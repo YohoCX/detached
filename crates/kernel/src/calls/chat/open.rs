@@ -141,8 +141,9 @@ fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Resul
         if let Some((provider, text, e)) = earlier {
             sessions::prepare_chat(&core, &repo)?;
             std::fs::write(Path::new(&repo).join(EARLIER), text)?;
-            if !e.title.trim().is_empty() {
-                set.name = sessions::name_by_prompt(&core, &workspace, &set.id, &e.title)?;
+            // A title that no mission may have leaves the usual name.
+            if let Ok(name) = sessions::name_by_prompt(&core, &workspace, &set.id, &e.title) {
+                set.name = name;
             }
             agent = Some(provider);
         }
@@ -175,12 +176,22 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
         Ok(p) if chat::provider_config(cx).shows(p) => p,
         _ => return Task::ready(Err(error("This agent is not available"))),
     };
-    let opened = mission(scope, None, cx);
+    if let Err(e) = whole(&start.prompt) {
+        return Task::ready(Err(e));
+    }
+    if let Some(receipt) = &start.receipt
+        && let Some(chat) =
+            chat::all(&scope, cx).find(|c| c.read(cx).prompt_state(receipt, cx).is_some())
+    {
+        let mission = chat.read(cx).owner().map_or(MAIN, |(_, id)| id).to_owned();
+        return Task::ready(Ok(opened(chat, &scope, mission, cx)));
+    }
+    let made = mission(scope, None, cx);
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let Reply::ChatOpened(at) = opened.await? else {
+            let Reply::ChatOpened(at) = made.await? else {
                 return Err(invalid());
             };
             cx.update(|cx| {
@@ -194,7 +205,7 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
                     if let Some(effort) = start.effort {
                         chat.set(Setting::Effort(effort), cx)?;
                     }
-                    let mut first = Submission::from(start.prompt);
+                    let mut first = Submission::new(start.prompt, start.receipt);
                     first.prompt.chips.clear();
                     check(chat, &first.prompt, cx)?;
                     chat.begin(start.begin, first, cx);
@@ -217,6 +228,10 @@ impl Earlier {
             text += &match item {
                 Item::User(_) if item.own_line().is_some() => continue,
                 Item::User(words) => format!("\n## The person\n\n{words}\n"),
+                Item::Attached(files) => {
+                    let names: Vec<_> = files.into_iter().map(|file| file.name).collect();
+                    format!("\n- Attached: {}\n", names.join(", "))
+                }
                 Item::Text(words) => format!("\n## The agent\n\n{words}\n"),
                 Item::Tool(tool) => {
                     format!("\n- {}\n", tool.title.or(tool.kind).unwrap_or_default())

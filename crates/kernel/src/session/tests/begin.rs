@@ -7,6 +7,14 @@ use crate::calls::{ChatAction, ChatRef, OpenChat, Start, WriteOutcome};
 use crate::chat::{self, Chat, State as ChatState};
 
 fn begin(repos: Vec<String>, cx: &mut TestAppContext) -> (Entity<Chat>, ChatRef) {
+    begin_as(None, repos, cx)
+}
+
+fn begin_as(
+    receipt: Option<&str>,
+    repos: Vec<String>,
+    cx: &mut TestAppContext,
+) -> (Entity<Chat>, ChatRef) {
     let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
     let start = Start {
         begin: Beginning {
@@ -19,6 +27,7 @@ fn begin(repos: Vec<String>, cx: &mut TestAppContext) -> (Entity<Chat>, ChatRef)
         model: None,
         effort: None,
         prompt: "say hello".into(),
+        receipt: receipt.map(String::from),
     };
     let open = cx.read(|cx| scope.open_chat(cx, OpenChat::Start(Box::new(start))));
     let at = cx.foreground_executor().block_test(open).unwrap();
@@ -76,4 +85,16 @@ fn without_repositories_the_message_goes_at_once(cx: &mut TestAppContext) {
     let (chat, _) = begin(vec![], cx);
     assert!(chat.read_with(cx, |c, _| c.preparing().is_none()));
     wait_until(cx, |cx| said(chat.read(cx), cx) == ["say hello", "hello"]);
+}
+
+#[gpui::test]
+fn work_that_is_sent_again_leads_to_the_mission_it_began(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let (chat, at) = begin_as(Some("first"), vec![f.repo.clone()], cx);
+    let again = begin_as(Some("first"), vec![f.repo.clone()], cx);
+    assert_eq!((&again.0, &again.1.workset), (&chat, &at.workset));
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    assert_eq!(begin_as(Some("first"), vec![f.repo.clone()], cx).0, chat);
+    assert_ne!(begin_as(Some("second"), vec![f.repo.clone()], cx).0, chat);
 }

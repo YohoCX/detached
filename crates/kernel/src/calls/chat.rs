@@ -74,13 +74,16 @@ pub struct Earlier {
 }
 
 /// Work given to a new mission. Without repositories its agent picks them.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Start {
     pub begin: Beginning,
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prompt: Prompt,
+    /// The same one again leads to the mission it has begun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -667,8 +670,8 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
     Ok(())
 }
 
-/// Whether the chat's agent can take `prompt`.
-fn check(chat: &Chat, prompt: &Prompt, cx: &App) -> Result<()> {
+/// Whether any agent can take `prompt`.
+fn whole(prompt: &Prompt) -> Result<()> {
     if prompt.text.trim().is_empty() && prompt.parts.is_empty() {
         return Err(error("Write a prompt or attach a file"));
     }
@@ -678,6 +681,12 @@ fn check(chat: &Chat, prompt: &Prompt, cx: &App) -> Result<()> {
     }) {
         return Err(error("Images must be between 1 byte and 5 MB"));
     }
+    Ok(())
+}
+
+/// Whether the chat's agent can take `prompt`.
+fn check(chat: &Chat, prompt: &Prompt, cx: &App) -> Result<()> {
+    whole(prompt)?;
     if chat.takes_no_images(cx) && prompt.parts.iter().any(|p| matches!(p, Part::Image { .. })) {
         return Err(error("This agent takes no images"));
     }

@@ -123,6 +123,22 @@ impl Field {
             self.plan.known = Some((of.clone(), plan.clone()));
             cx.notify();
         }
+        let (field, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let go_on = |_, window: &mut Window, cx: &mut App| {
+                field.update(cx, |field, cx| field.go_on(window, cx)).ok()
+            };
+            _ = window.update(cx, go_on);
+        });
+    }
+
+    /// Whether it is known what a start would make, or that this cannot be known before it.
+    pub(super) fn planned(&self, cx: &App) -> bool {
+        let start = self.beginning(String::new(), cx);
+        let failed = self.plan.asked.as_ref().is_some_and(|(of, plan)| {
+            *of == start && plan.loaded(cx).is_some_and(|plan| plan.error.is_some())
+        });
+        start.repos.is_empty() || self.older(cx) || failed || self.known(cx).is_some()
     }
 
     /// The last answer, while it is still about what is chosen.
