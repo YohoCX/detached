@@ -2157,3 +2157,78 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
     );
     assert!(!Path::new(&after2.members[0].path).exists());
 }
+
+#[test]
+fn listing_and_chat_repos_avoid_duplicate_worktree_lists_and_rev_parse() {
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let api = sb.clone_pair("api");
+    let web = sb.clone_pair("web");
+    for repo in [&api, &web] {
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+    }
+    let make = |repo: &Path, name: &str| {
+        let tree = sb.path(name);
+        let at = tree.display().to_string();
+        sb.git(repo, &["worktree", "add", "-qb", name, &at]);
+        adopt(&sb.state, &ws, name, &[at]).unwrap()
+    };
+    let m1 = make(&api, "m1");
+    let _m2 = make(&api, "m2");
+    let m3 = make(&api, "m3");
+    archive(&sb.state, &ws, &m3.id).unwrap();
+    let _m4 = make(&web, "m4");
+
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let read = || -> Vec<String> {
+        fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+            .collect()
+    };
+
+    let listing = list(&sb.state, &ws).unwrap();
+    assert_eq!(
+        listing.sets.iter().filter(|s| s.archived.is_none()).count(),
+        3
+    );
+    assert_eq!(
+        listing.sets.iter().filter(|s| s.archived.is_some()).count(),
+        1
+    );
+    let ran = read();
+    let wt = ran.iter().filter(|c| c.starts_with("git worktree")).count();
+    let rp = ran
+        .iter()
+        .filter(|c| c.starts_with("git rev-parse"))
+        .count();
+    assert!(wt <= 2, "{wt} worktree calls in list:\n{}", ran.join("\n"));
+    assert_eq!(rp, 0, "rev-parse calls in list:\n{}", ran.join("\n"));
+
+    let before = ran.len();
+    let repos = chat_repos(&sb.state, &ws, &m1.id).unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].path, m1.members[0].path);
+    let ran = read().split_off(before);
+    let wt = ran.iter().filter(|c| c.starts_with("git worktree")).count();
+    let rp = ran
+        .iter()
+        .filter(|c| c.starts_with("git rev-parse"))
+        .count();
+    assert_eq!(
+        wt,
+        0,
+        "{wt} worktree calls in chat_repos:\n{}",
+        ran.join("\n")
+    );
+    assert_eq!(rp, 0, "rev-parse calls in chat_repos:\n{}", ran.join("\n"));
+}

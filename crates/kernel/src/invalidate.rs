@@ -403,11 +403,30 @@ fn pass(cx: &mut App, which: Which) {
 fn find(core: &AppState, asked: Vec<Asked>) -> (Listed, waiting::Checkouts) {
     _ = api::assign_ids(core);
     let all = api::get_settings(core).workspaces;
+    let mut lists = Vec::with_capacity(all.len());
+    let mut linked = detached_core::sessions::LinkedTrees::new();
+    for w in &all {
+        let (repos, trees) = core.list_repos_with_linked(&w.id);
+        linked.extend(trees);
+        lists.push(RepoList::new(repos));
+    }
+    let inputs: Vec<(&str, &[RepoInfo])> = all
+        .iter()
+        .zip(&lists)
+        .map(|(w, list)| (w.id.as_str(), list.repos.as_slice()))
+        .collect();
+    let per_ws = match detached_core::sessions::list_all(core, &inputs, &linked) {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = e.to_string();
+            (0..all.len())
+                .map(|_| Err(detached_core::error::Error::Other(msg.clone())))
+                .collect()
+        }
+    };
     let mut checkouts = Vec::new();
     let mut workspaces = Vec::new();
-    for w in &all {
-        let list = RepoList::new(api::list_repos(core, &w.id));
-        let sessions = detached_core::sessions::list_for(core, &w.id, &list.repos);
+    for ((w, list), sessions) in all.iter().zip(lists).zip(per_ws) {
         let sets = sessions.as_ref().map_or(&[][..], |s| &s.sets);
         checkouts.extend(waiting::checkouts(&w.id, &list, sets));
         let sessions = sessions.map_err(|error| FileProblem {
@@ -585,6 +604,7 @@ impl Global for Interests {}
 struct WatchInterest {
     scope: ScopeId,
     paths: WatchSet,
+    trees: BTreeSet<String>,
     feed: Option<WatchFeed>,
 }
 
@@ -593,21 +613,54 @@ struct WatchFeed {
     emit: Box<dyn Fn(On)>,
 }
 
-fn register(scope: ScopeId, paths: WatchSet, feed: Option<WatchFeed>, cx: &mut App) -> Entity<()> {
+fn repo_trees(paths: &WatchSet) -> BTreeSet<String> {
+    paths
+        .iter()
+        .filter_map(|p| match p {
+            WatchPath::Repo(path) => Some(path.clone()),
+            WatchPath::File(_) => None,
+        })
+        .collect()
+}
+
+fn register(
+    scope: ScopeId,
+    paths: WatchSet,
+    trees: BTreeSet<String>,
+    feed: Option<WatchFeed>,
+    cx: &mut App,
+) -> Entity<()> {
     let key = cx.new(|_| ());
     let id = key.entity_id();
     cx.observe_release(&key, move |_, cx| {
         cx.default_global::<Interests>().0.remove(&id);
     })
     .detach();
-    cx.default_global::<Interests>()
-        .0
-        .insert(id, WatchInterest { scope, paths, feed });
+    cx.default_global::<Interests>().0.insert(
+        id,
+        WatchInterest {
+            scope,
+            paths,
+            trees,
+            feed,
+        },
+    );
     key
 }
 
+#[cfg(test)]
 pub(crate) fn hold(scope: ScopeId, paths: WatchSet, cx: &mut App) -> Entity<()> {
-    register(scope, paths, None, cx)
+    let trees = repo_trees(&paths);
+    register(scope, paths, trees, None, cx)
+}
+
+pub(crate) fn hold_for(
+    scope: ScopeId,
+    paths: WatchSet,
+    trees: BTreeSet<String>,
+    cx: &mut App,
+) -> Entity<()> {
+    register(scope, paths, trees, None, cx)
 }
 
 pub(crate) fn watch_client(
@@ -619,7 +672,7 @@ pub(crate) fn watch_client(
         ready: RefCell::default(),
         emit: Box::new(emit),
     };
-    register(scope, WatchSet::new(), Some(feed), cx)
+    register(scope, WatchSet::new(), BTreeSet::new(), Some(feed), cx)
 }
 
 pub(crate) fn set_watches(key: &Entity<()>, paths: WatchSet, cx: &mut App) {
@@ -633,6 +686,7 @@ pub(crate) fn set_watches(key: &Entity<()>, paths: WatchSet, cx: &mut App) {
         if let Some(feed) = &entry.feed {
             feed.ready.borrow_mut().retain(|path| paths.contains(path));
         }
+        entry.trees = repo_trees(&paths);
         entry.paths = paths;
     }
 }

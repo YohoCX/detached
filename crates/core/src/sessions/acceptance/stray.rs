@@ -8,7 +8,7 @@ use crate::git::status;
 
 /// The commit of a checkout on no branch, and whether nothing in it is uncommitted.
 pub(super) fn on_no_branch(env: &Env, checkout: &Path) -> Option<(String, bool)> {
-    let st = status::status(env, checkout).ok()?;
+    let st = status::summary(env, checkout).ok()?;
     let stray = st.branch.is_none() && st.in_progress.is_none();
     Some((st.head.filter(|_| stray)?, st.changes.is_empty()))
 }

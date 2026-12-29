@@ -429,3 +429,107 @@ fn a_repo_is_read_once_it_is_watched_though_more_is_wanted_by_then(cx: &mut Test
                 .is_some_and(|l| l.0.contains_key(&read))
     });
 }
+
+#[gpui::test]
+fn ref_only_interests_do_not_watch_worktrees(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+
+    use super::watching::Watched;
+    use crate::resource::{Interest, Policy};
+
+    let sb = Sandbox::new();
+    sb.git(sb.dir.path(), &["init", "-q", "repo"]);
+    let path = sb.path("repo");
+    sb.commit(&path, "f", "base\n", "initial");
+    let repo = path.display().to_string();
+    sb.state.add_folder(None, repo.clone()).unwrap();
+    let other = sb.state.save_workspace("Other".into(), None).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| crate::settings::loaded(cx) && !rescanning(cx));
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(&other) && !rescanning(cx)
+    });
+    let _held = cx.update(|cx| {
+        let on = vec![
+            On::Head(repo.clone()),
+            On::Fetched(repo.clone()),
+            On::MrRemote(repo.clone()),
+            On::Mrs(repo.clone()),
+            On::Pipelines(repo.clone()),
+            On::ProcessDefinitions(repo.clone()),
+        ];
+        let r = resource::named(
+            cx,
+            scope,
+            "ref-only".into(),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            on,
+            |_, _| Task::ready(Ok(())),
+        );
+        Interest::new(r, cx)
+    });
+    cx.read(|cx| {
+        let watched = Watched::new(cx);
+        assert!(watched.worktrees.is_empty(), "{:?}", watched.worktrees);
+    });
+}
+
+#[test]
+fn find_reads_each_repos_worktrees_once_without_rev_parse() {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions::{adopt, archive};
+
+    let sb = Sandbox::new();
+    let ws1 = sb.state.save_workspace("Office".into(), None).unwrap();
+    let ws2 = sb.state.save_workspace("Home".into(), None).unwrap();
+    let api = sb.clone_pair("api");
+    let web = sb.clone_pair("web");
+    sb.state
+        .add_folder(Some(ws1.clone()), api.display().to_string())
+        .unwrap();
+    sb.state
+        .add_folder(Some(ws2.clone()), web.display().to_string())
+        .unwrap();
+    let make = |ws: &str, repo: &Path, name: &str| {
+        let tree = sb.path(name);
+        let at = tree.display().to_string();
+        sb.git(repo, &["worktree", "add", "-qb", name, &at]);
+        adopt(&sb.state, ws, name, &[at]).unwrap()
+    };
+    let _a1 = make(&ws1, &api, "a1");
+    let a2 = make(&ws1, &api, "a2");
+    archive(&sb.state, &ws1, &a2.id).unwrap();
+    let _w1 = make(&ws2, &web, "w1");
+
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let (found, _) = find(&sb.state, vec![]);
+    assert_eq!(found.workspaces.len(), 2);
+    let ran: Vec<_> = std::fs::read_to_string(&trace)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+        .collect();
+    let worktrees = ran.iter().filter(|c| c.starts_with("git worktree")).count();
+    let rev_parses = ran
+        .iter()
+        .filter(|c| c.starts_with("git rev-parse"))
+        .count();
+    assert!(
+        worktrees <= 2,
+        "{worktrees} worktree calls:\n{}",
+        ran.join("\n")
+    );
+    assert_eq!(rev_parses, 0, "rev-parse calls:\n{}", ran.join("\n"));
+}

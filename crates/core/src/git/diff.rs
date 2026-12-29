@@ -113,7 +113,7 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
         _ => None,
     };
     if let Some(keep) = keep {
-        let changes = status::status(env, repo)?.changes;
+        let changes = status::summary(env, repo)?.changes;
         return Ok(changes.into_iter().filter(keep).collect());
     }
     let mut args = vec!["diff", "--name-status", "-z", "-M"];
@@ -135,6 +135,21 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
         (None, None) => args.push("-R"),
     }
     args.push("--");
+    Ok(parse_name_status(&out(env, repo, &args, Kind::Read)?))
+}
+
+/// Files changed on `head` since its merge-base with `base`.
+pub(crate) fn list_branch_changes(
+    env: &Env,
+    repo: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Vec<FileChange>> {
+    if base == head {
+        return Ok(vec![]);
+    }
+    let range = format!("{}...{}", arg(base)?, arg(head)?);
+    let args = ["diff", "--name-status", "-z", "-M", &range, "--"];
     Ok(parse_name_status(&out(env, repo, &args, Kind::Read)?))
 }
 

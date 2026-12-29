@@ -397,7 +397,7 @@ pub struct Session {
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
     changes: Option<mpsc::UnboundedReceiver<()>>,
-    _watch: Vec<trust::Watch>,
+    _watch: Option<trust::Watch>,
     _held: Option<gpui::Subscription>,
     _tasks: Vec<Task<()>>,
     hidden: bool,

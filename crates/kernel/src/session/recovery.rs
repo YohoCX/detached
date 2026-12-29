@@ -405,7 +405,7 @@ impl Session {
             _ => self.return_queue(),
         }
         self.interrupt_run(cx);
-        self._watch.clear();
+        self._watch = None;
         let finishing = self.finishing;
         self.ending = None;
         self.finishing = false;

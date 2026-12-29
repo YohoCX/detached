@@ -32,5 +32,5 @@ crates/kernel/src/finish.rs finish_session 130
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/pty.rs spawn 159
 crates/kernel/src/remote/client.rs follow 185
-crates/kernel/src/session/open.rs start 124
+crates/kernel/src/session/open.rs start 121
 crates/kernel/src/session/work.rs start 133

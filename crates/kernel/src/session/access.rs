@@ -23,7 +23,7 @@ pub(super) struct Started {
     pub(super) backend_name: backend::Name,
     pub(super) session: Box<dyn backend::Session>,
     pub(super) access: Access,
-    pub(super) watch: Vec<trust::Watch>,
+    pub(super) watch: Option<trust::Watch>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -334,42 +334,50 @@ pub(super) fn access(
             trusted: access.trusted,
         });
     }
-    let add_extra = |path: &str, main: Option<&str>, access: &mut Access| {
-        if let Ok(project) = trust::project(&env, Path::new(path)) {
-            let trusted = project.refuses(spec.provider.trust).is_none()
-                && trust::trusted_worktree(core, path, main, &project);
-            if access.trusted && trusted {
-                access.dirs.push(path.to_owned());
-            }
-            access.trees.push(Tree {
-                path: path.to_owned(),
-                fingerprint: project.fingerprint,
-                key: project.key,
-                trusted,
-            });
-        }
+    let globs = spec.provider.trust;
+    let scan_extra = |(path, main): (String, Option<String>)| -> Option<Tree> {
+        let project = trust::project(&env, Path::new(&path)).ok()?;
+        let trusted = project.refuses(globs).is_none()
+            && trust::trusted_worktree(core, &path, main.as_deref(), &project);
+        Some(Tree {
+            path,
+            fingerprint: project.fingerprint,
+            key: project.key,
+            trusted,
+        })
     };
-    if let Some(Room {
+    let extras: Vec<(String, Option<String>)> = if let Some(Room {
         owner: (ws, id),
         worker: None,
     }) = room
     {
         let repos = sessions::chat_repos(core, ws, id)?;
         let settings = core.get_settings();
-        for repo in &repos {
-            if knowledge::is_read_only_in(&settings, ws, Path::new(&repo.path), None) {
-                continue;
-            }
-            add_extra(&repo.path, repo.worktree_of.as_deref(), &mut access);
-        }
+        let extras = repos
+            .iter()
+            .filter(|r| !knowledge::is_read_only_in(&settings, ws, Path::new(&r.path), None))
+            .map(|r| (r.path.clone(), r.worktree_of.clone()))
+            .collect();
         access.repos = Some(repos);
+        extras
     } else if room.is_none() && !spec.session_repos.is_empty() {
         let base = Path::new(&spec.repo);
-        for (_, path) in &spec.session_repos {
-            if !Path::new(path).starts_with(base) {
-                add_extra(path, None, &mut access);
-            }
+        spec.session_repos
+            .iter()
+            .filter(|(_, path)| !Path::new(path).starts_with(base))
+            .map(|(_, path)| (path.clone(), None))
+            .collect()
+    } else {
+        vec![]
+    };
+    for tree in super::turns::each_repo(extras, scan_extra)
+        .into_iter()
+        .flatten()
+    {
+        if access.trusted && tree.trusted {
+            access.dirs.push(tree.path.clone());
         }
+        access.trees.push(tree);
     }
     Ok(access)
 }
@@ -441,7 +449,7 @@ pub(super) fn start(
         backend_name,
         session,
         access,
-        watch: vec![],
+        watch: None,
     })
 }
 

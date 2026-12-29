@@ -421,7 +421,8 @@ fn dispatch_repo_read(
             rev,
             query,
             limit,
-        } => api::quick_open(core, &repos, rev.as_deref(), &query, limit).map(Reply::QuickOpen),
+        } => api::quick_open_op(core, &repos, rev.as_deref(), &query, limit, id)
+            .map(Reply::QuickOpen),
         Call::FileTree { repo, rev, dir } => {
             files::tree(core, &repo, rev.as_deref(), dir.as_deref())
         }

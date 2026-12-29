@@ -95,6 +95,12 @@ impl On {
             | Self::JiraIssue(_) => None,
         }
     }
+    pub(crate) fn watches_tree(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(_) | Self::Changed(_) | Self::RepoWatched(_)
+        )
+    }
 }
 
 type Load<T> = Box<dyn Fn(Option<&Scope>, &App) -> Task<Result<T>>>;
@@ -353,7 +359,16 @@ impl<T: Send + 'static> Interest<T> {
         let (held, due, watch) = resource.update(cx, |r, cx| {
             let watch = r.scope.as_ref().and_then(|scope| {
                 let paths: BTreeSet<_> = r.on.iter().filter_map(On::watch).collect();
-                (!paths.is_empty()).then(|| invalidate::hold(scope.id().clone(), paths, cx))
+                let trees: BTreeSet<_> =
+                    r.on.iter()
+                        .filter(|on| on.watches_tree())
+                        .filter_map(|on| match on.watch()? {
+                            WatchPath::Repo(path) => Some(path),
+                            WatchPath::File(_) => None,
+                        })
+                        .collect();
+                (!paths.is_empty())
+                    .then(|| invalidate::hold_for(scope.id().clone(), paths, trees, cx))
             });
             if refresh || !r.held() || !r.loading() && r.stale(cx) {
                 r.refresh(cx);

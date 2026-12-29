@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
+use crate::capped::CapMap;
 use crate::env::Env;
 use crate::error::Result;
 pub use crate::git::merge_tree::Conflict;
-use crate::git::{diff, log, merge_tree, status};
+use crate::git::{diff, merge_tree, status};
 use crate::state::AppState;
-use crate::types::Side;
 
 use super::{ComparisonBase, Member, read_worksets, real};
 
@@ -35,7 +36,7 @@ struct Entry<'a> {
     head: Option<String>,
     dirty: bool,
     paths: HashSet<String>,
-    rev: Option<String>,
+    rev: Option<Option<String>>,
 }
 
 enum PairCheck {
@@ -59,7 +60,7 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
         return Ok(vec![]);
     }
     let attached = repos.iter().map(|r| real(Path::new(r))).collect();
-    let listing = read_worksets(core, None, attached, false)?;
+    let listing = read_worksets(core, attached)?;
     let Some(current) = listing.sets.iter().find(|s| s.id == session && s.visible()) else {
         return Ok(vec![]);
     };
@@ -106,25 +107,19 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     if current_info.paths.is_empty() {
         return;
     }
-    let mut active = vec![Entry {
-        session_name: current_name,
-        member: current_member,
-        head: current_info.head,
-        dirty: current_info.dirty,
-        paths: current_info.paths,
+    let entry = |session_name, member, info: MemberInfo| Entry {
+        session_name,
+        member,
+        head: info.head,
+        dirty: info.dirty,
+        paths: info.paths,
         rev: None,
-    }];
+    };
+    let mut active = vec![entry(current_name, current_member, current_info)];
     for &(name, member) in &members[1..] {
         let info = inspect_member(env, member);
         if !info.paths.is_empty() {
-            active.push(Entry {
-                session_name: name,
-                member,
-                head: info.head,
-                dirty: info.dirty,
-                paths: info.paths,
-                rev: None,
-            });
+            active.push(entry(name, member, info));
         }
     }
     if active.len() < 2 {
@@ -132,22 +127,12 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     }
 
     let repo = Path::new(&current_member.repo);
-    let mut temp = merge_tree::TempObjects::new(env, repo).ok();
-    for entry in &mut active {
-        entry.rev = match (&entry.head, entry.dirty, temp.as_mut()) {
-            (Some(head), false, Some(_)) => Some(head.clone()),
-            (Some(head), true, Some(t)) => t
-                .snapshot_worktree(Path::new(&entry.member.path), head)
-                .ok(),
-            _ => None,
-        };
-    }
-
+    let mut temp: Option<Option<merge_tree::TempObjects>> = None;
     let n = active.len();
     let mut hunks = vec![vec![0usize; n]; n];
     let mut vs_current = Vec::new();
     for j in 1..n {
-        let check = check_pair(temp.as_ref(), repo, &active[0], &active[j]);
+        let check = check_pair(env, repo, &mut temp, &mut active, 0, j);
         let weight = check.weight();
         if weight > 0 {
             hunks[0][j] = weight;
@@ -158,9 +143,10 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     if vs_current.is_empty() {
         return;
     }
-    for i in 1..n {
-        for j in (i + 1)..n {
-            let weight = check_pair(temp.as_ref(), repo, &active[i], &active[j]).weight();
+    let clashing: Vec<usize> = vs_current.iter().map(|&(j, _)| j).collect();
+    for (a, &i) in clashing.iter().enumerate() {
+        for &j in &clashing[a + 1..] {
+            let weight = check_pair(env, repo, &mut temp, &mut active, i, j).weight();
             hunks[i][j] = weight;
             hunks[j][i] = weight;
         }
@@ -187,13 +173,54 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     }
 }
 
-fn check_pair(
-    temp: Option<&merge_tree::TempObjects>,
+fn paths_may_conflict(a: &HashSet<String>, b: &HashSet<String>) -> bool {
+    let (small, big) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if small.iter().any(|p| big.contains(p)) {
+        return true;
+    }
+    let prefix = |set: &HashSet<String>, other: &HashSet<String>| {
+        set.iter()
+            .any(|p| p.match_indices('/').any(|(i, _)| other.contains(&p[..i])))
+    };
+    prefix(a, b) || prefix(b, a)
+}
+
+fn ensure_rev(
+    env: &Env,
     repo: &Path,
-    a: &Entry<'_>,
-    b: &Entry<'_>,
+    temp: &mut Option<Option<merge_tree::TempObjects>>,
+    entry: &mut Entry<'_>,
+) {
+    if entry.rev.is_some() {
+        return;
+    }
+    let temp = temp.get_or_insert_with(|| merge_tree::TempObjects::new(env, repo).ok());
+    entry.rev = Some(match (&entry.head, entry.dirty, temp.as_mut()) {
+        (Some(head), false, Some(_)) => Some(head.clone()),
+        (Some(head), true, Some(t)) => t
+            .snapshot_worktree(Path::new(&entry.member.path), head)
+            .ok(),
+        _ => None,
+    });
+}
+
+fn check_pair(
+    env: &Env,
+    repo: &Path,
+    temp: &mut Option<Option<merge_tree::TempObjects>>,
+    active: &mut [Entry<'_>],
+    i: usize,
+    j: usize,
 ) -> PairCheck {
-    if let (Some(t), Some(ra), Some(rb)) = (temp, a.rev.as_deref(), b.rev.as_deref()) {
+    if !paths_may_conflict(&active[i].paths, &active[j].paths) {
+        return PairCheck::Clean;
+    }
+    ensure_rev(env, repo, temp, &mut active[i]);
+    ensure_rev(env, repo, temp, &mut active[j]);
+    let (a, b) = (&active[i], &active[j]);
+    if let (Some(Some(t)), Some(Some(ra)), Some(Some(rb))) =
+        (temp.as_ref(), a.rev.as_ref(), b.rev.as_ref())
+    {
         if ra == rb {
             return PairCheck::Clean;
         }
@@ -265,6 +292,36 @@ pub fn suggest_merge_order(names: &[&str], hunks: &[Vec<usize>]) -> Vec<String> 
     ordered.into_iter().map(|i| names[i].to_owned()).collect()
 }
 
+fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+type BranchDiffCache = CapMap<(String, String), Vec<String>, 512>;
+
+fn branch_paths(env: &Env, repo: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+    static CACHE: LazyLock<Mutex<BranchDiffCache>> = LazyLock::new(Default::default);
+    if base == head {
+        return Ok(vec![]);
+    }
+    let key = (is_sha(base) && is_sha(head)).then(|| (base.to_owned(), head.to_owned()));
+    if let Some(key) = &key
+        && let Some(paths) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+    {
+        return Ok(paths.clone());
+    }
+    let paths: Vec<String> = diff::list_branch_changes(env, repo, base, head)?
+        .into_iter()
+        .flat_map(|c| c.orig_path.into_iter().chain([c.path]))
+        .collect();
+    if let Some(key) = key {
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, paths.clone());
+    }
+    Ok(paths)
+}
+
 fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
     let path = Path::new(&member.path);
     let empty = || MemberInfo {
@@ -275,31 +332,28 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
     if !path.is_dir() {
         return empty();
     }
-    let Ok(mut status) = status::status(env, path) else {
+    let Ok(status) = status::summary(env, path) else {
         return empty();
     };
     let dirty = !status.changes.is_empty();
     let head = status.head.clone();
-    if let Some(head) = status.head {
-        let base = match member.base_here(env) {
-            ComparisonBase::Selected { sha, .. } => sha.ok(),
-            ComparisonBase::Unavailable(_) => None,
-        };
-        let rev = base
-            .and_then(|base| log::merge_base(env, path, &base, &head).ok())
-            .or_else(|| log::merge_base(env, path, &member.base_sha, &head).ok());
-        if let Some(rev) = rev
-            && let Ok(committed) =
-                diff::list_changes(env, path, &Side::Rev { rev }, &Side::Rev { rev: head })
-        {
-            status.changes.extend(committed);
-        }
-    }
-    let paths = status
+    let mut paths: HashSet<String> = status
         .changes
         .into_iter()
         .flat_map(|c| c.orig_path.into_iter().chain([c.path]))
         .collect();
+    if let Some(head) = &head {
+        let base = match member.base_here(env) {
+            ComparisonBase::Selected { sha, .. } => sha.ok(),
+            ComparisonBase::Unavailable(_) => None,
+        };
+        let committed = base
+            .and_then(|base| branch_paths(env, path, &base, head).ok())
+            .or_else(|| branch_paths(env, path, &member.base_sha, head).ok());
+        if let Some(committed) = committed {
+            paths.extend(committed);
+        }
+    }
     MemberInfo { head, dirty, paths }
 }
 
@@ -566,5 +620,58 @@ mod tests {
         let right = make("web");
         let repos = [left.members[0].repo.clone(), right.members[0].repo.clone()];
         assert!(overlaps(&sb.state, &left.id, &repos).unwrap().is_empty());
+    }
+
+    #[test]
+    fn overlaps_skips_merge_tree_for_non_conflicting_peers() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        sb.commit(&repo, "shared.txt", &file_with_edits(&[]), "base");
+        sb.git(&repo, &["push", "-q", "origin", "main"]);
+        let repos = [repo.display().to_string()];
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repos[0].clone())
+            .unwrap();
+
+        let make = |name: &str, file: &str, content: &str| {
+            let path = sb.path(name);
+            sb.git(
+                &repo,
+                &["worktree", "add", "-qb", name, path.to_str().unwrap()],
+            );
+            sb.commit(&path, file, content, name);
+            adopt(&sb.state, &ws, name, &[path.display().to_string()]).unwrap()
+        };
+        let current = make("Current", "shared.txt", &file_with_edits(&[(2, "cur")]));
+        make("Clash1", "shared.txt", &file_with_edits(&[(2, "c1")]));
+        make("Clash2", "shared.txt", &file_with_edits(&[(2, "c2")]));
+        for i in 0..7 {
+            let name = format!("Peer{i}");
+            make(&name, &format!("peer-{i}.txt"), &format!("{name}\n"));
+        }
+
+        let trace = sb.path("git.trace");
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("GIT_TRACE".into(), trace.display().to_string()));
+        let rows = overlaps(&sb.state, &current.id, &repos).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].merge_order.len(), 10);
+        assert_eq!(
+            rows[0].merge_order[..7],
+            [
+                "Peer0", "Peer1", "Peer2", "Peer3", "Peer4", "Peer5", "Peer6"
+            ]
+        );
+        let ran = fs::read_to_string(&trace).unwrap_or_default();
+        let merges = ran
+            .lines()
+            .filter(|l| l.contains("built-in: git merge-tree"))
+            .count();
+        assert!(merges <= 3, "{merges} merge-tree runs:\n{ran}");
     }
 }

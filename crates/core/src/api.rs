@@ -645,14 +645,46 @@ pub fn quick_open(
     query: &str,
     limit: u32,
 ) -> Result<Vec<FileMatch>> {
+    quick_open_with(s, repos, rev, query, limit, None)
+}
+
+pub fn quick_open_op(
+    s: &AppState,
+    repos: &[String],
+    rev: Option<&str>,
+    query: &str,
+    limit: u32,
+    op_id: u64,
+) -> Result<Vec<FileMatch>> {
+    s.op(op_id, |c| {
+        quick_open_with(s, repos, rev, query, limit, Some(c))
+    })
+}
+
+fn quick_open_with(
+    s: &AppState,
+    repos: &[String],
+    rev: Option<&str>,
+    query: &str,
+    limit: u32,
+    cancel: Option<&crate::state::Cancel>,
+) -> Result<Vec<FileMatch>> {
     let env = s.env();
+    let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     let mut lists = vec![];
     let mut error = None;
     for repo in repos {
-        match s.quick.paths(&env, repo, rev) {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match s.quick.paths_with(&env, repo, rev, cancel) {
             Ok(p) => lists.push((repo.as_str(), p)),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(e) => error = Some(e),
         }
+    }
+    if cancelled() {
+        return Err(Error::Cancelled);
     }
     match error {
         Some(e) if lists.is_empty() => Err(e),

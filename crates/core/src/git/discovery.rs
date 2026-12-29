@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::git::files::folder_name;
-use crate::git::worktree::{linked, root};
+use crate::git::worktree::{Linked, linked, root};
 use crate::state::AppState;
 
 const DEPTH: u32 = 3;
@@ -65,14 +65,28 @@ pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
 /// Adds the linked worktrees of the mains in `repos` that the folder scan missed, points each at
 /// its main and names it by its path below its main's root or, in a folder named alike, its branch.
 pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[String]) {
+    let _ = add_linked_trees(state, repos, excluded);
+}
+
+/// Like `add_linked`, also returning the linked worktrees found per canonical main repository.
+pub fn add_linked_trees(
+    state: &AppState,
+    repos: &mut Vec<RepoInfo>,
+    excluded: &[String],
+) -> HashMap<PathBuf, Vec<Linked>> {
+    let mut found = HashMap::new();
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
-    let mains: Vec<_> = repos
-        .iter()
-        .filter(|r| r.worktree_of.is_none() && Path::new(&r.path).join(".git/worktrees").is_dir())
-        .cloned()
-        .collect();
+    let mut mains = vec![];
+    for r in repos.iter().filter(|r| r.worktree_of.is_none()) {
+        let p = Path::new(&r.path);
+        if p.join(".git/worktrees").is_dir() {
+            mains.push(r.clone());
+        } else if p.join(".git").is_dir() {
+            found.insert(crate::os::real(p), vec![]);
+        }
+    }
     if mains.is_empty() {
-        return;
+        return found;
     }
     let known: Vec<_> = repos.iter().map(|r| canon(Path::new(&r.path))).collect();
     let env = state.env();
@@ -85,7 +99,7 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
             Path::new(&main.path),
             Path::new(&main.folder),
         ));
-        for tree in trees.into_iter().filter(|t| t.prunable.is_none()) {
+        for tree in trees.iter().filter(|t| t.prunable.is_none()) {
             let real = canon(&tree.path);
             let below = real.strip_prefix(&root).ok();
             let name = below.map(|p| p.to_string_lossy().into_owned());
@@ -100,7 +114,7 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
                     if !excluded.contains(&path) {
                         let at = RepoInfo::at(&path);
                         let alike = at.name == folder_name(&main.path);
-                        let own = tree.branch.filter(|_| alike);
+                        let own = tree.branch.clone().filter(|_| alike);
                         repos.push(RepoInfo {
                             name: name.or(own).unwrap_or(at.name),
                             folder: main.folder.clone(),
@@ -112,7 +126,9 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
                 }
             }
         }
+        found.insert(crate::os::real(Path::new(&main.path)), trees);
     }
+    found
 }
 
 fn walk(

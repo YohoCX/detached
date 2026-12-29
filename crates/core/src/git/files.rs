@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use ignore::WalkBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -9,8 +10,9 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::arg;
-use crate::git::runner::{Kind, Opts, out, run};
+use crate::git::runner::{Kind, Opts, run};
 use crate::git::status;
+use crate::state::Cancel;
 use crate::types::{FileChange, FileEntry};
 
 /// A working-tree walk with git's ignore rules.
@@ -73,23 +75,50 @@ pub fn revision_file(env: &Env, repo: &Path, rev: &str, path: &str) -> Result<bo
 
 /// Working-tree files (None) or the files at `rev`, sorted.
 pub fn paths(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<String>> {
+    paths_with(env, repo, rev, None)
+}
+
+pub(crate) fn paths_with(
+    env: &Env,
+    repo: &Path,
+    rev: Option<&str>,
+    cancel: Option<&Cancel>,
+) -> Result<Vec<String>> {
+    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    if cancelled() {
+        return Err(Error::Cancelled);
+    }
     let mut v: Vec<String> = match rev {
-        Some(rev) => out(
+        Some(rev) => run(
             env,
             repo,
             &["ls-tree", "-r", "-z", "--name-only", arg(rev)?],
             Kind::Read,
+            Opts {
+                cancel,
+                ..Default::default()
+            },
         )?
+        .ok()?
+        .text()
         .split('\0')
         .filter(|p| !p.is_empty())
         .map(String::from)
         .collect(),
-        None => walker(repo)
-            .build()
-            .flatten()
-            .filter(|e| e.file_type().is_some_and(|t| !t.is_dir()))
-            .filter_map(|e| Some(slashed(e.path().strip_prefix(repo).ok()?.to_str()?)))
-            .collect(),
+        None => {
+            let mut found = vec![];
+            for e in walker(repo).build().flatten() {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                if e.file_type().is_some_and(|t| !t.is_dir())
+                    && let Some(path) = e.path().strip_prefix(repo).ok().and_then(Path::to_str)
+                {
+                    found.push(slashed(path));
+                }
+            }
+            found
+        }
     };
     v.sort_unstable();
     Ok(v)
@@ -113,7 +142,7 @@ pub fn list_files(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<FileE
     let files = paths(env, repo, rev)?;
     let changes = match rev {
         Some(_) => vec![],
-        None => status::status(env, repo)?.changes,
+        None => status::summary(env, repo)?.changes,
     };
     Ok(file_entries(files, &changes))
 }
@@ -214,7 +243,7 @@ pub fn tree(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<FileEntry>>
         }
         visible.insert(e.into_path());
     }
-    let mut entries = file_entries(files, &status::status(env, repo)?.changes);
+    let mut entries = file_entries(files, &status::summary(env, repo)?.changes);
     fn visit(
         repo: &Path,
         dir: &Path,

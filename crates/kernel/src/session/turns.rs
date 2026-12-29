@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::mem::take;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -25,6 +26,32 @@ use crate::workspace::Workspace;
 
 /// A stopped turn that has not ended by then loses its process.
 pub(super) const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// Runs `f` over `items` on up to eight threads, preserving order.
+pub(super) fn each_repo<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let len = items.len();
+    if len <= 1 {
+        return items.into_iter().map(f).collect();
+    }
+    let next = Mutex::new(items.into_iter().enumerate());
+    let done = Mutex::new(Vec::with_capacity(len));
+    std::thread::scope(|sc| {
+        let (f, next, done) = (&f, &next, &done);
+        for _ in 0..len.min(8) {
+            sc.spawn(move || {
+                loop {
+                    let job = next.lock().unwrap().next();
+                    let Some((i, item)) = job else { break };
+                    let r = f(item);
+                    done.lock().unwrap().push((i, r));
+                }
+            });
+        }
+    });
+    let mut out = done.into_inner().unwrap();
+    out.sort_unstable_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, r)| r).collect()
+}
 
 impl Session {
     /// Starts a turn: the trust check and the worktrees' snapshots first, then the prompt. While the
@@ -286,12 +313,12 @@ impl Session {
             };
             (!moved).then(|| {
                 let settings = core.get_settings();
-                let trees = repos
+                let writable: Vec<String> = repos
                     .into_iter()
                     .filter(|r| Path::new(r).join(".git").exists())
                     .filter(|r| !knowledge::is_read_only_in(&settings, &ws, Path::new(r), None))
-                    .filter_map(snap)
                     .collect();
+                let trees = each_repo(writable, snap).into_iter().flatten().collect();
                 let room = room.filter(|_| !command);
                 let mut news = plan::news(&core, room.as_ref());
                 if let Some(last) = last.filter(|_| !command) {

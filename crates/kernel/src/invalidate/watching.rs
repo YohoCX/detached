@@ -103,7 +103,7 @@ impl Watched {
                                 read_only: false,
                                 held: false,
                             });
-                        repo(&entry.scope, &info, true);
+                        repo(&entry.scope, &info, entry.trees.contains(path));
                     }
                     WatchPath::File(path) if Path::new(path).is_absolute() => {
                         plan.files
