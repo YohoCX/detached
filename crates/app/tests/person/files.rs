@@ -17,7 +17,7 @@ pub(crate) const BACK: &str = if cfg!(target_os = "macos") {
 } else {
     "alt-left"
 };
-const FORWARD: &str = if cfg!(target_os = "macos") {
+pub(crate) const FORWARD: &str = if cfg!(target_os = "macos") {
     "cmd-]"
 } else {
     "alt-right"

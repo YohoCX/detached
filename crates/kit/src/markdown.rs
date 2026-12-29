@@ -124,7 +124,8 @@ pub struct Markdown {
     placed: usize,
     preparing: Option<Task<()>>,
     pending: Option<SharedString>,
-    kept: Vec<Box<dyn Any>>,
+    kept: HashMap<String, Box<dyn Any>>,
+    loading_images: HashMap<String, Task<()>>,
     link_menu_at: Option<Point<Pixels>>,
     _wanted: Task<()>,
     #[cfg(test)]
@@ -166,7 +167,8 @@ impl Markdown {
             placed: 0,
             preparing: None,
             pending: None,
-            kept: vec![],
+            kept: HashMap::new(),
+            loading_images: HashMap::new(),
             link_menu_at: None,
             _wanted: answer,
             #[cfg(test)]
@@ -227,11 +229,28 @@ impl Markdown {
         if let Some(paint) = &self.paint {
             paint.keep(&self.codes);
         }
+        self.kept.retain(|url, _| prepared.images.contains(url));
+        self.loading_images
+            .retain(|url, _| prepared.images.contains(url));
+        let mut dropped_images = false;
+        if !self.images.is_empty() {
+            let before = self.images.len();
+            Arc::make_mut(&mut self.images).retain(|url, img| {
+                prepared.images.contains(url)
+                    && (img.is_some()
+                        || self.kept.contains_key(url)
+                        || self.loading_images.contains_key(url))
+            });
+            dropped_images = self.images.len() < before;
+        }
         self.state.update(cx, |s, cx| {
             if reparse {
                 s.set_text("", cx);
             }
             s.set_text(&text, cx);
+            if dropped_images {
+                s.invalidate_inline_layout(cx);
+            }
         });
         cx.notify();
     }
@@ -327,16 +346,23 @@ impl Markdown {
             };
             (web.image)(from, cx)
         } else {
-            if let Some(load) = self.options.load_image.clone() {
-                self.kept.extend(load(url, from, cx.weak_entity(), cx));
+            if let Some(load) = self.options.load_image.clone()
+                && let Some(kept) = load(url.clone(), from, cx.weak_entity(), cx)
+            {
+                self.kept.insert(url, kept);
             }
             return;
         };
-        cx.spawn(async move |this, cx| {
+        let key = url.clone();
+        let task = cx.spawn(async move |this, cx| {
             let image = image.await;
-            this.update(cx, |m, cx| m.set_image(url, image, cx)).ok();
-        })
-        .detach();
+            this.update(cx, |m, cx| {
+                m.loading_images.remove(&url);
+                m.set_image(url, image, cx);
+            })
+            .ok();
+        });
+        self.loading_images.insert(key, task);
     }
 
     fn color(&mut self, code: Code, cx: &mut Context<Self>) {

@@ -105,7 +105,18 @@ impl Docs {
             fs::read_to_string(f).map_err(|e| format!("{p} cannot be read: {e}"))
         };
         let mut all = vec![];
-        let index = file(INDEX).ok();
+        let missing = matches!(
+            fs::symlink_metadata(repo.join(INDEX)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        let index = match file(INDEX) {
+            Ok(text) => Some(text),
+            Err(_) if missing => None,
+            Err(e) => {
+                all.push(doc(INDEX.into(), Kind::Module, Err(e)));
+                None
+            }
+        };
         for (path, covers, when) in index.iter().flat_map(|i| i.lines().filter_map(entry)) {
             let path = inside(repo, &path).unwrap_or(path);
             let mut d = doc(path.clone(), Kind::Module, file(&path));
@@ -147,7 +158,7 @@ impl Docs {
             }
         }
         Docs {
-            index: index.is_some(),
+            index: index.is_some() || all.iter().any(|d| d.path == INDEX),
             unread: index
                 .iter()
                 .flat_map(|i| i.lines())
@@ -771,5 +782,21 @@ mod tests {
         assert_eq!(titles, ["Layers"]);
         assert_eq!(of(Kind::Module).count(), 2);
         assert!(docs.may_need(&["src/x.rs".into()]).is_empty());
+    }
+
+    #[test]
+    fn unreadable_index_is_kept_as_an_error_instead_of_missing() {
+        let sb = Sandbox::new();
+        let r = repo(&sb, true);
+        fs::write(r.join(INDEX), [0xff, 0xfe]).unwrap();
+        let docs = Docs::read(&r);
+        assert!(docs.index);
+        assert!(
+            docs.all
+                .iter()
+                .any(|d| d.path == INDEX && d.error.is_some())
+        );
+        fs::remove_file(r.join(INDEX)).unwrap();
+        assert!(!Docs::read(&r).index);
     }
 }

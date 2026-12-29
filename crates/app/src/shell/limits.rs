@@ -64,7 +64,10 @@ fn row(provider: &Provider, left: Left) -> ListRow {
         .says(format!("{name} {word}"))
         .tip(left.all.join("\n"))
         .trailing(bar)
-        .on_click(|_, window, cx| pages::open(pages::USAGE, window, cx))
+        .on_click(|_, window, cx| {
+            pages::open(pages::USAGE, window, cx);
+            super::hide_narrow_menu(window, cx);
+        })
 }
 
 impl Shell {

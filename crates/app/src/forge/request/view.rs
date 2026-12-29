@@ -252,7 +252,14 @@ impl Render for Form {
                 field("mr.description", &self.text, "Description").disabled(self.pending),
             ))
             .child(draft)
-            .children(jira.map(|to| self.jira_line(to, cx)));
+            .children(jira.map(|to| self.jira_line(to, cx)))
+            .children(self.jira_error.as_ref().map(|(key, err)| {
+                said(
+                    "mr.jira.error",
+                    format!("Transitions for {key} could not be read: {err}"),
+                    Tone::Bad,
+                )
+            }));
         let face = match waits {
             true => face.act(self.commit(cx)),
             false => face,

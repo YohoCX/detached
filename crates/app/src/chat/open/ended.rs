@@ -96,22 +96,23 @@ pub(in crate::chat) fn bring_back(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(scope) = Workspace::get(cx).scope_in(id).cloned() else {
-        return;
+    let Some(scope) = super::route(id, cx).filter(|scope| scope.is_connected()) else {
+        return activity::say("The mission's machine cannot be reached", true, cx);
     };
+    crate::settings::close(cx);
     edit.archived = Some(false);
     let done = scope.edit_chat_history(cx, edit.clone());
     crate::spawn_window(window, cx, async move |cx| {
         let done = done.await;
         _ = cx.update(|_, cx| {
+            let session = owner.as_ref().map_or_else(
+                || Workspace::get(cx).session_id_in(scope.id()).to_owned(),
+                |(_, id)| id.clone(),
+            );
             if let Err(e) = done {
                 if e.to_string() != UNARCHIVE_GONE {
                     activity::say(e.to_string(), true, cx);
                 } else if Workspace::get(cx).scope().id() == scope.id() {
-                    let session = owner.as_ref().map_or_else(
-                        || Workspace::get(cx).session_id_in(scope.id()).to_owned(),
-                        |(_, id)| id.clone(),
-                    );
                     super::open_gone_in_archive(
                         (scope.id().clone(), session),
                         edit.repo,
@@ -120,10 +121,23 @@ pub(in crate::chat) fn bring_back(
                         None,
                         cx,
                     );
+                } else {
+                    activity::say("The chat's folder is gone", true, cx);
                 }
                 return;
             }
             if Workspace::get(cx).scope().id() != scope.id() {
+                let open = ToastAction::Place {
+                    scope: scope.id().clone(),
+                    session: Some(session),
+                };
+                let notice = Notice {
+                    title: "The chat is back".into(),
+                    action: Some(("Open".into(), open)),
+                    duration_ms: Some(10_000),
+                    ..Default::default()
+                };
+                activity::notify(notice, cx);
                 return;
             }
             let chat = SessionChat {

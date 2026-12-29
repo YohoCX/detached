@@ -445,17 +445,15 @@ pub(super) fn is_merged_into(
     main_branch: Option<&str>,
     main_upstream: Option<&str>,
 ) -> bool {
-    let targets = [
-        main_branch,
-        main_upstream,
-        Some("main"),
-        Some("master"),
-        Some("origin/main"),
-        Some("origin/master"),
-    ];
-    containing
-        .iter()
-        .any(|b| b != wt_branch && targets.into_iter().flatten().any(|t| b == t))
+    let defaults = detached_core::git::compare::DEFAULT_BRANCHES;
+    containing.iter().any(|b| {
+        b != wt_branch
+            && (Some(b.as_str()) == main_branch
+                || Some(b.as_str()) == main_upstream
+                || defaults
+                    .iter()
+                    .any(|&d| b == d || b.strip_prefix("origin/") == Some(d)))
+    })
 }
 
 pub(crate) fn behind(cx: &App) -> Vec<String> {

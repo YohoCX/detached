@@ -1105,3 +1105,68 @@ fn a_late_plugin_install_keeps_another_settings_page_and_notifies() {
     me.sees("Installed");
     me.sees("Pastel");
 }
+
+everywhere!(
+    a_plugin_tab_remembers_its_picked_repository_across_restarts,
+    |place| {
+        const TAB: &str = r#"detached = 2
+id = "ops-repo"
+name = "Ops"
+
+[[tabs]]
+id = "alerts"
+title = "Alerts"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Alert"], ["owner", "Owner"]]
+"#;
+        let me = &mut Person::at(place, |sb| {
+            _ = topic(sb, &["api", "web"]);
+            has(sb, "ops-repo", TAB);
+            rows(sb, alert("alpha"));
+        });
+        me.press("Retry payments");
+        me.orders("Ops · Alerts");
+        me.sees("Alerts · api");
+        me.sees("Alert alpha · Owner ann");
+
+        me.press_by("Refresh", "api");
+        me.press("web");
+        me.sees("Alerts · web");
+        me.sees_no("Alerts · api");
+
+        me.press_tab("Mission");
+        me.orders("Ops · Alerts");
+        me.sees("Alerts · api");
+        me.sees("Alerts · web");
+
+        me.press("Close Alerts · api");
+        me.sees_no("Alerts · api");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.sees("Alerts · web");
+        assert_eq!(me.stands_still().times("Alerts · api"), 0);
+    }
+);
+
+everywhere!(a_failed_external_doc_loads_when_tried_again, |place| {
+    let mut tamper = PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let dir = plugin(sb, "ops", OPS);
+        let p = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+        tamper = p.dir.join("tamper.txt");
+    });
+    me.press("Search or run a command");
+    me.types("rate limit");
+    me.sees("API Rate Limits");
+    fs::write(&tamper, "changed").unwrap();
+    me.press_line("API Rate Limits");
+    me.sees("Try again");
+    assert_eq!(me.stands_still().times("Max 100 requests per minute."), 0);
+    fs::remove_file(&tamper).unwrap();
+    me.press("Try again");
+    me.sees("Max 100 requests per minute.");
+    me.sees_no("Try again");
+});

@@ -2504,3 +2504,61 @@ fn a_tracker_runs_in_the_checkout_by_the_real_path_of_its_folder() {
     assert_eq!(s.cwd, checkout);
     assert_eq!(s.args, [p.dir.join("sub").join("tracker.py")]);
 }
+
+#[test]
+fn set_setting_clears_mcp_tool_cache_for_installed_and_dev_plugins() {
+    let sb = sandbox();
+    fs::copy(
+        crate::testutil::fake_mcp(),
+        sb.path("bin").join(format!("fake-mcp{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    let manifest_for = |id: &str| {
+        format!(
+            "detached = 2\nid = {id:?}\nname = {id:?}\n\
+             [mcp]\nrun = [\"fake-mcp\"]\n\
+             [[settings]]\nkey = \"mode\"\ntitle = \"Mode\"\nkind = \"enum\"\n\
+             options = [\"a\", \"b\"]\ndefault = \"a\"\n"
+        )
+    };
+    let cancel = Cancel::default();
+    let check_env = |p: &Plugin| -> String {
+        let out = mcp::call_tool(
+            &sb.state,
+            p,
+            "read_item",
+            json!({"key": "env:PLUGIN_OPT_MODE"}),
+            &cancel,
+        )
+        .unwrap();
+        out["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+
+    let inst_src = sb.path("src/inst-mcp");
+    put(&inst_src.join("plugin.toml"), &manifest_for("inst-mcp"));
+    let inst = ready(&sb, &inst_src);
+
+    let dev_src = sb.path("src/dev-mcp");
+    put(&dev_src.join("plugin.toml"), &manifest_for("dev-mcp"));
+    let dev = add_dev(&sb.state, &dev_src, &Scope::Global).unwrap();
+
+    for p in [inst, dev] {
+        let id = p.manifest.id.clone();
+        assert!(!mcp::list_tools(&sb.state, &p, &cancel).unwrap().is_empty());
+        assert!(mcp::cached_tools(&sb.state, &p).is_some());
+        assert_eq!(check_env(&p), "a");
+
+        set_setting(&sb.state, &p, "mode", SettingValue::String("b".into())).unwrap();
+        let after = find(&sb, None, &Scope::Global, &id);
+        assert!(
+            mcp::cached_tools(&sb.state, &after).is_none(),
+            "setting change kept stale MCP disk cache for {id}"
+        );
+        assert!(
+            !mcp::list_tools(&sb.state, &after, &cancel)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(check_env(&after), "b");
+    }
+}

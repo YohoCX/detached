@@ -32,6 +32,8 @@ struct State {
     sync: HashMap<ScopeId, Bulk>,
     /// Per repo, newest first; in memory only.
     recent: HashMap<(ScopeId, String), Vec<String>>,
+    /// Bumped when a fetch finishes, so cached worktree merge checks run again.
+    fetched: HashMap<ScopeId, u64>,
 }
 
 /// Says so and returns false when `repo` is read-only in `scope`.
@@ -61,9 +63,24 @@ impl State {
         let state = cx.new(|_| State {
             sync: HashMap::new(),
             recent: HashMap::new(),
+            fetched: HashMap::new(),
         });
         cx.set_global(GlobalState(state.clone()));
         state
+    }
+
+    fn fetched(scope: &ScopeId, cx: &App) -> u64 {
+        cx.try_global::<GlobalState>()
+            .and_then(|g| g.0.read(cx).fetched.get(scope).copied())
+            .unwrap_or(0)
+    }
+
+    fn note_fetched(scope: &ScopeId, cx: &mut App) {
+        let state = Self::global(cx);
+        state.update(cx, |s, cx| {
+            *s.fetched.entry(scope.clone()).or_default() += 1;
+            cx.notify();
+        });
     }
 
     fn recent_for(scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {

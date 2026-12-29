@@ -738,3 +738,66 @@ everywhere!(
         me.sees("You allowed");
     }
 );
+
+#[test]
+fn the_small_window_keeps_typing_on_escape_and_updates_when_offline() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
+    me.sees("Payments wait");
+    common::start_alerts(&mut me.cx, true);
+    me.says("fake: question");
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.press("In my own words");
+        me.types("Keep this");
+        me.finds_written("Keep this");
+        me.key("escape");
+        assert_eq!(me.cx.windows().len(), 2);
+        me.finds_written("Keep this");
+        me.sees("Right");
+        me.key("escape");
+    });
+    let windows = me.cx.clone();
+    me.comes_to("the small window did not close on second Escape", |_| {
+        windows.windows().len() == 1
+    });
+    me.press("Right");
+    me.sees(r#"answered {"Which one?":"Right"}"#);
+
+    let me = &mut begins(
+        Place::OtherMachine,
+        "Retry payments\nfake: say Payments wait",
+    );
+    me.sees("Payments wait");
+    common::start_alerts(&mut me.cx, true);
+    me.says(FIRST);
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.sees("Allow once");
+        me.loses_the_line();
+        me.sees("Its machine cannot be reached");
+        me.sees_no("Allow once");
+        me.has_the_line_again();
+        me.sees("Allow once");
+        me.press("Allow once");
+    });
+    me.hears("One done");
+}
+
+everywhere!(
+    an_ask_the_agent_takes_back_leaves_the_chat_and_home,
+    |place| {
+        let words = "Retry payments\nfake: cancel-ask gate; wait done; say Back";
+        let me = &mut begins(place, words);
+        me.sees("Allow once");
+        me.goes_to("Home");
+        me.sees("Allow once");
+        std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+        me.sees("Nothing needs you");
+        me.sees_no("Allow once");
+        me.goes_to("Retry payments");
+        me.sees("Not answered");
+        me.sees_no("Allow once");
+        std::fs::write(me.sb.path("claude/done"), "").unwrap();
+        me.hears("Back");
+    }
+);

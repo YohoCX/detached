@@ -202,16 +202,16 @@ struct SessionStamp {
     last_blank: bool,
 }
 
-fn session_stamp(session: &Entity<kernel::session::Session>, cx: &App) -> SessionStamp {
+fn session_stamp(
+    chat: &kernel::chat::Chat,
+    session: &Entity<kernel::session::Session>,
+    cx: &App,
+) -> SessionStamp {
     let s = session.read(cx);
     let last_blank = matches!(
         s.items.last(),
         Some(Item::Text(t) | Item::Thought(t)) if t.trim_start().is_empty()
     );
-    let has_clear = s
-        .commands
-        .as_deref()
-        .is_some_and(|c| c.iter().any(|c| c.name == "clear"));
     SessionStamp {
         id: session.entity_id(),
         structure_rev: s.structure_rev(),
@@ -219,7 +219,7 @@ fn session_stamp(session: &Entity<kernel::session::Session>, cx: &App) -> Sessio
         history: s.history,
         starting: s.state == State::Starting,
         running: s.state == State::Running,
-        has_clear,
+        has_clear: chat.lists_clear(s, cx),
         last_blank,
     }
 }
@@ -349,7 +349,7 @@ impl ChatView {
                 .stamp
                 .iter()
                 .zip(&chat.sessions)
-                .all(|(want, s)| *want == session_stamp(s, cx))
+                .all(|(want, s)| *want == session_stamp(chat, s, cx))
         {
             return transcript.clone();
         }
@@ -357,7 +357,11 @@ impl ChatView {
         {
             self.transcript_builds += 1;
         }
-        let stamp = chat.sessions.iter().map(|s| session_stamp(s, cx)).collect();
+        let stamp = chat
+            .sessions
+            .iter()
+            .map(|s| session_stamp(chat, s, cx))
+            .collect();
         self.texts.retain(|(id, i), _| {
             chat.sessions
                 .iter()

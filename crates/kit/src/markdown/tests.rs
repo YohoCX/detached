@@ -742,3 +742,111 @@ fn a_copy_button_and_a_diagram_are_told_from_the_others(cx: &mut TestAppContext)
     assert_eq!(pictures.len(), 2);
     assert_ne!(pictures[0].path(), pictures[1].path());
 }
+
+#[gpui_kit::test]
+fn removed_images_drop_their_loaders_and_failed_web_images_retry_on_reload(
+    cx: &mut TestAppContext,
+) {
+    use std::cell::Cell;
+
+    struct Guard(Rc<Cell<usize>>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let dropped = Rc::new(Cell::new(0usize));
+    let loads = Rc::new(std::cell::RefCell::new(vec![]));
+    let drop_count = dropped.clone();
+    let log = loads.clone();
+    let options = Options {
+        allow_image: Some(Arc::new(|url| Some(format!("repo/{url}")))),
+        load_image: Some(Rc::new(move |url, _, _, _| {
+            log.borrow_mut().push(url);
+            Some(Box::new(Guard(drop_count.clone())))
+        })),
+        ..Options::default()
+    };
+    let (md, mut window) = drawn("![a](a.png) and ![b](b.png)", options, cx);
+    assert_eq!(*loads.borrow(), ["a.png", "b.png"]);
+    assert_eq!(dropped.get(), 0);
+    assert_eq!(md.read_with(&window, |m, _| m.kept.len()), 2);
+
+    md.update(&mut window, |m, cx| m.set_text("![a](a.png) updated", cx));
+    settle(&mut window);
+    assert_eq!(dropped.get(), 1);
+    assert_eq!(*loads.borrow(), ["a.png", "b.png"]);
+    assert_eq!(md.read_with(&window, |m, _| m.kept.len()), 1);
+
+    md.update(&mut window, |m, cx| m.set_text("No images.", cx));
+    settle(&mut window);
+    assert_eq!(dropped.get(), 2);
+    assert!(md.read_with(&window, |m, _| m.kept.is_empty() && m.images.is_empty()));
+
+    let tries = Rc::new(Cell::new(0usize));
+    let web_tries = tries.clone();
+    let svg = data_image("data:image/svg+xml;base64,PHN2Zy8+").unwrap();
+    cx.update(|cx| {
+        cx.set_global(Web {
+            open: Rc::new(|_, _| {}),
+            image: Rc::new(move |_, _| {
+                let n = web_tries.get() + 1;
+                web_tries.set(n);
+                Task::ready((n >= 2).then(|| svg.clone()))
+            }),
+        });
+    });
+    let url = "https://example.invalid/logo.png";
+    let md_web = cx.new(|cx| Markdown::new(format!("![logo]({url})"), Options::default(), cx));
+    let view = md_web.clone();
+    let mut web_window = stage(cx, move |_, _| view.clone());
+    settle(&mut web_window);
+    assert_eq!(tries.get(), 1);
+    assert!(md_web.read_with(&web_window, |m, _| matches!(m.images.get(url), Some(None))));
+
+    settle(&mut web_window);
+    assert_eq!(tries.get(), 1);
+
+    md_web.update(&mut web_window, |m, cx| {
+        m.set_text(format!("![logo]({url})"), cx);
+    });
+    settle(&mut web_window);
+    assert_eq!(tries.get(), 2);
+    assert!(md_web.read_with(&web_window, |m, _| {
+        matches!(m.images.get(url), Some(Some(_)))
+    }));
+
+    let other_url = "https://example.invalid/other.png";
+    md_web.update(&mut web_window, |m, cx| {
+        m.set_text(format!("![other]({other_url})"), cx);
+    });
+    settle(&mut web_window);
+    assert_eq!(tries.get(), 3);
+    assert!(md_web.read_with(&web_window, |m, _| {
+        !m.images.contains_key(url) && matches!(m.images.get(other_url), Some(Some(_)))
+    }));
+
+    let mixed = concat!(
+        "![a](https://example.invalid/a.png)\n\n",
+        "![b][r]\n\n[r]: https://example.invalid/b.png\n\n",
+        "<img src=\"https://example.invalid/c.png\">\n",
+    );
+    let prepared = prepare::prepare(mixed, &Prep::from(&Options::default()), false);
+    for expected in [
+        "https://example.invalid/a.png",
+        "https://example.invalid/b.png",
+        "https://example.invalid/c.png",
+    ] {
+        assert!(prepared.images.contains(expected), "{expected}");
+    }
+    let escaped = prepare::prepare(
+        mixed,
+        &Prep::from(&Options {
+            escape_html: true,
+            ..Options::default()
+        }),
+        false,
+    );
+    assert!(!escaped.images.contains("https://example.invalid/c.png"));
+}

@@ -140,18 +140,31 @@ impl Chat {
         })
     }
 
+    /// Whether `session`'s command list includes `/clear`, falling back to cached provider commands.
+    pub fn lists_clear(&self, session: &Session, cx: &App) -> bool {
+        let has = |commands: &[detached_core::backend::SlashCommand]| {
+            commands.iter().any(|c| c.name == "clear")
+        };
+        match session.commands.as_deref() {
+            Some(commands) => has(commands),
+            None => self
+                .commands_for(session.spec.provider.id, cx)
+                .is_some_and(|commands| has(&commands)),
+        }
+    }
+
     /// Where in `feed` the agent last cleared its context: a `/clear` its session lists, whose
     /// turn ended well.
     pub fn cleared(&self, feed: &[((usize, usize), &Item)], cx: &App) -> Option<usize> {
         let lists = |k: usize| {
             self.sessions
                 .get(k)
-                .and_then(|s| s.read(cx).commands.as_deref())
-                .is_some_and(|commands| commands.iter().any(|c| c.name == "clear"))
+                .is_some_and(|s| self.lists_clear(s.read(cx), cx))
         };
         let ended = |i: usize| {
             let end = feed[i + 1..].iter().find_map(|(_, it)| match it {
                 Item::End { stop, .. } => Some(*stop == Some(StopReason::EndTurn)),
+                Item::PastTurn(_) => Some(true),
                 Item::User(_) => Some(false),
                 _ => None,
             });

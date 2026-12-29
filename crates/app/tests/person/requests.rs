@@ -568,6 +568,64 @@ everywhere!(
 );
 
 #[test]
+fn a_hidden_request_failure_notifies_without_reopening_and_names_its_workspace_repo() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        let extra = sb.path("extra/api");
+        std::fs::create_dir_all(&extra).unwrap();
+        sb.git(&extra, &["init", "-q"]);
+        sb.commit(&extra, "README.md", "extra\n", "Extra");
+        let extra_dir = sb.path("extra").display().to_string();
+        detached_core::api::add_folder(&sb.state, None, extra_dir).unwrap();
+        let third = detached_core::api::save_workspace(&sb.state, "Third".into(), None).unwrap();
+        let plain = sb.path("third/plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        sb.git(&plain, &["init", "-q"]);
+        sb.commit(&plain, "README.md", "plain\n", "Plain");
+        let third_dir = sb.path("third").display().to_string();
+        detached_core::api::add_folder(&sb.state, Some(third), third_dir).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.press("Retry payments");
+    me.sees("2 repositories, 2 files");
+    asks(me);
+    me.types("Payments wait longer");
+    topic.forge.holds(Some("/merge_requests"));
+    topic.forge.fail("/merge_requests");
+    me.press("Create");
+    me.press("Hide");
+    me.sees_no("New merge requests");
+    topic.forge.holds(None);
+    me.sees("Could not create merge request in repos/api");
+    me.sees("Could not create merge request in web");
+    assert_eq!(me.stands_still().times("New merge requests"), 0);
+    me.press_by("Could not create merge request in repos/api", "Dismiss");
+    me.press_by("Could not create merge request in web", "Dismiss");
+
+    topic.forge.fail("");
+    asks(me);
+    me.finds_written("Payments wait longer");
+    topic.forge.holds(Some("/merge_requests"));
+    me.press("Create");
+    me.press("Hide");
+    me.sees_no("New merge requests");
+    me.key("secondary-o");
+    me.press_line("Third");
+    crate::common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| kernel::workspace::Workspace::get(cx).name(cx) == Some("Third"))
+    });
+    me.sees("Nothing needs you");
+    topic.forge.holds(None);
+    me.sees("Merge request !1 created in repos/api");
+    me.press_by("Merge request !1 created in repos/api", "Open !1");
+    me.sees("Payments wait longer");
+    me.sees("Approve");
+    me.sees("Retry payments");
+}
+
+#[test]
 fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() {
     let (me, _topic) = &mut changes(Place::Here);
     asks(me);

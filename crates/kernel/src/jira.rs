@@ -276,6 +276,9 @@ pub(crate) fn prepare_act(
     match act {
         TrackerAct::Transition { key, to, tracker } => {
             let (info, detail) = issue(key, tracker)?;
+            if let Some(why) = detail.transitions_error {
+                return Err(why);
+            }
             let tr = tracker::resolve_transition(&detail.transitions, to).map_err(err)?;
             let target = info.source.target_of(tr);
             Ok(Prepared {

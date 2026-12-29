@@ -87,6 +87,31 @@ impl AskPicks {
         self.asks.retain(|id, _| Waiting::get(cx).ask(id).is_some());
     }
 
+    /// Leaves a focused own-words field without discarding its text; false when none had focus.
+    pub(crate) fn leave_field(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let mut left = false;
+        for picks in self.asks.values_mut() {
+            for picked in picks {
+                let focused = picked.typing
+                    || picked.own.as_ref().is_some_and(|(field, _)| {
+                        field
+                            .read(cx)
+                            .presentation()
+                            .focus_handle()
+                            .is_focused(window)
+                    });
+                if focused {
+                    picked.typing = false;
+                    left = true;
+                }
+            }
+        }
+        if left {
+            window.focus(&self.focus, cx);
+        }
+        left
+    }
+
     fn picked(&mut self, ask: &str, q: usize) -> &mut Picked {
         let picks = self.asks.entry(ask.to_owned()).or_default();
         if picks.len() <= q {

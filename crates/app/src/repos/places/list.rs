@@ -236,7 +236,10 @@ fn all(seen: Entity<Seen>) -> Level {
                         .section_start()
                         .typed(letters)
                         .here(lit)
-                        .on_pick(|w, cx| actions::dispatch(w, cx, "remote.connect")),
+                        .on_pick(|w, cx| {
+                            crate::settings::close(cx);
+                            actions::dispatch(w, cx, "remote.connect");
+                        }),
                 );
             }
             lines

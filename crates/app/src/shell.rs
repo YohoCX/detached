@@ -50,7 +50,9 @@ pub(crate) use crate::window::{active_view, main_active};
 pub(crate) use controls::{
     current_view, enter_session, label_key, menu_shown, set_menu, show_overview,
 };
-use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
+use controls::{
+    hide_narrow_menu, menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel,
+};
 
 fn register_hosts(cx: &mut App) {
     actions::set_gate(cx, |w, cx| actions::GateState {
@@ -178,19 +180,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             let Some(shell) = shell(w, cx) else {
                 return;
             };
-            let waiting = !keymap::navigating(w)
+            let leave = !keymap::navigating(w)
                 || w.context_stack()
                     .iter()
                     .any(|c| c.contains("Palette") || c.contains("Chooser"));
             shell.update(cx, |s, cx| {
-                if waiting {
+                if leave {
                     w.focus(&s.focus, cx);
-                    s.open_labels = true;
-                    cx.notify();
-                } else {
-                    s.labels.open(w, cx);
-                    w.refresh();
                 }
+                s.open_labels = true;
+                cx.notify();
             });
         }),
     ]

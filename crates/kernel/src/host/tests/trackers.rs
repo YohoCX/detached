@@ -366,3 +366,55 @@ fn tracker_queries_resolve_plugin_and_jira_sources(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(keys, ["ENG-1"]);
 }
+
+#[gpui::test]
+fn failed_transitions_surface_in_host_read_and_transition_act(cx: &mut TestAppContext) {
+    use detached_core::host::TrackerAct;
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+
+    let (_dir, forge, a, _) = boot(cx);
+    forge.seed_jira(detached_forge_fake::JiraSeed::sample());
+    cx.read(|cx| {
+        jira::save_account(
+            crate::core(cx),
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: forge.jira_cloud(),
+                email: "dev@example.com".into(),
+                label: "Work".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    forge.fail("/transitions");
+
+    let who = Identity::of(Kind::Chat, &a);
+    let plain = ask(cx, &who, r#"{ jiraIssue(key: "DET-101") { key summary } }"#);
+    assert!(plain.get("errors").is_none(), "{plain}");
+    assert_eq!(plain["data"]["jiraIssue"]["key"], "DET-101");
+
+    let with_tr = ask(
+        cx,
+        &who,
+        r#"{ jiraIssue(key: "DET-101") { key transitions { name } } }"#,
+    );
+    assert_eq!(with_tr["data"]["jiraIssue"]["key"], "DET-101");
+    assert!(with_tr["data"]["jiraIssue"]["transitions"].is_null());
+    let msg = with_tr["errors"][0]["message"].as_str().unwrap();
+    assert!(msg.contains("500"), "{msg}");
+
+    let act = TrackerAct::Transition {
+        key: "DET-101".into(),
+        to: "Done".into(),
+        tracker: None,
+    };
+    let err = cx.read(|cx| {
+        crate::jira::prepare_act(crate::core(cx), None, &act)
+            .err()
+            .unwrap()
+    });
+    assert!(err.contains("500"), "{err}");
+    assert!(!err.contains("No transitions"), "{err}");
+}

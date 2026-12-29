@@ -167,7 +167,7 @@ impl Council {
             l.sid = Some(id.clone());
             self.pointer(name, &id, cx);
         }
-        let mut ended = false;
+        let (mut ended, mut error) = (false, None);
         for item in items {
             match item {
                 Item::Act(a) => self.act(name, a, cx),
@@ -210,6 +210,7 @@ impl Council {
                         );
                     }
                 }
+                Item::Error(said) => error = Some(said),
                 Item::End { .. } => ended = true,
                 _ => {}
             }
@@ -228,6 +229,9 @@ impl Council {
                 let l = &mut self.live[i];
                 (l.prompted, l.briefed, l.restart, l.last) = (true, true, false, now);
                 s.update(cx, |s, cx| s.prompt(text, cx));
+            }
+            session::State::Idle if self.live[i].prompted && failure.is_none() => {
+                self.fail(name, prompt_cause(error, s.read(cx)), cx);
             }
             session::State::Ended(end) => {
                 let cause = match end {
@@ -600,6 +604,12 @@ fn size(i: &Item) -> usize {
         Item::Tool(t) => t.status.as_deref().map_or(1, str::len) + 1,
         _ => 1,
     }
+}
+
+fn prompt_cause(error: Option<String>, s: &Session) -> String {
+    error
+        .or_else(|| s.failure_reason())
+        .unwrap_or_else(|| "The prompt did not reach the agent.".into())
 }
 
 pub(crate) fn last_sentence(text: &str) -> String {
