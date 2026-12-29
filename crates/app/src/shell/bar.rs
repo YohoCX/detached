@@ -16,13 +16,15 @@ use kit::tokens::{DOT, space, width, window as size};
 
 use super::menu::marked;
 use super::{Shell, head};
-use crate::{actions, dock, keymap};
+use crate::dock::{can_hide_panel, columns};
+use crate::{actions, keymap};
 
-/// `menu`: whether the menu is in sight; `mission`, when its page is open: whether its panel is.
+/// `menu`: whether the menu is in sight; `mission`, when its page is open: whether its panel can
+/// toggle and is in sight.
 pub(super) fn line(
     shell: &Shell,
     menu: bool,
-    mission: Option<bool>,
+    mission: Option<Option<bool>>,
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> Bar {
@@ -58,8 +60,11 @@ pub(super) fn line(
     };
     let terminal = named("mission.terminal", "Terminal", Icon::Terminal, "Terminal")
         .toggles(crate::terminal::is_open(cx));
-    line.trail(running(does(terminal, "panel.terminal"), cx))
-        .trail(marked(panel_button(panel), "mission.panel.hide"))
+    let line = line.trail(running(does(terminal, "panel.terminal"), cx));
+    match panel {
+        Some(shown) => line.trail(marked(panel_button(shown), "mission.panel.hide")),
+        None => line,
+    }
 }
 
 fn does(button: Button, act: &'static str) -> Button {
@@ -125,8 +130,10 @@ fn panel_button(shown: bool) -> Button {
     does(button, "panel.rightRail")
 }
 
-/// Whether the panel of the open mission is in sight.
-pub(super) fn has_panel(window: &Window, cx: &App) -> bool {
-    let room = super::mission::room(super::menu_beside(window, cx), window, cx);
-    dock::columns(room, cx).panel.is_some()
+/// Whether the panel of the open mission is in sight; none when there is no chat to show instead.
+pub(super) fn panel_toggle(window: &Window, cx: &App) -> Option<bool> {
+    can_hide_panel(cx).then(|| {
+        let room = super::mission::room(super::menu_beside(window, cx), window, cx);
+        columns(room, cx).panel.is_some()
+    })
 }

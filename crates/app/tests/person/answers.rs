@@ -243,23 +243,45 @@ fn a_refused_act_is_found_once() {
     me.sees("1 of 2");
 }
 
-#[test]
-fn an_answer_cut_off_says_why_and_goes_on() {
-    let me = &mut begins_to(Place::Here, "Retry payments\nfake: say Part; refusal", "{}");
+everywhere!(an_answer_cut_off_says_why_and_goes_on, |place| {
+    let me = &mut begins_to(place, "Retry payments\nfake: say Part; refusal", "{}");
     me.sees("Claude refused to answer this");
     assert_eq!(me.stands_still().buttons("Go on"), 0);
     me.says("Go\nfake: max-turns");
     me.sees("Claude stopped at the limit of steps in one turn");
     me.sees("Go on");
-    me.says("Go\nfake: say Half; max-tokens");
-    me.sees("The answer was cut off at the limit of its length");
-    me.comes_to_rest();
+    me.says("Go\nfake: wait gate; say Half; max-tokens");
+    me.sees("Stop");
+    me.goes_to("Home");
+    me.sees("1 agent");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees_no("1 agent");
     me.restarts();
     me.goes_to("Retry payments");
     me.sees("The answer was cut off at the limit of its length");
     me.press("Go on");
     me.sees("said Go on from where you stopped.");
     me.sees_no("cut off at the limit");
+});
+
+#[test]
+fn a_finished_remote_chat_is_not_shown_as_cut_off_after_restart() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    me.says("Finish\nfake: wait gate; say All done");
+    me.sees("Stop");
+    let next = me.closes();
+    me.over_there(|host| {
+        host.sees("1 agent");
+        std::fs::write(host.sb.path("claude/gate"), "").unwrap();
+        host.sees_no("1 agent");
+        host.waits(31 * 60);
+    });
+    me.opens(next);
+    me.goes_to("Retry payments");
+    me.hears("All done");
+    me.stands_still();
+    me.sees_no("The app closed before the agent was done");
 }
 
 #[test]
@@ -371,4 +393,48 @@ fn showing_and_hiding_earlier_messages_keeps_the_divider_in_place() {
         let now = divider(me);
         assert!(now.is_some_and(|y| (y - before).abs() < px(40.)), "{now:?}");
     }
+}
+
+#[test]
+fn a_chat_opens_at_unread_on_fast_return_and_stays_put_behind_an_expanded_terminal() {
+    let lines = "A line of it.\n\n".repeat(80);
+    let me = &mut begins_over(Place::Here, WORDS, "{}", |sb, _| {
+        std::fs::write(
+            sb.path("claude/long.md"),
+            format!("The first line\n\n{lines}The last line"),
+        )
+        .unwrap();
+        std::fs::write(
+            sb.path("claude/second.md"),
+            format!("Second first line\n\n{lines}Second last line"),
+        )
+        .unwrap();
+    });
+    me.sees("Payments wait");
+    me.says("Tell\nfake: wait gate; show long.md");
+    me.goes_to("Home");
+    me.sees("1 agent");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees_no("1 agent");
+    // Return at once without waiting a second.
+    me.goes_to("Retry payments");
+    me.comes_to("the first new line is out of sight", |look| {
+        look.answers("The first line") && !look.answers("The last line")
+    });
+    me.press("Latest");
+    me.hears("The last line");
+    me.sees_no("Latest");
+
+    // Staying in the chat with the terminal expanded > 1 s must not trigger an unread jump.
+    me.press("Terminal");
+    me.press("Expand terminal");
+    me.press_field("Message");
+    me.says("Again\nfake: wait gate2; show second.md");
+    me.sees("Working 1");
+    std::fs::write(me.sb.path("claude/gate2"), "").unwrap();
+    me.sees_no("Working 1");
+    me.waits(2);
+    me.press("Restore terminal size");
+    me.hears("Second last line");
+    me.sees_no("Latest");
 }

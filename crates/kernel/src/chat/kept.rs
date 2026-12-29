@@ -1,21 +1,27 @@
 //! What a chat has yet to do, kept over a restart of the app: the messages that wait and the moment
 //! it goes on by itself.
 
+mod state;
+
 use std::collections::HashSet;
 use std::fs::DirEntry;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use detached_core::backend::{Chip, Kind, Part, Prompt, Spec, random};
+use detached_core::backend::{Chip, Kind, Mode, Part, Prompt, Spec, random};
 use detached_core::error::Result;
 use detached_core::sessions::{self, Beginning, MAIN};
 use gpui::{App, Context, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use state::Cut;
+use state::{GoesOn, How, cut_state, strip_closed_cut};
+
 use super::settings::provider;
 use super::{Chat, topic_of};
 use crate::calls::ScopeId;
+use crate::inbox::Wake;
 use crate::session::{Item, PromptState, Retry, Session, State, Submission};
 use crate::workspace::Workspace;
 use crate::{blocking, ui_state};
@@ -144,15 +150,6 @@ impl Message {
     }
 }
 
-/// When it goes on by itself, in ms since the epoch.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub(super) struct GoesOn {
-    at: u64,
-    /// How many times a turn was tried again; None while a limit is out.
-    #[serde(default)]
-    retries: Option<usize>,
-}
-
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
@@ -165,6 +162,8 @@ struct Kept {
     /// When the limit that is out resets, in ms since the epoch.
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut: Option<Cut>,
     #[serde(skip_serializing_if = "Option::is_none")]
     conversation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -307,19 +306,26 @@ impl Chat {
         if self.preparing.is_none() && !waits {
             self.start = None;
         }
-        let goes_on = run.and_then(|s| match (s.resume_at, &s.retry_at) {
-            (Some(at), _) => Some(GoesOn { at, retries: None }),
-            (None, Some(retry)) => Some(GoesOn {
-                at: retry.due,
-                retries: Some(s.retries),
-            }),
+        let unattended = matches!(self.way(cx), Mode::Auto | Mode::Full);
+        let goes_on = run.and_then(|s| match (s.resume_at, &s.retry_at, s.crash_restart()) {
+            (Some(at), _, _) => Some(GoesOn::new(at, How::Limit, s.resume_wakes)),
+            (None, Some(retry), _) => {
+                Some(GoesOn::new(retry.due, How::Retry(s.retries), retry.wake))
+            }
+            (None, None, Some((at, resume, restarts, wake))) if unattended => {
+                Some(GoesOn::new(at, How::Crash { resume, restarts }, wake))
+            }
             _ => None,
         });
+        let (live_cut, disk_cut) = cut_state(self.terminal, self.cut, run);
+        self.cut = live_cut;
         let limit = run.and_then(|s| s.out_until);
         let kept = Kept {
-            conversation: (run.filter(|_| goes_on.is_some() || limit.is_some()))
-                .and_then(|s| s.id.clone()),
+            conversation: (run
+                .filter(|_| goes_on.is_some() || limit.is_some() || disk_cut.is_some()))
+            .and_then(|s| s.id.clone()),
             limit,
+            cut: disk_cut,
             begun: self.begun(),
             queue: queue.into_iter().map(|(_, message)| message).collect(),
             returned: self.kept.returned.iter().map(Message::from).collect(),
@@ -422,8 +428,8 @@ impl Chat {
                 // It does not go on by itself there.
                 if let Some(kept) = value.as_object_mut() {
                     kept.remove("goes_on");
-                    kept.remove("cut");
                 }
+                strip_closed_cut(&mut value);
                 forget(&shelf, cx);
                 ui_state::remove(&own, cx);
                 ui_state::set(&shelf, value, cx);
@@ -446,9 +452,7 @@ impl Chat {
         let Some(mut value) = ui_state::value(&shelf, cx).cloned() else {
             return false;
         };
-        if let Some(kept) = value.as_object_mut() {
-            kept.remove("cut");
-        }
+        strip_closed_cut(&mut value);
         ui_state::remove(&shelf, cx);
         ui_state::set(&own, value, cx);
         true
@@ -499,6 +503,10 @@ impl Chat {
         let same = (self.current().cloned())
             .filter(|s| kept.conversation.is_some() && s.read(cx).id == kept.conversation);
         let goes_on = kept.goes_on.filter(|_| same.is_some());
+        self.cut = kept.cut.filter(|_| same.is_some());
+        if self.cut.is_some() {
+            cx.notify();
+        }
         if let (Some(s), Some(at)) = (same, kept.limit) {
             s.update(cx, |s, cx| s.limit_out(at, cx));
         }
@@ -590,30 +598,50 @@ impl Chat {
             return;
         };
         let live = self.live(cx).is_some();
-        s.update(cx, |s, cx| {
+        let unattended = matches!(self.way(cx), Mode::Auto | Mode::Full);
+        let reopen = s.update(cx, |s, cx| {
             for (at, waits) in queue.into_iter().enumerate() {
                 s.bring_back(at, waits, cx);
             }
             s.forget_heard();
-            match goes_on.filter(|_| !live) {
-                Some(GoesOn { at, retries: None }) => s.resume_at = Some(at),
-                Some(GoesOn {
-                    at,
-                    retries: Some(n),
-                }) => {
-                    s.retries = n;
-                    s.retry_at = Some(Retry {
-                        due: at,
-                        wake: false,
-                    });
-                }
+            let reopen = match goes_on.filter(|_| !live) {
+                Some(goes_on) => match goes_on.how() {
+                    How::Limit => {
+                        s.resume_at = Some(goes_on.at);
+                        s.resume_wakes = goes_on.wake;
+                        if goes_on.wake {
+                            s.wake_due.get_or_insert(Wake::Retry);
+                        }
+                        true
+                    }
+                    How::Retry(n) => {
+                        s.retries = n;
+                        s.retry_at = Some(Retry {
+                            due: goes_on.at,
+                            wake: goes_on.wake,
+                        });
+                        if goes_on.wake {
+                            s.wake_due.get_or_insert(Wake::Message);
+                        }
+                        true
+                    }
+                    How::Crash { resume, restarts } if unattended => {
+                        s.restore_crash_restart(goes_on.at, resume, goes_on.wake, restarts, cx)
+                    }
+                    How::Crash { .. } => false,
+                },
                 // An agent woken before its page opened may be free.
-                None if live && !s.can_reinsert() && s.retry_at.is_none() => s.next_turn(cx),
-                None => {}
-            }
+                None => {
+                    if live && !s.can_reinsert() && s.retry_at.is_none() {
+                        s.next_turn(cx);
+                    }
+                    false
+                }
+            };
             cx.notify();
+            reopen
         });
-        if goes_on.is_some() && !live {
+        if reopen && !live {
             self.reopen(cx);
         }
     }

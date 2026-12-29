@@ -35,7 +35,7 @@ use feed::has_messages;
 
 pub use kept::forget_mission;
 pub use kept::{
-    DRAFT, KeptPart, delete_copies, draft_file, forget as forget_kept, forget_conversation,
+    Cut, DRAFT, KeptPart, delete_copies, draft_file, forget as forget_kept, forget_conversation,
     keep_said, said, save_part,
 };
 pub use prepare::{Held, Preparing};
@@ -132,6 +132,7 @@ pub struct Chat {
     archived_redirect: Option<ArchivedChat>,
     redirected: bool,
     gone_notified: bool,
+    cut: Option<Cut>,
     kept: kept::Keeping,
     _watch: Vec<Subscription>,
     _work: Vec<Task<()>>,
@@ -202,6 +203,7 @@ impl Chat {
             archived_redirect: None,
             redirected: false,
             gone_notified: false,
+            cut: None,
             kept: kept::Keeping::default(),
             _watch: vec![],
             _work: vec![],
@@ -238,6 +240,11 @@ impl Chat {
 
     pub fn current(&self) -> Option<&Entity<Session>> {
         self.sessions.last()
+    }
+
+    /// Why the last answer is not whole.
+    pub fn cut(&self) -> Option<Cut> {
+        self.cut
     }
 
     pub fn visible(&self) -> bool {
@@ -684,6 +691,7 @@ impl Chat {
         (self.topic, self.resumed) = (None, false);
         self.configured = false;
         self.was_busy = false;
+        self.cut = None;
         cx.notify();
     }
 

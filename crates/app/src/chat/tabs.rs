@@ -392,16 +392,25 @@ pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
         )
 }
 
-/// The open chats with something in them, each as "place · title".
+/// The open chats that are not quiet, each as "place · title".
 pub fn live(cx: &App) -> Vec<String> {
-    live_names(model::locals(cx).filter(|s| !s.read(cx).is_new(cx)), cx)
+    live_names(model::locals(cx).filter(|s| is_live(s.read(cx), cx)), cx)
 }
 
 pub(super) fn live_in(scope: Option<&ScopeId>, cx: &App) -> Vec<String> {
     match scope {
         None => live(cx),
-        Some(scope) => live_names(model::all(scope, cx).filter(|s| s.read(cx).busy(cx)), cx),
+        Some(scope) => live_names(
+            model::all(scope, cx).filter(|s| is_live(s.read(cx), cx)),
+            cx,
+        ),
     }
+}
+
+fn is_live(chat: &Chat, cx: &App) -> bool {
+    !chat.is_worker(cx)
+        && (chat.preparing().is_some_and(|p| p.error.is_none())
+            || chat.current().is_some_and(|s| !s.read(cx).quiet()))
 }
 
 fn live_names<'a>(chats: impl Iterator<Item = &'a Entity<Chat>>, cx: &App) -> Vec<String> {
@@ -577,6 +586,12 @@ impl DocKind for ChatDocs {
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Ok(v) = view.clone().downcast::<view::ChatView>() {
             v.update(cx, |v, cx| v.focus(window, cx));
+        }
+    }
+
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        if let Ok(v) = view.clone().downcast::<view::ChatView>() {
+            v.update(cx, |v, cx| v.set_visible(visible, cx));
         }
     }
 

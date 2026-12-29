@@ -166,13 +166,61 @@ pub fn close(chat: &Entity<Chat>, cx: &mut App) {
     });
 }
 
-/// Closes the chat and puts what was said in it in History.
+/// Stops any running agent, puts what was said in History, and closes the chat.
 pub(crate) fn end(chat: &Entity<Chat>, cx: &mut App) -> Task<Result<()>> {
-    let said = chat.read(cx).conversation(cx).map(str::to_owned);
-    close(chat, cx);
+    let data = chat.read(cx);
+    if data.terminal {
+        return Task::ready(Err(detached_core::error::Error::Other(
+            "The conversation is in a terminal now".into(),
+        )));
+    }
+    if !data.busy(cx) {
+        let said = data.conversation(cx).map(str::to_owned);
+        return finish_end(chat.clone(), said, cx);
+    }
+    let chat = chat.clone();
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let works = cx.update(|cx| chat.read(cx).sessions.clone());
+            crate::workset::end_agents(works, cx).await;
+            let done = cx.update(|cx| {
+                let data = chat.read(cx);
+                if data.busy(cx) || data.terminal {
+                    return Task::ready(Err(detached_core::error::Error::Other(
+                        "Stop the chat before changing its history".into(),
+                    )));
+                }
+                let said = data.conversation(cx).map(str::to_owned);
+                finish_end(chat.clone(), said, cx)
+            });
+            done.await
+        },
+    )
+}
+
+fn finish_end(chat: Entity<Chat>, said: Option<String>, cx: &mut App) -> Task<Result<()>> {
     match said {
-        Some(id) => session::archive(id, true, cx),
+        Some(id) => {
+            let done = session::archive(id, true, cx);
+            crate::spawn_or(
+                cx,
+                || Err(crate::app_closed()),
+                async move |cx| {
+                    done.await?;
+                    cx.update(|cx| {
+                        let data = chat.read(cx);
+                        if !data.busy(cx) && !data.terminal {
+                            close(&chat, cx);
+                        }
+                    });
+                    Ok(())
+                },
+            )
+        }
         None => {
+            close(&chat, cx);
             session::history_changed(cx);
             Task::ready(Ok(()))
         }

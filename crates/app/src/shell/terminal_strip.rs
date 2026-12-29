@@ -3,7 +3,7 @@
 
 use gpui_kit::{
     AnyElement, App, Axis, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
+    Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, relative,
 };
 use kit::TestSupportExt;
@@ -175,6 +175,7 @@ fn tab_item(
     let renaming = terminal::rename_input(Some(tab), cx);
     let is_renaming = renaming.is_some();
     let c = colors(cx);
+    let cant_close = t.close_blocked(cx);
     let close_tab = tab.clone();
     let mid_tab = tab.clone();
     let dbl_tab = tab.clone();
@@ -185,6 +186,13 @@ fn tab_item(
         move |w, cx| terminal::close_strip_tab(close_tab.clone(), w, cx),
         cx,
     )
+    .when_some(cant_close, |b, why| {
+        let why = SharedString::from(why);
+        b.disabled(true)
+            .opacity(0.45)
+            .aria_description(why.clone())
+            .tooltip(tip(why))
+    })
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     let face = row()
         .id(id.clone())
@@ -262,6 +270,22 @@ fn pick(ix: usize, window: &mut Window, cx: &mut App) {
 
 fn tab_menu(tab: &Entity<StripTab>, ix: usize, has_others: bool, cx: &App) -> Menu {
     let (rename, close, others) = (tab.clone(), tab.clone(), tab.clone());
+    let cant_close = tab.read(cx).close_blocked(cx);
+    let others_off = match has_others {
+        false => Some("no others".into()),
+        true => {
+            let (all, ..) = terminal::strip_tabs(cx);
+            let mut blocked = None;
+            let all_blocked = all.into_iter().filter(|t| t != tab).all(|t| {
+                let why = t.read(cx).close_blocked(cx);
+                if blocked.is_none() {
+                    blocked = why.clone();
+                }
+                why.is_some()
+            });
+            all_blocked.then_some(blocked).flatten()
+        }
+    };
     let path = terminal::strip_folder(tab, cx).map(|path| {
         item("tab.copyPath", "Copy folder path").on_click(crate::util::copy_path(&path))
     });
@@ -274,11 +298,12 @@ fn tab_menu(tab: &Entity<StripTab>, ix: usize, has_others: bool, cx: &App) -> Me
         .line()
         .item(
             item("tab.close", "Close")
+                .grey(cant_close)
                 .on_click(move |w, cx| terminal::close_strip_tab(close.clone(), w, cx)),
         )
         .item(
             item("tab.closeOthers", "Close the others")
-                .grey((!has_others).then_some("no others"))
+                .grey(others_off)
                 .on_click(move |w, cx| terminal::close_other_strip(&others, w, cx)),
         )
 }

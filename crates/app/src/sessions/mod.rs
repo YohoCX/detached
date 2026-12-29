@@ -79,10 +79,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     team::register(cx);
     let has_session = |cx: &App| {
         let workspace = Workspace::get(cx);
-        workspace
-            .sessions()
-            .iter()
-            .any(|set| set.id == workspace.session_id())
+        workspace.scope().is_connected()
+            && workspace
+                .sessions()
+                .iter()
+                .any(|set| set.id == workspace.session_id())
     };
     let session_actions = [
         (
@@ -96,14 +97,23 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ("session.archiveCurrent", provision::archive),
     ]
     .map(|(id, handler)| actions::register_when(cx, id, has_session, handler));
+    let adopt = actions::register_when(
+        cx,
+        "session.adopt",
+        |cx| {
+            let w = Workspace::get(cx);
+            w.id().is_some() && w.scope().is_connected()
+        },
+        sheet::adopt,
+    );
     [
-        ("session.adopt", sheet::adopt as fn(&mut Window, &mut App)),
-        ("session.archive", open_archive),
+        ("session.archive", open_archive as fn(&mut Window, &mut App)),
         ("panel.usage", open_usage),
         ("work.finishAll", |w, cx| finish::open(None, w, cx)),
     ]
     .into_iter()
     .map(|(id, f)| actions::register(cx, id, f))
+    .chain([adopt])
     .chain(session_actions)
     .collect()
 }

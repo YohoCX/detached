@@ -348,11 +348,19 @@ fn open(host: Option<&HostView>) -> Button {
 
 fn terminal(host: Option<&HostView>) -> Button {
     let button = button("machine.terminal", "Terminal").quiet();
-    there(button, host, |window, cx| {
-        window.defer(cx, |window, cx| {
-            crate::actions::dispatch(window, cx, "panel.terminal");
-        });
-    })
+    let act: Act = match host {
+        None => |window, cx| {
+            window.defer(cx, |window, cx| {
+                crate::actions::dispatch(window, cx, "panel.terminalLocal");
+            });
+        },
+        Some(_) => |window, cx| {
+            window.defer(cx, |window, cx| {
+                crate::actions::dispatch(window, cx, "panel.terminal");
+            });
+        },
+    };
+    there(button, host, act)
 }
 
 fn ports(machine: Machine) -> Button {

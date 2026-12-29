@@ -470,6 +470,7 @@ impl Session {
             renewal: Default::default(),
             restarts: vec![],
             restart_at: None,
+            restart_at_ms: None,
             resume: false,
             resume_at: None,
             resume_wakes: false,
@@ -747,7 +748,11 @@ impl Session {
             return;
         }
         if let Some(at) = self.resume_at {
-            self.wait_for_reset(at, self.wake_due == Some(Wake::Retry), cx);
+            self.wait_for_reset(
+                at,
+                self.resume_wakes || self.wake_due == Some(Wake::Retry),
+                cx,
+            );
         } else if let Some(given) = given {
             // It stands in the run before.
             self.give(given, cx);

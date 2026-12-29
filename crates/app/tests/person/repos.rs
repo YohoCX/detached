@@ -2,8 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
+use detached_app::remote;
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
+use kernel::doc::Doc;
+use kernel::remote::Remote;
+use kernel::workspace::Workspace;
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere};
@@ -911,3 +915,111 @@ everywhere!(
         me.sees("rebasing: a rebase is not finished");
     }
 );
+
+#[test]
+fn empty_workspace_menus_give_honest_reasons() {
+    let me = &mut Person::at(Place::Here, |_| {});
+    me.goes_to("Repositories");
+    me.press_by("Add", "More");
+    me.cannot_as("Forget branches gone from the servers", "no repositories");
+    me.key("escape");
+    me.opens_settings("Repositories", "Repositories");
+    me.cannot_as("Add an exception…", "No repositories in this workspace");
+}
+
+#[test]
+fn first_repositories_on_a_fresh_machine_keep_their_workspace() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let pair_fresh = |me: &mut Person,
+                      id: &str,
+                      name: &str,
+                      seed: &dyn Fn(&Sandbox)|
+     -> (Sandbox, gpui_kit::VisualTestContext, common::Line) {
+        let sb = Sandbox::new();
+        seed(&sb);
+        let mut host = common::boot_app(&mut me.cx.new_app(), &sb);
+        let line = common::Line::to(&mut host);
+        let dial = line.dial();
+        let (id, name) = (id.to_owned(), name.to_owned());
+        let (remote, scope) = me.cx.update(|_, cx| {
+            let open = move || std::future::ready(dial());
+            let remote = Remote::connect(id, String::new(), open, cx);
+            remote::register_host(name, remote.clone(), cx);
+            let scope = remote.read(cx).scope().id().clone();
+            (remote, scope)
+        });
+        common::wait_until(&mut me.cx, |cx| common::linked(cx, &scope));
+        me.cx.update(|_, cx| remote::switch_to_host(remote, cx));
+        common::settle(&me.cx);
+        (sb, host, line)
+    };
+
+    let (sb_a, host_a, _line_a) = pair_fresh(me, "fresh-a", "Alpha", &|sb| {
+        for name in ["docs", "notes"] {
+            let at = sb.path("more").join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            sb.git(&at, &["init", "-q"]);
+            sb.commit(&at, "README.md", "hi\n", "init");
+        }
+    });
+    let more = sb_a.path("more").display().to_string();
+    me.goes_to("Repositories");
+    me.press("Add");
+    me.types(&more);
+    me.key("enter");
+    me.sees("Add 2");
+    me.press("notes");
+    me.press("Add 1");
+    me.sees("docs");
+    me.sees("Removed");
+    assert!(
+        !me.cx
+            .read(|cx| Workspace::get(cx).scope().id().workspace.is_empty())
+    );
+
+    let (sb_b, host_b, _line_b) = pair_fresh(me, "fresh-b", "Beta", &|sb| {
+        sb.clone_pair("cloned");
+        std::fs::create_dir_all(sb.path("parent")).unwrap();
+    });
+    let link = format!("file://{}", sb_b.path("cloned.git").display());
+    let parent = sb_b.path("parent").display().to_string();
+    me.goes_to("Repositories");
+    me.press("Add");
+    me.press("A link");
+    me.press_field("Link");
+    me.types(&link);
+    me.press_field("Where to clone");
+    me.key("secondary-a");
+    me.types(&parent);
+    me.press("Clone");
+    me.sees("Pick a file");
+    assert!(
+        !me.cx
+            .read(|cx| Workspace::get(cx).scope().id().workspace.is_empty())
+    );
+
+    let (sb_c, host_c, _line_c) = pair_fresh(me, "fresh-c", "Gamma", &|sb| {
+        let outside = sb.path("outside");
+        std::fs::create_dir(&outside).unwrap();
+        sb.git(&outside, &["init", "-q"]);
+        sb.commit(&outside, "in.txt", "in a repository\n", "init");
+    });
+    let file = sb_c.path("outside/in.txt").display().to_string();
+    me.cx.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Loose(file), cx));
+    });
+    me.sees("Add outside");
+    me.press("Add outside");
+    me.sees_no("Add outside");
+    me.finds_written("in a repository");
+    assert!(
+        !me.cx
+            .read(|cx| Workspace::get(cx).scope().id().workspace.is_empty())
+    );
+    me.goes_to("Repositories");
+    me.sees("outside");
+
+    host_a.quit();
+    host_b.quit();
+    host_c.quit();
+}

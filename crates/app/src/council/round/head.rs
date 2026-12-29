@@ -2,7 +2,9 @@
 
 use detached_core::backend::effort_label;
 use detached_core::council::Participant;
-use detached_core::council::record::{Ending, Of, Participant as RecordParticipant, Status};
+use detached_core::council::record::{
+    Ending, Of, Participant as RecordParticipant, Status, Subject,
+};
 use detached_core::said::Warning;
 use kit::basis::{heading, tiny};
 use kit::controls::{dot, icon_button, item, menu, menu_button, segmented, select, tip};
@@ -90,6 +92,74 @@ fn lasted(run: &Run, record: Option<&State>, runs: bool) -> Option<String> {
     (ms > 0).then(|| kit::fmt::took_ms(ms))
 }
 
+pub(super) fn issue_title(number: u64, title: &str) -> String {
+    let title = title.trim();
+    if title.is_empty() {
+        format!("#{number}")
+    } else {
+        format!("#{number} {title}")
+    }
+}
+
+fn subject_line(subject: &Subject) -> Option<AnyElement> {
+    match &subject.of {
+        Of::Branch | Of::Mr { .. } => {
+            let end = |id: &'static str, branch: &str| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .min_w_0()
+                    .tooltip(tip(branch.to_owned()))
+                    .child(tiny(branch.to_owned()).dim())
+            };
+            Some(
+                row()
+                    .min_w_0()
+                    .gap(space::XS)
+                    .child(end("council.branch", &subject.branch))
+                    .child(tiny("→").faint())
+                    .child(end("council.base", &subject.base))
+                    .into_any_element(),
+            )
+        }
+        Of::Issue { number, title, .. } => {
+            let text = issue_title(*number, title);
+            Some(
+                div()
+                    .id("council.subject")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .tooltip(tip(text.clone()))
+                    .child(tiny(text).dim())
+                    .into_any_element(),
+            )
+        }
+        Of::Document { path } => (!path.is_empty()).then(|| {
+            div()
+                .id("council.subject")
+                .test_support()
+                .aria_label(path.clone())
+                .min_w_0()
+                .tooltip(tip(path.clone()))
+                .child(tiny(path.clone()).dim().elides_middle())
+                .into_any_element()
+        }),
+        Of::Question { text } => {
+            let text = text.trim();
+            (!text.is_empty()).then(|| {
+                div()
+                    .id("council.subject")
+                    .test_support()
+                    .aria_label(text.to_owned())
+                    .min_w_0()
+                    .child(tiny(text.to_owned()).dim().wraps())
+                    .into_any_element()
+            })
+        }
+    }
+}
+
 impl RunView {
     fn state(&self, run: &Run, record: Option<&State>, cx: &App) -> (&'static str, Tone) {
         use live::Phase;
@@ -123,8 +193,6 @@ impl RunView {
                     .flex_none()
                     .child(dot(tone, state).worded()),
             );
-        let subject = started.map(|s| &s.subject);
-        let subject = subject.filter(|s| matches!(s.of, Of::Branch | Of::Mr { .. }));
         column()
             .id("council.header")
             .test_support()
@@ -139,22 +207,7 @@ impl RunView {
                     .child(name)
                     .child(self.more(run, cx)),
             )
-            .children(subject.map(|s| {
-                let end = |id: &'static str, branch: &str| {
-                    div()
-                        .id(id)
-                        .test_support()
-                        .min_w_0()
-                        .tooltip(tip(branch.to_owned()))
-                        .child(tiny(branch.to_owned()).dim())
-                };
-                row()
-                    .min_w_0()
-                    .gap(space::XS)
-                    .child(end("council.branch", &s.branch))
-                    .child(tiny("→").faint())
-                    .child(end("council.base", &s.base))
-            }))
+            .children(started.and_then(|s| subject_line(&s.subject)))
             .child(self.facts(run, record, cx))
             .child(self.modes(cx))
             .into_any_element()

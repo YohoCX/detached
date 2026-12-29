@@ -376,16 +376,18 @@ pub struct Session {
     pub(crate) wake_due: Option<Wake>,
     trust_wake: bool,
     renewal: renew::Renewal,
-    /// Restarts after a crash, carried to the session that goes on.
-    restarts: Vec<Instant>,
+    /// Restarts after a crash, in ms since the epoch, carried to the session that goes on.
+    restarts: Vec<u64>,
     /// When the crashed agent restarts in a new session.
     restart_at: Option<Instant>,
+    /// Wall-clock deadline of a crash restart, in ms since the epoch.
+    restart_at_ms: Option<u64>,
     /// A crash cut its turn: the session that goes on continues it.
     resume: bool,
     /// When the limit that failed its turn resets, in ms since the epoch: the turn goes on then.
     pub(crate) resume_at: Option<u64>,
     /// What goes on then is a wake.
-    resume_wakes: bool,
+    pub(crate) resume_wakes: bool,
     /// When the limit that failed its turn resets, also for a chat that does not go on by itself.
     pub(crate) out_until: Option<u64>,
     /// The next try of a turn that failed on a passing API error, and how many there were in a row.

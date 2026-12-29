@@ -571,7 +571,7 @@ impl Ptys {
         command: Option<CommandBuilder>,
         display: Option<DisplayEnv>,
         io: Io,
-    ) -> io::Result<(Local, oneshot::Receiver<()>)> {
+    ) -> io::Result<(Local, oneshot::Receiver<bool>)> {
         let place = Place::new(workspace, cwd);
         let (id, exited) = self.spawn_shell(place, command, display, Some(io))?;
         let ptys = self.clone();
@@ -583,7 +583,7 @@ impl Ptys {
         workspace: String,
         spec: Spec,
         io: Io,
-    ) -> io::Result<(Local, oneshot::Receiver<()>)> {
+    ) -> io::Result<(Local, oneshot::Receiver<bool>)> {
         let (id, exited) = self.spawn_plugin(workspace, spec, Some(io))?;
         let ptys = self.clone();
         Ok((Local { id, ptys }, exited))
@@ -626,7 +626,7 @@ impl Ptys {
         command: Option<CommandBuilder>,
         display: Option<DisplayEnv>,
         io: Option<Io>,
-    ) -> io::Result<(Id, oneshot::Receiver<()>)> {
+    ) -> io::Result<(Id, oneshot::Receiver<bool>)> {
         let (mut cmd, kind) = processes::prepare(command, shell);
         let socket = self.0.lock().unwrap().socket.clone();
         #[cfg(unix)]
@@ -688,7 +688,7 @@ impl Ptys {
         workspace: String,
         spec: Spec,
         io: Option<Io>,
-    ) -> io::Result<(Id, oneshot::Receiver<()>)> {
+    ) -> io::Result<(Id, oneshot::Receiver<bool>)> {
         let mut cmd = CommandBuilder::new(spec.program);
         cmd.args(spec.args);
         cmd.env_clear();
@@ -713,7 +713,7 @@ impl Ptys {
         tabs: Option<Arc<Tabs>>,
         io: Option<Io>,
         temporary: Option<Arc<tempfile::TempDir>>,
-    ) -> io::Result<(Id, oneshot::Receiver<()>)> {
+    ) -> io::Result<(Id, oneshot::Receiver<bool>)> {
         if !place.cwd.metadata()?.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotADirectory,
@@ -789,16 +789,15 @@ impl Ptys {
                 return;
             };
             processes.before_reap();
-            if child.wait().is_ok() {
+            let ok = child.wait().is_ok_and(|status| {
                 ended.store(true, Ordering::Release);
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 processes.terminate(Duration::ZERO);
-            }
+                status.success()
+            });
             let _ = drained.recv_timeout(Duration::from_secs(1));
-            if let Some(state) = registry.upgrade() {
-                drop(remove(&state, id));
-            }
-            let _ = exit.send(());
+            drop(registry.upgrade().and_then(|s| remove(&s, id)));
+            let _ = exit.send(ok);
         })
         .and_then(|()| {
             thread("PTY read", move || {

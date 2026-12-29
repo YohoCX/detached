@@ -98,9 +98,17 @@ impl Today {
             _ => format!("{} · {}", repos(set, cx), how(rows)),
         };
         let id = set.id.clone();
+        let no_merge = (!running && go.is_empty()).then(|| match rows {
+            None => "Looking at its branches…".into(),
+            Some(rows) => rows
+                .iter()
+                .flat_map(next_steps)
+                .next()
+                .unwrap_or_else(|| "Nothing can be merged yet".into()),
+        });
         let merge = button(SharedString::from(format!("today.merge.{id}")), "Merge")
             .busy(running)
-            .grey((!running && go.is_empty()).then_some("Nothing can be merged yet"))
+            .grey(no_merge)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if go.len() > 1 && this.confirm.take().as_ref() != Some(&id) {
                     this.confirm = Some(id.clone());
