@@ -1169,16 +1169,16 @@ pub(crate) async fn serve(mut pipe: Pipe, attach: Attach, cx: &AsyncApp) -> Resu
             {
                 return Err(Error::Other("Invalid PTY grid size".into()));
             }
+            // Let backpressure drain a chunked paste before enqueueing.
+            if let Control::Input(bytes) = &control
+                && journal.lock().unwrap().leader(viewer)
+            {
+                input.wait_room(bytes.len()).await;
+            }
             let submitted = apply_control(&journal, &input, viewer, control);
             match submitted {
                 Ok(Some(resized)) => resized.await.map_err(|_| missing())??,
-                Err(Error::Io(error))
-                    if controls
-                        && matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::PermissionDenied
-                        ) =>
-                {
+                Err(Error::Io(error)) if controls && input::refusable(&error) => {
                     refusals
                         .send(Event::InputRefused(error.to_string()))
                         .await
