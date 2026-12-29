@@ -165,6 +165,8 @@ pub struct Palette {
     mode: Option<Mode>,
     input: Entity<InputState>,
     sel: usize,
+    /// Those that Switch tab goes through.
+    tabs: Vec<Item>,
     return_focus: Option<WeakFocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
@@ -254,6 +256,7 @@ impl Palette {
             mode: None,
             input,
             sel: 0,
+            tabs: Vec::new(),
             return_focus: None,
             from_terminal: false,
             files: vec![],
@@ -318,7 +321,9 @@ impl Palette {
         }
         if mode == Some(Mode::Tabs) {
             if previous != mode {
-                self.sel = crate::dock::tabs_at_hand(window, cx).1;
+                let (tabs, at) = crate::dock::tabs_at_hand(window, cx);
+                let tabs = tabs.into_iter().map(|(id, title)| Item::Tab(title, id));
+                (self.tabs, self.sel) = (tabs.collect(), at);
             }
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);

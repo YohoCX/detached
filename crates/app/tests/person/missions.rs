@@ -3,11 +3,9 @@
 use std::fs;
 
 use detached_core::git::worktree::RECIPE;
-use detached_core::plugins;
-use detached_core::sessions::tasks::{Edit, State};
+use detached_core::sessions::tasks::State;
 use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
-use gpui_kit::test::TestEventExt;
 
 use crate::common;
 use crate::common::mission::topic;
@@ -355,7 +353,7 @@ fn no_tip_comes_over_the_menu_of_a_mission() {
         let is_tip = |words: &str| words.starts_with("Retry payments\n");
         look.texts
             .iter()
-            .filter(|t| t.visible() && is_tip(&t.text()))
+            .filter(|t| t.visible() && is_tip(t.text()))
             .count()
     };
     me.points_at("Retry payments");

@@ -13,7 +13,8 @@ use crate::git::{
     worktree,
 };
 use crate::search::{find, quick};
-use crate::sessions::{Workset, acceptance};
+use crate::sessions::Workset;
+use crate::sessions::acceptance::stray;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::types::*;
@@ -455,7 +456,7 @@ pub fn branches_containing(
     worktree: Option<&str>,
 ) -> Result<Vec<String>> {
     let (env, repo) = (s.env(), Path::new(repo));
-    match worktree.is_some_and(|at| !acceptance::has_work(&env, repo, Path::new(at))) {
+    match worktree.is_some_and(|at| !stray::has_work(&env, repo, Path::new(at))) {
         true => Ok(vec![]),
         false => logs::branches_containing(&env, repo, sha),
     }

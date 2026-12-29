@@ -17,9 +17,7 @@ pub mod draft;
 mod merge;
 mod publish;
 mod rebase;
-mod stray;
-
-pub use stray::has_work;
+pub mod stray;
 
 pub use merge::Merge;
 use merge::{merge_preview, require_clean_target};

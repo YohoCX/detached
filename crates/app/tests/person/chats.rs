@@ -1,7 +1,5 @@
 //! The menu of missions and chats, and what one does with a whole chat.
 
-use gpui_kit::test::TestWindowExt;
-
 use crate::common;
 use crate::hand::{Person, Place, everywhere, own};
 use crate::work::begins_to;

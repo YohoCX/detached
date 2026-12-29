@@ -121,11 +121,7 @@ impl Palette {
                 }))
             }
             Some(Mode::Everywhere) => self.everywhere(query.trim(), window, cx),
-            Some(Mode::Tabs) => {
-                let tabs = dock::tabs_at_hand(window, cx).0.into_iter();
-                let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
-                hits(&items, &query)
-            }
+            Some(Mode::Tabs) => hits(&self.tabs, &query),
             Some(Mode::Checkout(_, writes)) => {
                 checkouts(crate::search::api::checkouts(writes, cx), &query)
             }

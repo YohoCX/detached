@@ -62,12 +62,10 @@ const BOARD_DATA_POLICY: Policy<BoardData> = Policy {
 
 /// True when the scope has a Jira account or a plugin, enabled or linked, that may provide a tracker.
 pub fn has_sources(cx: &App, scope: &ScopeId) -> bool {
-    if scope.is_local() && !crate::plugins::dev_dirs(cx).is_empty() {
-        return true;
-    }
+    let linked = scope.is_local() && !crate::plugins::dev_dirs(cx).is_empty();
     let ws = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());
-    Settings::in_scope(cx, scope)
-        .is_some_and(|s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws))
+    let has = |s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws);
+    linked || Settings::in_scope(cx, scope).is_some_and(has)
 }
 
 fn source_key(source: Option<&TrackerSource>) -> String {
@@ -252,14 +250,14 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 .into(),
         );
     }
+    let issue = |key| tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string());
     match act {
         TrackerAct::Transition { key, to } => {
             let key = key.trim();
             if key.is_empty() {
                 return Err("Issue key cannot be empty.".into());
             }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let (info, detail) = issue(key)?;
             let tr =
                 tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
             let target = info.source.target_of(tr);
@@ -282,8 +280,7 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
             if body.trim().is_empty() {
                 return Err("Comment body cannot be empty.".into());
             }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let (info, detail) = issue(key)?;
             Ok(Prepared {
                 info,
                 op: PreparedOp::Comment {
@@ -299,8 +296,7 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
             if key.is_empty() {
                 return Err("Issue key cannot be empty.".into());
             }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let (info, detail) = issue(key)?;
             Ok(Prepared {
                 info,
                 op: PreparedOp::Assign {

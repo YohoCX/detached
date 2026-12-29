@@ -1,6 +1,6 @@
 //! The tabs of a mission: its tools, its files and its terminals.
 
-use gpui_kit::{Modifiers, Pixels, Point, Role, point, px};
+use gpui_kit::{Modifiers, Pixels, Point, point, px};
 
 use crate::common;
 use crate::files::BACK;

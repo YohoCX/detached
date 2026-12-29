@@ -774,7 +774,7 @@ pub(crate) fn tabs_at_hand(window: &mut Window, cx: &mut App) -> (Vec<(PanelId, 
     if pages::is_floating(window, cx) {
         return Default::default();
     }
-    let shells = Some(terminals::tabs(cx)).filter(|_| on_mission && terminals::focused(cx));
+    let shells = (on_mission && terminals::focused(cx)).then(|| terminals::tabs(cx));
     let strip = shells
         .map(|(tabs, at, _)| (tabs, at))
         .filter(|s| s.0.len() > 1);

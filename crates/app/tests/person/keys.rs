@@ -1,7 +1,7 @@
 //! What the keyboard does, and how its keys are changed.
 
+use crate::common;
 use crate::common::mission::topic;
-use crate::common::{self, Drive};
 use crate::hand::{Look, Person, Place, everywhere};
 
 fn with_keys(keys: &str) -> Person {
@@ -243,18 +243,13 @@ fn the_sheet_of_keys_finds_them_by_their_names() {
         me.key("secondary-a");
         me.types(words);
     };
-    for (keys, action) in [
-        ("cmd+p", "Go to file"),
-        ("double shift", "Search everywhere"),
-    ] {
-        looks_for(
-            me,
-            if cfg!(target_os = "macos") {
-                keys
-            } else {
-                &keys.replace("cmd", "ctrl")
-            },
-        );
+    let cmd = if cfg!(target_os = "macos") {
+        "cmd+p"
+    } else {
+        "ctrl+p"
+    };
+    for (keys, action) in [(cmd, "Go to file"), ("double shift", "Search everywhere")] {
+        looks_for(me, keys);
         me.comes_to(action, |look| look.buttons(action) == 1);
     }
     looks_for(me, FIND);

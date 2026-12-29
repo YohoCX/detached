@@ -1,6 +1,6 @@
 //! How the app looks: its theme, the size of its text and what lies behind it.
 
-use gpui_kit::{PinchEvent, Role, TouchPhase, rgb};
+use gpui_kit::{PinchEvent, TouchPhase, rgb};
 use kit::theme::Colors;
 
 use crate::common;

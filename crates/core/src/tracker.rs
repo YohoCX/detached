@@ -312,12 +312,10 @@ impl TrackerProvider for JiraTracker<'_> {
     }
 
     fn issue(&self, key: &str) -> Result<IssueDetail> {
-        let issue = jira::get_issue(self.state, Some(&self.account_id), key)?;
-        let transitions =
-            jira::transitions(self.state, Some(&self.account_id), key).unwrap_or_default();
+        let account = Some(&*self.account_id);
         Ok(IssueDetail {
-            issue,
-            transitions,
+            issue: jira::get_issue(self.state, account, key)?,
+            transitions: jira::transitions(self.state, account, key).unwrap_or_default(),
             source: None,
         })
     }
@@ -642,11 +640,10 @@ pub fn all_projects(
     state: &AppState,
     ws: Option<&str>,
 ) -> Result<Vec<(TrackerInfo, TrackerProject)>> {
-    let all = active_sources(state, ws)?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut last_err = None;
-    for info in all {
+    for info in active_sources(state, ws)? {
         match open(state, ws, &info.source).and_then(|p| p.projects()) {
             Ok(list) => {
                 for p in list {
@@ -658,12 +655,10 @@ pub fn all_projects(
             Err(e) => last_err = Some(e),
         }
     }
-    if out.is_empty()
-        && let Some(err) = last_err
-    {
-        return Err(err);
+    match last_err {
+        Some(err) if out.is_empty() => Err(err),
+        _ => Ok(out),
     }
-    Ok(out)
 }
 
 /// Resolves an issue's provider by explicit source/selector, else prefix map, else first source that finds it.
@@ -673,10 +668,6 @@ pub fn get_issue(
     source: Option<&TrackerSource>,
     key: &str,
 ) -> Result<(TrackerInfo, IssueDetail)> {
-    let found = |info: TrackerInfo, mut detail: IssueDetail| {
-        detail.source = Some(info.source.clone());
-        (info, detail)
-    };
     if let Some(src) = source {
         let info = sources(state, ws)
             .into_iter()
@@ -685,7 +676,7 @@ pub fn get_issue(
                 source: src.clone(),
                 label: fallback_label(src),
             });
-        return Ok(found(info, open(state, ws, src)?.issue(key)?));
+        return Ok((info, open(state, ws, src)?.issue(key)?));
     }
     let mut all = active_sources(state, ws)?;
     if all.len() > 1
@@ -695,13 +686,12 @@ pub fn get_issue(
             .find(|(k, _)| k.eq_ignore_ascii_case(prefix))
         && let Some(idx) = all.iter().position(|i| i.source == mapped)
     {
-        let first = all.remove(idx);
-        all.insert(0, first);
+        all[..=idx].rotate_right(1);
     }
     let mut err = None;
     for info in all {
         match open(state, ws, &info.source).and_then(|p| p.issue(key)) {
-            Ok(detail) => return Ok(found(info, detail)),
+            Ok(detail) => return Ok((info, detail)),
             Err(e) => _ = err.get_or_insert(e),
         }
     }

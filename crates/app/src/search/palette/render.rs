@@ -14,7 +14,7 @@ use kit::patterns::palette;
 use super::items::resolve_sel;
 use super::{
     AttachExternalDoc, HandoverPlaces, Item, Mode, NextGroup, Palette, PaletteMoveDown,
-    PaletteMoveUp, PrevGroup, Row, RowMenu, Search, close, scope,
+    PaletteMoveUp, PrevGroup, Row, RowMenu, close, scope,
 };
 use crate::actions;
 use crate::keymap;

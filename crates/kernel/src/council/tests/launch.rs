@@ -567,6 +567,12 @@ fn a_council_whose_seat_cannot_be_filled_is_not_started_twice(cx: &mut TestAppCo
             .unwrap()
     });
     ended(&p, cx);
+    let sid = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    wait_for(cx, LONG, |cx| {
+        let told = !crate::inbox::Messages::get(cx).inbox(&sid).is_empty();
+        let s = chat.read(cx);
+        told && s.state == Run::Idle && s.wake_due.is_none()
+    });
     cx.update(live::clear_owners);
     reuses(cx);
 }

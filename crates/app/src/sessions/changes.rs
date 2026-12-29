@@ -144,15 +144,12 @@ struct RepoChanges {
     main: Interest<Option<String>>,
 }
 
-/// The open files, the passing one of them and the picked one.
-type Tabs = (Vec<DiffDoc>, Option<DiffDoc>, Option<DiffDoc>);
-
 struct Changes {
     from: From,
     /// Whose files these are.
     of: String,
     /// The tabs of the other missions.
-    kept: HashMap<String, Tabs>,
+    kept: HashMap<String, opened::Tabs>,
     repos: Vec<RepoChanges>,
     /// The one repository shown.
     only: Option<String>,
@@ -238,32 +235,14 @@ impl Changes {
         let w = Workspace::get(cx);
         let of = w.scope().id().ui_key("changes", &[w.session_id()]);
         if self.of != of {
-            let old = std::mem::replace(&mut self.of, of);
-            let (opened, passing, picked) = self.kept.remove(&self.of).unwrap_or_default();
-            let opened = std::mem::replace(&mut self.opened, opened);
-            let passing = std::mem::replace(&mut self.passing, passing);
-            self.kept.insert(old, (opened, passing, self.picked.take()));
+            let picked = self.change_tabs(of);
             self.anew = true;
             self.repos.clear();
             self.only = self.only.take().filter(|_| self.fixed);
             self.pick(picked, cx);
         }
-        let w = Workspace::get(cx);
-        let listed: Vec<_> = match self.only.as_ref().filter(|_| self.fixed) {
-            Some(only) => {
-                let mut all = w.repos().iter().chain(w.session_repos());
-                let repo = all.find(|r| w.path_key(&r.path) == w.path_key(only));
-                repo.map(|r| (only.clone(), r.name.clone()))
-                    .into_iter()
-                    .collect()
-            }
-            None => w
-                .session_checkouts()
-                .map(|r| (r.path.clone(), r.name.clone()))
-                .collect(),
-        };
         let mut old = std::mem::take(&mut self.repos);
-        for (path, name) in listed {
+        for (path, name) in self.listed(cx) {
             let mut repo = match old.iter().position(|r| r.path == path) {
                 Some(at) => RepoChanges {
                     name,
