@@ -653,8 +653,8 @@ pub fn rescanning(cx: &App) -> bool {
 
 /// The window came forward: the folders are rescanned with the statuses loaded before the window
 /// last lost focus or while it was away, after a short absence only those the watcher may have
-/// missed; a resource older than its policy allows reloads, and the watcher is set again, which
-/// brings back a watch the OS dropped and reads the excludes again.
+/// missed; a resource older than its policy allows reloads, and the watcher reads the excludes
+/// again, rearming after a long absence to bring back a watch the OS dropped.
 pub fn activated(cx: &mut App) {
     let now = cx.background_executor().now();
     let since = cx.default_global::<Away>().1.take();
@@ -664,7 +664,9 @@ pub fn activated(cx: &mut App) {
     pass(cx, if long { Which::Old } else { Which::Unseen });
     resource::input(cx, Input::Activated);
     if cx.has_global::<Watch>() {
-        cx.global_mut::<Watch>().rearm = true;
+        let watch = cx.global_mut::<Watch>();
+        watch.refresh = true;
+        watch.rearm |= long;
         follow(cx);
     }
 }

@@ -181,14 +181,7 @@ fn edit_sharing(
                         crate::invalidate::process_definitions_changed(cx, &scope, &repo);
                     }
                 } else if revoke && result.is_ok() {
-                    let repos: Vec<String> = Workspace::get(cx)
-                        .repos_in(&scope)
-                        .iter()
-                        .map(|r| r.path.clone())
-                        .collect();
-                    for repo in repos {
-                        crate::invalidate::process_definitions_changed(cx, &scope, &repo);
-                    }
+                    crate::invalidate::checks_changed(cx);
                 }
             });
             result.map(|()| Reply::Written)

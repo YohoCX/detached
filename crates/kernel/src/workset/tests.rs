@@ -507,3 +507,188 @@ fn a_held_plan_reloads_when_sharing_or_worktrees_change(cx: &mut TestAppContext)
     ));
     wait_until(cx, |cx| matches!(from(cx), Some(Ok(_))));
 }
+
+struct CheckPreview {
+    _dir: tempfile::TempDir,
+    _local_client: tempfile::TempDir,
+    _remote: Entity<crate::remote::Remote>,
+    client: TestAppContext,
+    ws_a: String,
+    ws_b: String,
+    repo: String,
+    checkout: String,
+    local: Interest<Vec<detached_core::sessions::acceptance::Row>>,
+    mirrored: Interest<Vec<detached_core::sessions::acceptance::Row>>,
+}
+
+impl CheckPreview {
+    fn open(cx: &mut TestAppContext) -> Self {
+        use crate::calls::{Scope as CallScope, ScopeId};
+        use crate::invalidate::WatchPath;
+        use crate::remote::{LinkState, Remote};
+
+        let sb = Sandbox::new();
+        let ws_a = sb.state.save_workspace("Office".into(), None).unwrap();
+        let ws_b = sb.state.save_workspace("Home".into(), None).unwrap();
+        let api = sb.clone_pair("api").canonicalize().unwrap();
+        let web = sb.clone_pair("web").canonicalize().unwrap();
+        for (ws, path) in [(&ws_a, &api), (&ws_b, &web)] {
+            let dir = path.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), dir).unwrap();
+        }
+        let tree = sb.path("api-worktree");
+        let wt = tree.display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "topic", &wt]);
+        sb.commit(&tree, "work", "api", "work");
+        let set = sessions::adopt(&sb.state, &ws_a, "Topic", &[wt]).unwrap();
+        let (repo, checkout) = (set.members[0].repo.clone(), set.members[0].path.clone());
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| {
+            !invalidate::rescanning(cx)
+                && crate::settings::loaded(cx)
+                && Workspace::get(cx).sessions().iter().any(|s| s.id == set.id)
+        });
+        let mut client = cx.new_app();
+        let _local_client = crate::boot(&mut client);
+        let remote = cx.read(|server| {
+            client.update(|cx| Remote::loopback("home".into(), ws_a.clone(), server, cx))
+        });
+        wait_until(&mut client, |cx| {
+            remote.read(cx).state() == &LinkState::Online
+        });
+        let remote_scope = client.read(|cx| remote.read(cx).scope().clone());
+        let mirrored =
+            client.update(|cx| Interest::new(acceptance::preview(cx, remote_scope, &set), cx));
+        let local_id = ScopeId::local(ws_a.clone());
+        wait_until(cx, |cx| {
+            let w = invalidate::held_watches(&local_id, cx);
+            w.contains(&WatchPath::Repo(repo.clone()))
+                && w.contains(&WatchPath::Repo(checkout.clone()))
+        });
+        let scope_a = CallScope::local(ws_a.clone());
+        let local = cx.update(|cx| Interest::new(acceptance::preview(cx, scope_a, &set), cx));
+        Self {
+            _dir,
+            _local_client,
+            _remote: remote,
+            client,
+            ws_a,
+            ws_b,
+            repo,
+            checkout,
+            local,
+            mirrored,
+        }
+    }
+
+    fn expect(&mut self, cx: &mut TestAppContext, want: &str) {
+        let lim = Duration::from_secs(10);
+        let gate = |i: &Interest<Vec<detached_core::sessions::acceptance::Row>>, cx: &App| {
+            let r = i.read(cx);
+            let row = r.value.as_ref()?.first().filter(|_| !r.loading())?;
+            Some(format!("{:?}", row.gate))
+        };
+        let (local, mirrored) = (&self.local, &self.mirrored);
+        crate::wait_on(
+            cx,
+            lim,
+            |cx| gate(local, cx),
+            |g| g.as_deref() == Some(want),
+        );
+        crate::wait_on(
+            &mut self.client,
+            lim,
+            |cx| gate(mirrored, cx),
+            |g| g.as_deref() == Some(want),
+        );
+    }
+}
+
+#[gpui::test]
+fn check_edits_and_revocations_reload_local_and_remote_previews(cx: &mut TestAppContext) {
+    use detached_core::processes::{Agents, Definition, gate};
+    use detached_core::settings::repo_defaults::{
+        CheckException, CheckSpec, DefaultEdit, ExceptionEdit,
+    };
+
+    use crate::calls::{Scope as CallScope, SettingsEdit};
+    use crate::sharing::{RepoEdit, SharingEdit};
+
+    let mut p = CheckPreview::open(cx);
+    p.expect(cx, "Ok(Unconfigured)");
+    let (ws_a, repo, checkout) = (p.ws_a.clone(), p.repo.clone(), p.checkout.clone());
+    let (scope_a, scope_b) = (
+        CallScope::local(ws_a.clone()),
+        CallScope::local(p.ws_b.clone()),
+    );
+    let exec = cx.foreground_executor().clone();
+    let settings = |cx: &mut TestAppContext, edit: SettingsEdit| {
+        exec.block_test(cx.read(|cx| scope_a.edit_settings(cx, edit)))
+            .unwrap();
+    };
+    let check = CheckSpec {
+        command: "exit 0".into(),
+        ..Default::default()
+    };
+    let default = |spec| SettingsEdit::RepoDefault {
+        workspace: ws_a.clone(),
+        edit: DefaultEdit::Check(spec),
+    };
+    let own = |own| SettingsEdit::RepoException {
+        workspace: ws_a.clone(),
+        repo: repo.clone(),
+        edit: ExceptionEdit::Check(own),
+    };
+    settings(cx, default(Some(check)));
+    p.expect(cx, "Ok(Needed)");
+    settings(cx, own(Some(CheckException::None)));
+    p.expect(cx, "Ok(Unconfigured)");
+    settings(cx, default(None));
+    settings(cx, own(None));
+
+    let def = Definition {
+        name: gate::NAME.into(),
+        command: "exit 0".into(),
+        agents: Agents::Start,
+        ..Default::default()
+    };
+    let create = crate::proc::Edit::Create {
+        name: gate::NAME.into(),
+        def,
+    };
+    exec.block_test(cx.read(|cx| scope_a.edit_process(cx, checkout.clone(), create)))
+        .unwrap();
+    p.expect(cx, "Ok(Needed)");
+    let delete = crate::proc::Edit::Delete(gate::NAME.into());
+    exec.block_test(cx.read(|cx| scope_a.edit_process(cx, checkout.clone(), delete)))
+        .unwrap();
+    p.expect(cx, "Ok(Unconfigured)");
+    settings(cx, own(None));
+
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let store = RepoStore::open(&core, Path::new(&checkout)).unwrap();
+    let file = store
+        .path(&core, store::Kind::Processes, Scope::Shared, "check.toml")
+        .unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "command = \"exit 0\"\n").unwrap();
+    let item = store
+        .item(&core, store::Kind::Processes, Scope::Shared, "check.toml")
+        .unwrap();
+    cx.update(|cx| p.local.refresh(cx));
+    p.client.update(|cx| p.mirrored.refresh(cx));
+    p.expect(cx, "Err(NotAccepted)");
+
+    let accept = SharingEdit::Repo {
+        repo: checkout,
+        edit: RepoEdit::Accept(item.clone()),
+    };
+    exec.block_test(cx.read(|cx| scope_a.edit_sharing(cx, accept)))
+        .unwrap();
+    p.expect(cx, "Ok(Needed)");
+    let revoke = SharingEdit::Revoke(item.path.to_string_lossy().into_owned());
+    exec.block_test(cx.read(|cx| scope_b.edit_sharing(cx, revoke)))
+        .unwrap();
+    p.expect(cx, "Err(NotAccepted)");
+}

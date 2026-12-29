@@ -27,11 +27,18 @@ fn extension_changes(before: &settings::Settings, after: &settings::Settings) ->
     }
     let key = detached_core::skills::BLOCK;
     let shared = settings::repo_defaults::BLOCK;
+    let shared_changed = before.other.get(shared) != after.other.get(shared);
     if before.block::<detached_core::skills::Config>(key)
         != after.block::<detached_core::skills::Config>(key)
-        || before.other.get(shared) != after.other.get(shared)
+        || shared_changed
     {
         changes.insert(On::Skills);
+    }
+    if before.other.get(detached_core::secrets::BLOCK)
+        != after.other.get(detached_core::secrets::BLOCK)
+        || shared_changed
+    {
+        changes.insert(On::Environments);
     }
     changes
 }

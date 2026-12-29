@@ -64,6 +64,9 @@ pub enum On {
     /// A session's task list changed; a 0.11.2 host also says `Mission`.
     #[serde(alias = "Mission")]
     Tasks,
+    /// An environment profile or repository environment changed. Said on this machine only.
+    #[serde(skip)]
+    Environments,
     Jira,
     JiraIssue(String),
 }
@@ -91,6 +94,7 @@ impl On {
             | Self::Skills
             | Self::Limits
             | Self::Tasks
+            | Self::Environments
             | Self::Jira
             | Self::JiraIssue(_) => None,
         }

@@ -174,8 +174,17 @@ fn main() {
             return println!(concat!("{} (Claude", " Code)"), version(&config));
         }
         Some("auth") if args[1..] == ["status", "--json"] => {
-            let logged_out = config_dir().join("fake-logged-out").is_file();
-            println!("{}", json!({"loggedIn": !logged_out}));
+            let config = config_dir();
+            let logged_out = config.join("fake-logged-out").is_file();
+            let mut out = json!({"loggedIn": !logged_out});
+            if !logged_out
+                && let Ok(text) = std::fs::read_to_string(config.join("fake.json"))
+                && let Ok(fake) = serde_json::from_str::<Value>(&text)
+                && let Some(account) = fake["account"].as_object()
+            {
+                out.as_object_mut().unwrap().extend(account.clone());
+            }
+            println!("{out}");
             std::process::exit(i32::from(logged_out));
         }
         Some("--child" | "--deaf") => return std::thread::sleep(Duration::from_secs(300)),
