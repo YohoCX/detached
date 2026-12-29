@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use detached_core::error::{Error, Result};
-use detached_remote::{EndpointAddr, EndpointId, Link, RelayUrl, Relays, TransportAddr};
+use detached_remote::{EndpointAddr, EndpointId, Link, RelayUrl, Relays, Roster, TransportAddr};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, AsyncApp, Bounds, Entity, Global, InteractiveElement, IntoElement,
@@ -29,7 +29,7 @@ use kernel::{blocking, core};
 use self::confirm::ConfirmSheet;
 use self::connect::ConnectSheet;
 use self::invite::InviteSheet;
-use super::{RELAY_BLOCK, host, host_key_id};
+use super::{RELAY_BLOCK, host, host_key_id, roster_of};
 use crate::window;
 use kit::Tone;
 use kit::basis::{body, row};
@@ -207,12 +207,20 @@ fn relay_urls(relays: &Relays) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn invite_routes(
+pub(super) async fn sync_invite_routes(
     link: &Link,
     config: &Relays,
+    roster: Option<Roster>,
     revision: u64,
-    expires_at: SystemTime,
+    ttl: Duration,
 ) -> InviteRoutes {
+    if let Some(roster) = roster {
+        let _ = link.sync_roster_now(config.owned.clone(), roster).await;
+    }
+    invite_routes(link, config, revision, ttl)
+}
+
+fn invite_routes(link: &Link, config: &Relays, revision: u64, ttl: Duration) -> InviteRoutes {
     let mut relays = Vec::new();
     let mut addrs = Vec::new();
     for addr in link.addr().addrs {
@@ -227,6 +235,7 @@ pub(super) fn invite_routes(
             relays.push(url);
         }
     }
+    let expires_at = SystemTime::now() + ttl.min(INVITE_LIFETIME);
     let grants = config
         .owned
         .iter()
@@ -258,18 +267,20 @@ pub(crate) async fn local_invitation(
             "Host returned an unexpected invite reply.".into(),
         ));
     };
-    let (relays_cfg, revision, data_dir) = cx.update(|cx| {
+    let (relays_cfg, roster, data_dir) = cx.update(|cx| {
         let relays = Settings::global(cx)
             .read(cx)
             .block::<Relays>(RELAY_BLOCK)
             .unwrap_or_default();
-        let rev = devices::snapshot(cx).map_or(0, |d| d.revision);
-        (relays, rev, core(cx).data_dir.clone())
+        let roster = devices::snapshot(cx).map(|d| roster_of(&d));
+        (relays, roster, core(cx).data_dir.clone())
     });
+    let revision = roster.as_ref().map_or(0, |r| r.revision);
     let (resolved_id, routes) = if let Ok(link) = cx.update(|cx| host(cx)).await {
+        let ttl = invite.ttl.map_or(INVITE_LIFETIME, Duration::from_secs);
         (
             link.id().to_string(),
-            invite_routes(&link, &relays_cfg, revision, invite.expires_at),
+            sync_invite_routes(&link, &relays_cfg, roster, revision, ttl).await,
         )
     } else {
         let id = match host_id {
@@ -297,6 +308,7 @@ pub(crate) async fn local_invitation(
         addrs: routes.addrs,
         grants: routes.grants,
         expires_at: unix_secs(invite.expires_at),
+        ttl: invite.ttl,
     };
     Ok((invite, invitation))
 }
@@ -353,6 +365,7 @@ pub(crate) async fn build_invitation(
                 addrs: routes.addrs,
                 grants: routes.grants,
                 expires_at: unix_secs(invite.expires_at),
+                ttl: invite.ttl,
             };
             (invite, inv)
         }
@@ -392,11 +405,14 @@ pub(crate) fn words_shown(id: &'static str, words: &[String; 4], cx: &App) -> im
         }))
 }
 
-pub(crate) fn deadline_from(expires_at: SystemTime, cx: &App) -> Instant {
-    let remaining = expires_at
-        .duration_since(SystemTime::now())
-        .unwrap_or_default()
-        .min(INVITE_LIFETIME);
+pub(crate) fn deadline_from(ttl: Option<u64>, expires_at: SystemTime, cx: &App) -> Instant {
+    let remaining = match ttl {
+        Some(secs) => Duration::from_secs(secs),
+        None => expires_at
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    }
+    .min(INVITE_LIFETIME);
     cx.background_executor().now() + remaining
 }
 
@@ -451,6 +467,7 @@ mod tests {
             addrs: vec!["127.0.0.1:4433".into()],
             grants: vec![],
             expires_at: Some(1_800_000_000),
+            ttl: Some(300),
         };
         let encoded = inv.encode().unwrap();
         assert!(encoded.starts_with(INVITE_PREFIX));
@@ -514,5 +531,19 @@ mod tests {
         assert!(matrix.get(matrix.size - 8, 8));
         let other = qr_matrix(format!("{INVITE_PREFIX}{}", "B".repeat(290)).as_bytes()).unwrap();
         assert_ne!(matrix.modules, other.modules);
+    }
+
+    #[gpui_kit::test]
+    fn deadline_from_uses_relative_ttl_under_clock_skew(cx: &mut gpui_kit::TestAppContext) {
+        cx.read(|cx| {
+            let now = cx.background_executor().now();
+            let past = SystemTime::now() - Duration::from_secs(600);
+            assert_eq!(
+                deadline_from(Some(120), past, cx),
+                now + Duration::from_secs(120)
+            );
+            assert_eq!(deadline_from(Some(900), past, cx), now + INVITE_LIFETIME);
+            assert_eq!(deadline_from(None, past, cx), now);
+        });
     }
 }

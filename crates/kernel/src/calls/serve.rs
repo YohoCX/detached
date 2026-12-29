@@ -111,6 +111,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             snapshot_version,
             controls,
             size,
+            from_kept,
         } => {
             let attach = pty::Attach {
                 workspace,
@@ -119,6 +120,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
                 snapshot_version,
                 controls,
                 size,
+                from_kept,
             };
             let (ok, peer) = (version.compatible(), peer.as_deref());
             return attach_pty(cx, pipe, attach, ok, &ticket, peer, check()).await;
@@ -187,10 +189,8 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
                 Err(error) => {
                     op.cancel();
                     let reply = error.into();
-                    return tx
-                        .send(encode(&Response { id, reply })?)
-                        .await
-                        .map_err(|_| closed());
+                    let frame = encode(&Response { id, reply })?;
+                    return tx.send(frame).await.map_err(|_| closed());
                 }
             };
             tx.send(frame).await.map_err(|_| closed())?;

@@ -128,15 +128,15 @@ fn install_inner(service: bool, cx: &mut App) {
         cx,
     );
     devices::serve_invite_routes(
-        |revision, expires_at, cx| {
-            let transport = cx.global::<Transport>();
-            let guard = transport.host.try_lock()?;
-            let link = guard.as_ref()?;
-            let relays = Settings::global(cx)
-                .read(cx)
-                .block::<Relays>(RELAY_BLOCK)
-                .unwrap_or_default();
-            Some(pair::invite_routes(link, &relays, revision, expires_at))
+        |revision, ttl, cx| {
+            let settings = Settings::global(cx).read(cx);
+            let relays = settings.block::<Relays>(RELAY_BLOCK).unwrap_or_default();
+            let roster = devices::snapshot(cx).map(|d| roster_of(&d));
+            let link = host(cx);
+            cx.spawn(async move |_| {
+                let link = link.await.ok()?;
+                Some(pair::sync_invite_routes(&link, &relays, roster, revision, ttl).await)
+            })
         },
         cx,
     );
@@ -254,6 +254,23 @@ fn watch_blocks(cx: &mut App) {
         .detach();
 }
 
+fn roster_of(devices: &devices::Devices) -> Roster {
+    Roster {
+        revision: devices.revision,
+        enabled: devices.enabled,
+        devices: devices
+            .paired
+            .keys()
+            .filter_map(|id| id.parse().ok())
+            .collect(),
+    }
+}
+
+fn free_udp_port() -> Option<u16> {
+    let sock = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    Some(sock.local_addr().ok()?.port())
+}
+
 fn host_key(data: &Path) -> Result<SecretKey> {
     let key = detached_core::remote::host_key(data, || SecretKey::generate().to_bytes())?;
     Ok(SecretKey::from_bytes(&key))
@@ -277,11 +294,21 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
             if let Some(link) = &*link {
                 return Ok(link.clone());
             }
-            let (key, relays, saved_nat) = cx
+            let data_dir = state.data_dir.clone();
+            let (key, saved_port, preferred, relays, saved_nat) = cx
                 .update(|cx| {
                     blocking::run(cx, move || {
                         if serve {
-                            return Ok((host_key(&state.data_dir)?, no_relays(), BTreeMap::new()));
+                            let saved = detached_core::remote::host_port(&state.data_dir);
+                            // pick one port upfront so first start binds IPv4 and IPv6 together
+                            let preferred = saved.or_else(free_udp_port);
+                            return Ok((
+                                host_key(&state.data_dir)?,
+                                saved,
+                                preferred,
+                                no_relays(),
+                                BTreeMap::new(),
+                            ));
                         }
                         let slot = format!("remote-endpoint:{}", state.data_dir.display());
                         let key = match state.tokens.get(&slot)? {
@@ -294,13 +321,25 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                         };
                         let settings = state.get_settings();
                         let relays = settings.block::<Relays>(RELAY_BLOCK).unwrap_or_default();
-                        Ok::<_, Error>((key, relays, nat::load(&state)))
+                        Ok::<_, Error>((key, None, None, relays, nat::load(&state)))
                     })
                 })
                 .await?;
-            let (started, mut incoming) = Link::bind(key, relays, calls::MAX_FRAME)
+            let (started, mut incoming) = Link::bind_port(key, relays, calls::MAX_FRAME, preferred)
                 .await
                 .map_err(other)?;
+            if serve
+                && saved_port.is_none()
+                && let Some(port) = started.bound_port()
+            {
+                let _ = cx
+                    .update(|cx| {
+                        blocking::run(cx, move || {
+                            detached_core::remote::save_host_port(&data_dir, port)
+                        })
+                    })
+                    .await;
+            }
             if serve {
                 cx.update(|cx| {
                     kernel::spawn(cx, async move |cx| {
@@ -375,6 +414,11 @@ fn report(error: &Error, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use gpui_kit::TestAppContext;
+
     use super::*;
 
     #[test]
@@ -387,11 +431,65 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn client_relays_follow_settings_changes(cx: &mut gpui_kit::TestAppContext) {
-        use std::sync::Arc;
+    fn host_reuses_its_udp_port_across_restart_and_falls_back_when_taken(cx: &mut TestAppContext) {
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        let state = Arc::new(state);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            kernel::init(state, cx);
+            cx.set_global(Transport::default());
+        });
+
+        let first = cx
+            .foreground_executor()
+            .block_test(cx.update(|cx| host(cx)))
+            .unwrap();
+        let id = first.id();
+        let port = first.bound_port().expect("host binds a local UDP socket");
+        assert_ne!(port, 0);
+        for addr in first.addr().addrs {
+            if let TransportAddr::Ip(ip) = addr {
+                assert_eq!(ip.port(), port);
+            }
+        }
+        cx.update(|cx| cx.set_global(Transport::default()));
+        cx.foreground_executor().block_test(first.close());
+        drop(first);
+
+        let restarted = cx
+            .foreground_executor()
+            .block_test(cx.update(|cx| host(cx)))
+            .unwrap();
+        assert_eq!(restarted.id(), id);
+        assert_eq!(restarted.bound_port(), Some(port));
+
+        cx.update(|cx| cx.set_global(Transport::default()));
+        let second = cx
+            .foreground_executor()
+            .block_test(cx.update(|cx| host(cx)))
+            .unwrap();
+        assert_eq!(second.id(), id);
+        assert_ne!(second.bound_port(), Some(port));
+
+        cx.update(|cx| cx.set_global(Transport::default()));
+        cx.foreground_executor().block_test(second.close());
+        cx.foreground_executor().block_test(restarted.close());
+        drop((second, restarted));
+
+        let reclaimed = cx
+            .foreground_executor()
+            .block_test(cx.update(|cx| host(cx)))
+            .unwrap();
+        assert_eq!(reclaimed.bound_port(), Some(port));
+        cx.update(|cx| cx.set_global(Transport::default()));
+        cx.foreground_executor().block_test(reclaimed.close());
+        cx.update(kernel::end);
+    }
+
+    #[gpui_kit::test]
+    fn client_relays_follow_settings_changes(cx: &mut TestAppContext) {
         use std::time::{Duration, Instant};
 
-        use detached_core::git::testutil::Sandbox;
         use kernel::calls::{Scope, SettingsEdit};
 
         let sb = Sandbox::new();
@@ -412,7 +510,7 @@ mod tests {
         let link = cx.foreground_executor().block_test(bind).unwrap();
         assert!(link.relay_latencies().is_empty());
 
-        let set = |cx: &mut gpui_kit::TestAppContext, relays: &Relays| {
+        let set = |cx: &mut TestAppContext, relays: &Relays| {
             let value = serde_json::to_value(relays).unwrap();
             let task = cx.update(|cx| {
                 Scope::local(ws.clone()).edit_settings(cx, SettingsEdit::RemoteRelays(value))
@@ -426,7 +524,7 @@ mod tests {
                     == Some(relays)
             });
         };
-        let wait_link = |cx: &mut gpui_kit::TestAppContext, what: &str, ok: &dyn Fn() -> bool| {
+        let wait_link = |cx: &mut TestAppContext, what: &str, ok: &dyn Fn() -> bool| {
             let start = Instant::now();
             while !ok() {
                 assert!(

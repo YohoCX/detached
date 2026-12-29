@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::common;
 use crate::common::mission::{topic, workspace};
 use crate::hand::{Person, Place, everywhere};
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// A mission `<name> work` with a commit in a worktree of the repository `name`.
 pub(crate) fn mission(sb: &Sandbox, name: &str) -> (String, PathBuf) {
@@ -733,3 +733,57 @@ everywhere!(a_past_chat_is_told_with_its_mission, |place| {
     me.press("Retry payments");
     me.sees("Claude Agent · Retry payments");
 });
+
+everywhere!(
+    a_chat_that_switched_agents_is_read_whole_in_history,
+    |place| {
+        let words = "Retry payments\nfake: say Payments wait";
+        let me = &mut begins_over(place, words, "{}", |sb, _| common::codex(sb));
+        me.sees("Payments wait");
+        me.comes_to_rest();
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.sees("Codex goes on from your next message");
+        me.types("Follow up\nacp: say Refunds wait");
+        me.key("enter");
+        me.sees("Went on with Codex");
+        me.sees("Refunds wait");
+        me.comes_to_rest();
+        me.menu_of("Retry payments");
+        me.press("Archive");
+        me.sees("Retry payments is in History");
+        me.goes_to("History");
+        me.press("Retry payments");
+        me.comes_to("the chat is read", |look| {
+            look.times("Payments wait") > 0 || look.times("Refunds wait") > 0
+        });
+        let look = me.stands_still();
+        assert_eq!(look.buttons("Chat"), 0, "{}", look.describe());
+        assert!(look.times("Payments wait") > 0, "{}", look.describe());
+        assert!(look.times("Went on with Codex") > 0, "{}", look.describe());
+        assert!(look.times("Refunds wait") > 0, "{}", look.describe());
+        me.press("Go on in a new mission");
+        me.finds_written("conversation");
+        let mut earlier = String::new();
+        for ws in fs::read_dir(me.sb.state.data_dir.join("workspaces")).unwrap() {
+            let Ok(sets) = fs::read_dir(ws.unwrap().path().join("sessions")) else {
+                continue;
+            };
+            for set in sets {
+                let Ok(chats) = fs::read_dir(set.unwrap().path().join("chats")) else {
+                    continue;
+                };
+                for chat in chats {
+                    let file = chat.unwrap().path().join("earlier-chat.md");
+                    if let Ok(text) = fs::read_to_string(file) {
+                        earlier = text;
+                    }
+                }
+            }
+        }
+        assert!(earlier.contains("Payments wait"), "{earlier}");
+        assert!(earlier.contains("Went on with Codex"), "{earlier}");
+        assert!(earlier.contains("Refunds wait"), "{earlier}");
+    }
+);

@@ -438,7 +438,7 @@ impl Forwards {
                         if bound != requested {
                             kernel::activity::say(
                                 format!(
-                                    "Port {requested} was in use; forwarding :{remote} on localhost:{bound}"
+                                    "Port {requested} could not be used; forwarding :{remote} on localhost:{bound}"
                                 ),
                                 false,
                                 cx,

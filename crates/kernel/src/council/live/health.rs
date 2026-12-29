@@ -50,6 +50,9 @@ impl Council {
         up: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.phase != Phase::Running {
+            return;
+        }
         let Some(i) = self.find(name) else { return };
         if !up {
             self.live[i].status = Status::Queued;
@@ -60,12 +63,15 @@ impl Council {
             if self.offline.is_none() {
                 self.offline = Some(record::now());
                 self.probed = Self::now(cx);
-                self.emit(
-                    Event::Paused {
-                        reason: offline_since(record::now()),
-                    },
-                    cx,
-                );
+                if self.state.paused.is_none() {
+                    self.offline_paused = true;
+                    self.emit(
+                        Event::Paused {
+                            reason: offline_since(record::now()),
+                        },
+                        cx,
+                    );
+                }
             }
             return;
         }
@@ -102,22 +108,27 @@ impl Council {
         let probe = blocking::run(cx, move || backend::direct().reprobe(&core, None));
         self.task(cx, async move |this, cx| {
             let probe = probe.await;
-            this.update(cx, |p, cx| match probe {
-                Ok(Probe::Passed) => {}
-                _ if p.prepared.as_ref().is_some_and(|p| p.trust.trusted) => {
-                    p.sandboxed = false;
-                    p.state.notes.push(
-                        "The sandbox failed: verifiers go on without it, under the state check"
-                            .into(),
-                    );
-                    cx.notify();
+            this.update(cx, |p, cx| {
+                if p.phase != Phase::Running {
+                    return;
                 }
-                _ => p.end(
-                    End::Failed {
-                        reason: "The sandbox failed, so the read-only run stopped".into(),
-                    },
-                    cx,
-                ),
+                match probe {
+                    Ok(Probe::Passed) => {}
+                    _ if p.prepared.as_ref().is_some_and(|p| p.trust.trusted) => {
+                        p.sandboxed = false;
+                        p.state.notes.push(
+                            "The sandbox failed: verifiers go on without it, under the state check"
+                                .into(),
+                        );
+                        cx.notify();
+                    }
+                    _ => p.end(
+                        End::Failed {
+                            reason: "The sandbox failed, so the read-only run stopped".into(),
+                        },
+                        cx,
+                    ),
+                }
             })
             .ok();
         });
@@ -157,6 +168,7 @@ impl Council {
             return;
         }
         self.until = None;
+        self.offline_paused = false;
         self.told_paused = false;
         self.emit(Event::Resumed, cx);
         let now = Self::now(cx);
@@ -268,9 +280,16 @@ impl Council {
             self.task(cx, async move |this, cx| {
                 if up.await {
                     this.update(cx, |p, cx| {
-                        if p.offline.take().is_some() {
-                            p.offline_providers.clear();
+                        if p.phase != Phase::Running || p.offline.take().is_none() {
+                            return;
+                        }
+                        p.offline_providers.clear();
+                        let own = std::mem::take(&mut p.offline_paused);
+                        let expired = p.until.is_some_and(|at| at <= clock::now(cx));
+                        if own || expired {
                             p.resume(cx);
+                        } else {
+                            cx.notify();
                         }
                     })
                     .ok();

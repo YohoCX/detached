@@ -45,7 +45,7 @@ pub use index::{
     archived_at, archived_at_cached, entry_title, history_owned, indexed, owned_by, placed,
     restore, title_of, when_indexed,
 };
-pub(crate) use index::{context_of, init, number_of};
+pub(crate) use index::{context_of, earlier_in, init, number_of};
 pub use registry::{
     Chats, all, by_host_id, by_id, close, close_under, close_workspace, find, local, locals,
     mirrors,

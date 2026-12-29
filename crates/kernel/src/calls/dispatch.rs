@@ -405,12 +405,11 @@ fn dispatch_repo_read(
     call: Call,
     tx: mpsc::Sender<Reply>,
     stop: AbortRegistration,
-) -> Result<Reply> {
-    match call {
+) -> std::result::Result<Result<Reply>, Box<Call>> {
+    Ok(match call {
         Call::Status { repo } => {
-            detached_core::git::if_present(Path::new(&repo), || api::repo_status(core, &repo))?
-                .map(Reply::Status)
-                .ok_or(Error::Cancelled)
+            detached_core::git::if_present(Path::new(&repo), || api::repo_status(core, &repo))
+                .and_then(|s| s.map(Reply::Status).ok_or(Error::Cancelled))
         }
         Call::WorkingLineCounts { repo, base } => match base {
             Some(base) => api::compare_line_counts(core, &repo, &base),
@@ -475,25 +474,24 @@ fn dispatch_repo_read(
         Call::Folders { path } => api::browse_folders(core, path).map(Reply::Folders),
         Call::FindRepos { folder } => api::find_repos(&folder).map(Reply::FoundRepos),
         Call::Branches { repo } => {
-            detached_core::git::if_present(Path::new(&repo), || api::list_branches(core, &repo))?
-                .map(Reply::Branches)
-                .ok_or(Error::Cancelled)
+            detached_core::git::if_present(Path::new(&repo), || api::list_branches(core, &repo))
+                .and_then(|b| b.map(Reply::Branches).ok_or(Error::Cancelled))
         }
         Call::WorktreeRecipe { repo } => git::worktree_recipe(core, &repo),
         Call::OwnCommits { repo, of } => repos::own_commits(core, id, &repo, of),
-        _ => unreachable!("repo read call was matched before dispatch"),
-    }
+        call => return Err(Box::new(call)),
+    })
 }
 
 fn dispatch_plugin_read(
     ctx: &ReadCtx,
     catalog_source: Option<crate::plugins::CatalogSource>,
     call: Call,
-) -> Result<Reply> {
+) -> std::result::Result<Result<Reply>, Box<Call>> {
     let core = &ctx.core;
     let workspace = &ctx.workspace;
     let cancel = &ctx.cancel;
-    match call {
+    Ok(match call {
         Call::Plugins => crate::plugins::read(core, workspace),
         Call::PluginCatalog { fetch } => {
             crate::plugins::read_catalog(core, &catalog_source.unwrap_or_default(), fetch)
@@ -588,21 +586,18 @@ fn dispatch_plugin_read(
         Call::PluginPrivateFiles { repo } => {
             crate::plugins::files::private_files(core, workspace, Path::new(&repo))
         }
-        _ => unreachable!("plugin read call was matched before dispatch"),
-    }
+        call => return Err(Box::new(call)),
+    })
 }
 
-fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Result<Reply> {
+fn dispatch_workspace_read(ctx: &ReadCtx, sessions: Vec<Workset>, call: Call) -> Result<Reply> {
     let core = &ctx.core;
     let workspace = &ctx.workspace;
     match call {
         Call::Forge { repo, read } => forge::read(core, &repo, read),
         Call::JiraRead(read) => jira::read(core, workspace, read),
         Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
-            core,
-            &captured.sessions,
-            number,
-            ctx.id,
+            core, &sessions, number, ctx.id,
         ))),
         Call::ReadSettings { repo } => Ok(settings::read(core, repo.as_deref())),
         Call::Skills { repo } => {
@@ -615,6 +610,10 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
         ))),
         Call::EnvOverrides { checkout } => {
             crate::secrets::overrides(core, workspace, &checkout).map(Reply::EnvOverrides)
+        }
+        Call::SecretHosts { repo } => {
+            detached_core::plugins::host::secret_hosts(core, repo.as_deref().map(Path::new))
+                .map(Reply::SecretHosts)
         }
         Call::ProcessDefinitions { repo } => {
             detached_core::processes::list(core, (workspace.as_str(), &repo))
@@ -663,50 +662,13 @@ fn run_read(
     tx: mpsc::Sender<Reply>,
     stop: AbortRegistration,
 ) -> Result<Reply> {
-    match call {
-        call @ (Call::Status { .. }
-        | Call::WorkingLineCounts { .. }
-        | Call::Log { .. }
-        | Call::CommitDetails { .. }
-        | Call::CommitSubjects { .. }
-        | Call::BranchesContaining { .. }
-        | Call::CommitUrl { .. }
-        | Call::Find { .. }
-        | Call::QuickOpen { .. }
-        | Call::FileTree { .. }
-        | Call::ReadFile { .. }
-        | Call::PreviewDocs(_)
-        | Call::InlineImage { .. }
-        | Call::FilePatch(_)
-        | Call::CompareFiles { .. }
-        | Call::ResolveFiles { .. }
-        | Call::AvailableFiles(_)
-        | Call::Folders { .. }
-        | Call::FindRepos { .. }
-        | Call::Branches { .. }
-        | Call::OwnCommits { .. }
-        | Call::WorktreeRecipe { .. }) => dispatch_repo_read(&ctx.core, ctx.id, call, tx, stop),
-        call @ (Call::Plugins
-        | Call::PluginCatalog { .. }
-        | Call::PluginRows(_)
-        | Call::PluginActionPreview { .. }
-        | Call::PluginSecrets { .. }
-        | Call::PluginLog { .. }
-        | Call::TestPluginMcp(_)
-        | Call::PluginGlobalActionPreview(_)
-        | Call::CheckPluginUpdate(_)
-        | Call::PluginExtDocsSearch { .. }
-        | Call::PluginExtDocGet { .. }
-        | Call::PluginFilesTakers { .. }
-        | Call::PluginFileRead { .. }
-        | Call::PluginFileRun { .. }
-        | Call::PluginFileComplete { .. }
-        | Call::PluginFileEnvironments { .. }
-        | Call::PluginFileWaiting { .. }
-        | Call::PluginPrivateFiles { .. }) => {
-            dispatch_plugin_read(ctx, captured.catalog_source, call)
-        }
-        call => dispatch_workspace_read(ctx, captured, call),
+    let call = match dispatch_repo_read(&ctx.core, ctx.id, call, tx, stop) {
+        Ok(reply) => return reply,
+        Err(call) => *call,
+    };
+    match dispatch_plugin_read(ctx, captured.catalog_source, call) {
+        Ok(reply) => reply,
+        Err(call) => dispatch_workspace_read(ctx, captured.sessions, *call),
     }
 }
 

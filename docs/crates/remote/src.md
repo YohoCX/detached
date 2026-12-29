@@ -60,8 +60,9 @@ authorization stay with the host kernel. Decisions: [transport](../../decisions/
 ## Gotchas
 
 - Public relays off with no owned relay leaves only direct address hints.
-- The host keeps `remote-endpoint.key` in its data directory for headless start; the desktop
-  client keeps its key in the token store.
+- The host keeps `remote-endpoint.key` and its preferred UDP port (`remote-endpoint.port`) in its
+  data directory for headless start and direct reconnects; the desktop client keeps its key in the
+  token store.
 - Own-relay control uses HTTPS with the endpoint's TLS roots; the full relay key binds signatures,
   the four words are for eyes only.
 - The STUN sample must precede the first packet to the host, which may create the mapping; it

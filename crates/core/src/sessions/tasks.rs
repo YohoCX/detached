@@ -162,6 +162,7 @@ pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     pub attempts: u32,
+    pub tries: u32,
     /// The worker's commit, until it is in the mission's branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported: Option<StepReport>,

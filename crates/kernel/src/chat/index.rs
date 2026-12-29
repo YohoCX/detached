@@ -336,20 +336,35 @@ pub fn placed<'a>(
 const EARLIER: usize = 8;
 
 /// The conversations the chat of `id` had before it, the first one first.
-fn earlier(id: &str, cx: &App) -> Vec<(&'static Provider, String)> {
-    let at = |id: &str| index(cx)?.get(id);
-    let mut found: Vec<(_, String)> = vec![];
-    let mut after = at(id).and_then(|e| e.home.as_ref()?.after.as_deref());
-    while let Some(id) = after.filter(|_| found.len() < EARLIER)
-        && let Some(e) = at(id)
+pub(crate) fn earlier_in(
+    all: &BTreeMap<String, Entry>,
+    id: &str,
+) -> Vec<(&'static Provider, String, Option<String>)> {
+    let mut found: Vec<(_, String, Option<String>)> = vec![];
+    let mut after = all.get(id).and_then(|e| e.home.as_ref()?.after.as_deref());
+    while let Some(prev) = after.filter(|_| found.len() < EARLIER)
+        && prev != id
+        && !found.iter().any(|(_, seen, _)| seen == prev)
+        && let Some(e) = all.get(prev)
         && let Some(owner) = e.owner.as_deref()
         && !e.deleted_by.iter().any(|p| p == owner)
     {
-        found.push((provider(owner), id.into()));
+        found.push((provider(owner), prev.into(), e.cwd.clone()));
         after = e.home.as_ref().and_then(|h| h.after.as_deref());
     }
     found.reverse();
     found
+}
+
+fn earlier(id: &str, cx: &App) -> Vec<(&'static Provider, String)> {
+    index(cx)
+        .map(|all| {
+            earlier_in(all, id)
+                .into_iter()
+                .map(|(p, id, _)| (p, id))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The number the chat of conversation `id` had here, unless another one took it.
