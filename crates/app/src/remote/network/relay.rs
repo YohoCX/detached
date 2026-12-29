@@ -156,7 +156,7 @@ impl Render for Adding {
             .under(
                 column()
                     .w_full()
-                    .child(field("network.relay.code", &self.code, "Code"))
+                    .child(field("network.relay.code", &self.code, "Code").disabled(self.busy))
                     .children(words)
                     .children(
                         (self.fault.clone()).map(|e| said("network.relay.fault", e, Tone::Bad)),

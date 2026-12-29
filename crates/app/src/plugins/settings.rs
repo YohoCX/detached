@@ -1,5 +1,6 @@
 mod catalog;
 mod consent;
+mod following;
 mod forms;
 mod installed;
 mod values;
@@ -24,6 +25,7 @@ use kit::controls::FieldState;
 use kit::patterns::{said, settings_page};
 
 use crate::window::{confirm, in_sight};
+use following::page;
 
 pub(super) fn installed(window: &mut Window, cx: &mut App) -> AnyView {
     page(Shows::Installed, window, cx)
@@ -33,7 +35,7 @@ pub(super) fn catalog(window: &mut Window, cx: &mut App) -> AnyView {
     page(Shows::Catalog, window, cx)
 }
 
-fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
+fn page_here(shows: Shows, window: &mut Window, cx: &mut App) -> Entity<Page> {
     let scope = Workspace::get(cx).scope().clone();
     let ws = Workspace::get(cx).id().map(str::to_owned);
     cx.new(|cx| {
@@ -69,7 +71,6 @@ fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
         }
         page
     })
-    .into()
 }
 
 struct SecretField {
@@ -621,7 +622,7 @@ impl Page {
         kernel::spawn_entity(cx, async move |page, cx| {
             if let Ok(Some(cat)) = stored.await {
                 _ = page.update(cx, |p, cx| {
-                    p.catalog = Some(cat);
+                    p.catalog.get_or_insert(cat);
                     cx.notify();
                 });
             }
