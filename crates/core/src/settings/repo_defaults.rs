@@ -153,20 +153,20 @@ pub struct TrustSetting {
 }
 
 impl TrustSetting {
-    pub fn untrusted() -> Self {
-        Self::default()
+    pub fn normalized(self) -> Self {
+        let remote = (self.remote)
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty() && r != "origin");
+        Self { remote, ..self }
     }
 
-    pub fn normalized(self) -> Self {
-        if self.trusted {
-            let remote = self
-                .remote
-                .map(|r| r.trim().to_owned())
-                .filter(|r| !r.is_empty() && r != "origin");
-            Self { remote, ..self }
-        } else {
-            Self::untrusted()
+    fn with(mut self, part: TrustPart) -> Self {
+        match part {
+            TrustPart::Trusted(on) => self.trusted = on,
+            TrustPart::Forks(on) => self.forks = on,
+            TrustPart::Remote(remote) => self.remote = remote,
         }
+        self
     }
 
     pub fn from_mark(mark: &Mark) -> Self {
@@ -402,6 +402,15 @@ impl Effective {
     }
 }
 
+/// One thing of a `TrustSetting`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustPart {
+    Trusted(bool),
+    Forks(bool),
+    Remote(Option<String>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DefaultEdit {
@@ -409,6 +418,7 @@ pub enum DefaultEdit {
     WorkGoes(Goes),
     Check(Option<CheckSpec>),
     Trust(TrustSetting),
+    TrustPart(TrustPart),
     SkillsAgents(bool),
     SkillsToggle { key: String, on: bool },
 }
@@ -420,6 +430,7 @@ pub enum ExceptionEdit {
     WorkGoes(Option<Goes>),
     Check(Option<CheckException>),
     Trust(Option<TrustSetting>),
+    TrustPart(TrustPart),
     SkillsDefault,
     SkillsAgents(bool),
     SkillsToggle { key: String, on: bool },

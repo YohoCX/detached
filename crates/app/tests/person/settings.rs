@@ -264,6 +264,35 @@ everywhere!(what_agents_may_do_in_one_repository_is_set_whole, |place| {
     me.sees("Agents may work here (upstream)");
 });
 
+everywhere!(two_quick_changes_of_what_agents_may_do_both_stay, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    // So tall that the page needs no scrolling.
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Agents may work here");
+    me.has_set("Agents may work here", "on");
+    let mut busy = None;
+    match place {
+        Place::OtherMachine => me.over_there(|me| busy = Some(me.has_no_free_thread())),
+        _ => busy = Some(me.has_no_free_thread()),
+    }
+    me.press("Include forks");
+    me.press_field("Trusted remote");
+    me.types("upstream");
+    me.press("Save");
+    drop(busy);
+    me.has_set("Include forks", "on");
+    if place == Place::OtherMachine {
+        // One on 0.11.3 gets the whole of it.
+        me.is_older_there(Some(1));
+        me.press("Include forks");
+        me.has_set("Include forks", "off");
+    }
+    me.restarts();
+    me.opens_settings("Repositories", "Repositories");
+    me.finds_written("upstream");
+});
+
 everywhere!(
     environments_of_one_repository_go_only_when_one_says_so,
     |place| {
