@@ -122,7 +122,7 @@ impl Palette {
             }
             Some(Mode::Everywhere) => self.everywhere(query.trim(), window, cx),
             Some(Mode::Tabs) => {
-                let tabs = dock::focused_tabs(window, cx).0.into_iter();
+                let tabs = dock::tabs_at_hand(window, cx).0.into_iter();
                 let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
                 hits(&items, &query)
             }
@@ -193,13 +193,13 @@ impl Palette {
         let settings = settings::pages(cx).into_iter();
         pages.extend(settings.map(|(id, title, group)| Item::Settings { id, title, group }));
         let mut there = hits(&pages, query);
-        let seen = |id: &str| {
-            there
-                .iter()
-                .any(|r| matches!(r.item, Item::Settings { id: got, .. } if got == id))
+        let id = |item: &Item| match item {
+            Item::Settings { id, .. } => Some(*id),
+            _ => None,
         };
-        let has = |id: &str| !seen(id) && settings::holds(id, query);
-        pages.retain(|p| matches!(p, Item::Settings { id, .. } if has(id)));
+        let named: Vec<_> = there.iter().filter_map(|r| id(&r.item)).collect();
+        let has = |id| !named.contains(&id) && settings::holds(id, query);
+        pages.retain(|page| id(page).is_some_and(has));
         let (plugins, actions): (Vec<_>, Vec<_>) = all_actions(window, cx)
             .filter(|(a, _)| !titles.iter().any(|title| title == a.title))
             .map(|(a, off)| Item::Action(a, off))

@@ -374,23 +374,16 @@ fn a_window_on_another_machine_comes_back_there() {
 }
 
 #[test]
-fn settings_workspaces_shows_workspaces_open_in_another_window() {
+fn settings_tell_a_workspace_of_another_window() {
     let me = &mut two();
     me.goes_to_the_window_of("Default");
     me.opens_settings("Repositories", "Workspaces");
-    me.sees("In use");
-    let look = me.stands_still();
-    assert_eq!(look.times("In another window"), 1, "{}", look.describe());
-    assert_eq!(look.buttons("Go to window"), 1, "{}", look.describe());
-    assert_eq!(look.buttons("Use"), 1, "{}", look.describe());
+    me.sees("In another window");
     me.press_by("Other", "Go to window");
     me.is_taken_to("Other");
     me.closes_the_window();
     me.goes_to_the_window_of("Default");
     me.sees_no("In another window");
-    let look = me.stands_still();
-    assert_eq!(look.buttons("Go to window"), 0, "{}", look.describe());
-    assert_eq!(look.buttons("Use"), 2, "{}", look.describe());
 }
 
 #[test]

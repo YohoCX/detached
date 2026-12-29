@@ -11,6 +11,7 @@ use std::cell::Cell;
 
 use gpui_kit::{AnyView, App, AppContext, Window};
 use kernel::own::{own, owned, set_own};
+use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
 use crate::dock;
@@ -51,9 +52,12 @@ type CheckoutAction = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 struct Search {
     mode: Option<Mode>,
     scope: RepoScope,
+    /// Only the repository at hand is read, whatever the scope.
+    narrow: bool,
     find: bool,
     tab_step: Cell<isize>,
-    tab_release: bool,
+    /// Ctrl was held as the tabs came up, so letting it go picks one.
+    held: bool,
     checkout: Option<CheckoutAction>,
 }
 
@@ -62,9 +66,10 @@ impl Default for Search {
         Self {
             mode: None,
             scope: RepoScope::All,
+            narrow: false,
             find: false,
             tab_step: Cell::new(0),
-            tab_release: false,
+            held: false,
             checkout: None,
         }
     }
@@ -75,55 +80,55 @@ fn mode(cx: &App) -> Option<Mode> {
 }
 
 fn scope(cx: &App) -> RepoScope {
-    owned::<Search>(cx).map_or(RepoScope::All, |s| s.scope.clone())
+    let Some(s) = owned::<Search>(cx) else {
+        return RepoScope::All;
+    };
+    let repo = Workspace::get(cx).session_current().filter(|_| s.narrow);
+    repo.map_or_else(|| s.scope.clone(), |repo| RepoScope::Pinned(repo.into()))
 }
 
-/// Go to File while it is open toggles between the active multi-repo scope and the current repo.
-fn open(mode: Mode, cx: &mut App) {
-    let w = kernel::workspace::Workspace::get(cx);
-    let in_mission =
-        w.session_id() != detached_core::sessions::MAIN && !w.session_repos().is_empty();
-    let many = scope(cx).mission_repos(w).len() > 1;
-    let current = w.session_current().map(String::from);
+fn held(cx: &App) -> bool {
+    owned::<Search>(cx).is_some_and(|s| s.held)
+}
+
+fn set_scope(scope: RepoScope, cx: &mut App) {
     let s = own::<Search>(cx);
-    s.find = false;
+    (s.scope, s.narrow) = (scope, false);
+}
+
+/// Go to File while it is open toggles between several repositories and the one at hand.
+fn open(mode: Mode, cx: &mut App) {
+    let many = scope(cx).mission_repos(Workspace::get(cx)).len() > 1;
+    let s = own::<Search>(cx);
     s.checkout = None;
-    s.tab_release = false;
     if s.mode == Some(mode) && mode == Mode::File {
-        s.scope = match (many, in_mission, current) {
-            (true, true, Some(repo)) => RepoScope::Pinned(repo),
-            (true, false, Some(_)) => RepoScope::Follow,
-            _ => RepoScope::All,
-        };
-    } else if s.mode == Some(mode) {
+        s.narrow = many;
+        if !many {
+            s.scope = RepoScope::All;
+        }
+    } else if s.mode == Some(mode) && mode == Mode::Session {
         s.mode = None;
     } else {
         s.mode = Some(mode);
     }
 }
 
-fn open_tabs(by: isize, window: &Window, cx: &mut App) {
-    if crate::dock::focused_tabs(window, cx).0.len() > 1 {
+fn open_tabs(by: isize, window: &mut Window, cx: &mut App) {
+    if dock::tabs_at_hand(window, cx).0.len() > 1 {
         let search = own::<Search>(cx);
         if search.mode != Some(Mode::Tabs) {
-            search.tab_release = window.modifiers().control;
+            search.held = window.modifiers().control;
         }
         search.mode = Some(Mode::Tabs);
-        search.find = false;
         search.checkout = None;
         search.tab_step.set(search.tab_step.get() + by);
     }
 }
 
-fn clear_palette(s: &mut Search) {
-    s.mode = None;
-    s.tab_release = false;
-    s.tab_step.set(0);
-    s.checkout = None;
-}
-
 fn close(cx: &mut App) {
-    clear_palette(own::<Search>(cx));
+    let s = own::<Search>(cx);
+    s.mode = None;
+    s.checkout = None;
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -131,7 +136,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         |cx| {
             let search = own::<Search>(cx);
             search.find = false;
-            clear_palette(search);
+            close(cx);
         },
         cx,
     );
@@ -158,7 +163,7 @@ fn find(window: &mut Window, cx: &mut App) -> AnyView {
 
 /// The checkouts quick search reads, and the historical tree when it reads a single checkout.
 fn source(scope: &RepoScope, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
-    let w = kernel::workspace::Workspace::get(cx);
+    let w = Workspace::get(cx);
     let repos: Vec<_> = scope
         .mission_repos(w)
         .into_iter()

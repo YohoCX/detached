@@ -5,9 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, Global, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Styled,
-    Subscription, Task, WeakEntity, Window, actions,
-    base::input::{Escape, Search as BaseSearch},
-    div,
+    Subscription, Task, WeakEntity, Window, actions, base::input::Escape, div,
     prelude::FluentBuilder,
 };
 pub use regex::Regex;
@@ -26,26 +24,16 @@ pub(crate) const AROUND: usize = 3;
 pub(crate) const CONTEXT: &str = "KitFind";
 
 pub(crate) fn init(cx: &mut App) {
-    // The kit's find bar replaces the base input's built-in search.
-    let mut keys: Vec<_> = cx
-        .key_bindings()
-        .borrow()
-        .bindings()
-        .filter(|b| !b.action().as_any().is::<BaseSearch>())
-        .cloned()
-        .collect();
     let on = Some(CONTEXT);
     let [next, previous] = match cfg!(target_os = "macos") {
         true => ["cmd-g", "cmd-shift-g"],
         false => ["ctrl-g", "ctrl-shift-g"],
     };
-    keys.extend([
+    cx.bind_keys([
         KeyBinding::new(next, Next, on),
         KeyBinding::new(previous, Previous, on),
         KeyBinding::new("escape", Escape, on),
     ]);
-    cx.clear_key_bindings();
-    cx.bind_keys(keys);
 }
 
 /// What holds a text that can be searched.

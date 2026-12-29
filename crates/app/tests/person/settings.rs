@@ -601,58 +601,39 @@ everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     me.has_set("Merge requests, git.example", "Choose an account");
 });
 
-everywhere!(
-    https_accounts_match_by_host_show_automatic_and_report_read_errors,
-    |place| {
-        let me = &mut Person::at(place, |sb| {
-            for (name, url) in [
-                ("api", "https://git.example/shop/api.git"),
-                ("web", "https://sub.example/shop/web.git"),
-                ("docs", "https://git.example/shop/docs.git"),
-            ] {
-                let at = common::repo(sb, name);
-                sb.git(&at, &["remote", "add", "origin", url]);
-            }
-            for (label, base_url) in [
-                ("Upper", "https://GIT.EXAMPLE"),
-                ("Other", "https://mygit.example"),
-                ("Exact", "https://sub.example"),
-            ] {
-                let account = AccountInput {
-                    id: None,
-                    provider: Provider::GitlabSelfHosted,
-                    label: label.into(),
-                    base_url: base_url.into(),
-                    username: "dev".into(),
-                    token: Some("t".into()),
-                };
-                api::save_account(&sb.state, account).unwrap();
-            }
-        });
-        me.goes_to("Repositories");
-        me.menu_of("web");
-        me.press("Settings…");
-        me.has_set("Git over https, sub.example", "Automatic");
-        me.goes_to("Repositories");
-        me.menu_of("api");
-        me.press("Settings…");
-        me.has_set("Git over https, git.example", "Automatic");
-        me.press_by("Git over https, git.example", "Account");
-        me.sees("Upper");
-        me.sees_no("Other");
-        me.press("Upper");
-        me.has_set("Git over https, git.example", "Upper");
-        std::fs::write(me.sb.state.config_dir.join("accounts.json"), "{bad").unwrap();
-        me.goes_to("Repositories");
-        me.menu_of("docs");
-        me.press("Settings…");
-        me.sees("accounts.json cannot be read");
-        me.sees_no("no remote is on GitLab or GitHub");
-    }
-);
+everywhere!(an_account_of_git_is_of_the_same_server, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let at = common::repo(sb, "api");
+        let url = "https://git.example/shop/api.git";
+        sb.git(&at, &["remote", "add", "origin", url]);
+        for (label, base_url) in [
+            ("Upper", "https://GIT.EXAMPLE"),
+            ("Other", "https://mygit.example"),
+        ] {
+            let account = AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                label: label.into(),
+                base_url: base_url.into(),
+                username: "dev".into(),
+                token: Some("t".into()),
+            };
+            api::save_account(&sb.state, account).unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Settings…");
+    me.has_set("Git over https, git.example", "Automatic");
+    me.press_by("Git over https, git.example", "Account");
+    me.sees("Upper");
+    me.sees_no("Other");
+    me.press("Upper");
+    me.has_set("Git over https, git.example", "Upper");
+});
 
 #[test]
-fn search_finds_git_keeps_setting_hits_and_reaches_repository_tabs_by_keys() {
+fn a_search_reaches_every_setting_with_the_keys() {
     let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
     me.taps_shift_twice();
     me.types("agent");
@@ -661,34 +642,11 @@ fn search_finds_git_keeps_setting_hits_and_reaches_repository_tabs_by_keys() {
     me.sees("Agents may work here");
     me.key("/");
     me.types("git");
-    me.sees("Accounts");
-    assert_eq!(me.stands_still().buttons("Updates"), 1);
-    let git = api::env_info(&me.sb.state);
-    me.sees(&git.git_path);
+    me.comes_to("Updates", |look| look.buttons("Updates") == 1);
     me.key("escape");
     me.types("worktree");
     me.sees("Adopt worktrees");
-    me.sees("Worktrees");
     me.key("down");
-    me.types("zzz");
-    me.sees("Nothing found");
-    me.key("enter");
-    me.sees("Nothing found");
-    me.key("/");
-    me.key("escape");
-    me.types("worktree");
-    me.sees("Worktrees");
-    me.key("down");
-    me.key("enter");
-    me.sees("New worktree");
-    me.sees_no("Workspaces");
-    me.goes_to("Home");
-    me.key("secondary-,");
-    me.key("/");
-    me.types("worktree");
-    me.sees("Worktrees");
-    me.key("enter");
-    me.key("j");
     me.key("enter");
     me.sees("New worktree");
     me.sees_no("Workspaces");

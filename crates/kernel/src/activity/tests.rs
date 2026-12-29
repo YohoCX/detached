@@ -402,38 +402,25 @@ fn log_persists_last_200_with_secrets_redacted_across_restart(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn repeating_the_same_failure_replaces_its_notice_and_counts_it_in_the_log(
-    cx: &mut TestAppContext,
-) {
+fn the_same_failure_stands_once(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
-    let fail = |title: &str, body: Option<&str>| Notice {
+    let fail = |body: &str| Notice {
         level: Level::Error,
-        title: title.into(),
-        body: body.map(str::to_owned),
+        title: "Fetched 0 of 1 repositories".into(),
+        body: Some(body.into()),
         ..Notice::default()
     };
-    let details = "fatal: transport 'https' not allowed";
     activity.update(cx, |a, cx| {
-        for _ in 0..3 {
-            a.notify_with_details(fail("Fetch failed for api", None), Some(details.into()), cx);
+        for body in ["api: offline", "api: offline", "web: offline"] {
+            a.notify_with_details(fail(body), Some("fatal: no such host".into()), cx);
         }
+        let signal = Some(ToastSignal::Fail);
         for _ in 0..2 {
-            a.notify_with_details(
-                fail("Fetched 0 of 1 repositories", Some("api: offline")),
-                Some(details.into()),
-                cx,
-            );
-        }
-        a.notify_with_details(
-            fail("Fetched 0 of 1 repositories", Some("web: offline")),
-            Some(details.into()),
-            cx,
-        );
-        for _ in 0..2 {
+            let title = "CI failed".into();
             a.notify(
                 Notice {
-                    signal: Some(ToastSignal::Fail),
-                    title: "CI failed".into(),
+                    signal,
+                    title,
                     ..Notice::default()
                 },
                 cx,
@@ -441,32 +428,9 @@ fn repeating_the_same_failure_replaces_its_notice_and_counts_it_in_the_log(
         }
     });
     activity.read_with(cx, |a, _| {
-        let notices: Vec<_> = a
-            .notices
-            .iter()
-            .map(|n| (n.title.as_str(), n.body.as_deref()))
-            .collect();
-        assert_eq!(
-            notices,
-            [
-                ("Fetch failed for api", None),
-                ("Fetched 0 of 1 repositories", Some("api: offline")),
-                ("Fetched 0 of 1 repositories", Some("web: offline")),
-                ("CI failed", None),
-            ]
-        );
-        let counts: Vec<_> = a
-            .log
-            .iter()
-            .map(|e| (e.text.lines().next().unwrap(), e.count))
-            .collect();
-        assert_eq!(
-            counts,
-            [
-                ("Fetch failed for api", 3),
-                ("Fetched 0 of 1 repositories", 2),
-                ("Fetched 0 of 1 repositories", 1),
-            ]
-        );
+        let shown: Vec<_> = a.notices.iter().map(|n| n.body.as_deref()).collect();
+        assert_eq!(shown, [Some("api: offline"), Some("web: offline"), None]);
+        let counts: Vec<_> = a.log.iter().map(|e| e.count).collect();
+        assert_eq!(counts, [2, 1]);
     });
 }

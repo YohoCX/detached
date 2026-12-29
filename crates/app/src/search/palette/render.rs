@@ -1,6 +1,5 @@
 //! The palette over the window and its keys.
 
-use kernel::own::{own, owned};
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt;
@@ -45,7 +44,7 @@ impl Palette {
         let this = cx.entity();
         let scope = scope(cx);
         let pick = move |next, window: &mut Window, cx: &mut gpui_kit::App| {
-            own::<Search>(cx).scope = next;
+            super::super::set_scope(next, cx);
             let input = this.read(cx).input.clone();
             input.update(cx, |s, cx| s.focus(window, cx));
         };
@@ -63,7 +62,7 @@ impl Palette {
     }
 
     /// The menu of the lit chat.
-    pub(super) fn row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
         let lit = rows.get(resolve_sel(&rows, self.sel));
         if let Some(Item::Chat(_, _, chat)) = lit.map(|r| &r.item) {
@@ -155,18 +154,15 @@ impl Palette {
                 this.jump(jump.0, w, cx);
                 cx.stop_propagation();
             }))
-            .when(
-                mode == Mode::Tabs && owned::<Search>(cx).is_some_and(|s| s.tab_release),
-                |d| {
-                    d.on_modifiers_changed(cx.listener(
-                        |this, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
-                            if !e.modifiers.control {
-                                this.choose(this.sel, w, cx);
-                            }
-                        },
-                    ))
-                },
-            )
+            .when(mode == Mode::Tabs && super::super::held(cx), |d| {
+                d.on_modifiers_changed(cx.listener(
+                    |this, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
+                        if !e.modifiers.control {
+                            this.choose(this.sel, w, cx);
+                        }
+                    },
+                ))
+            })
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 close(cx);
                 cx.stop_propagation();

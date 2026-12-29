@@ -64,6 +64,9 @@ pub enum Call {
     BranchesContaining {
         repo: String,
         sha: String,
+        /// `sha` is its head: no branch is named while it has no commits of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<String>,
     },
     CommitUrl {
         repo: String,

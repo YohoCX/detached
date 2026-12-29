@@ -27,6 +27,7 @@ use crate::sizes;
 pub(super) enum NavTarget {
     Page(&'static str),
     Exception(String),
+    /// Of a repository's settings.
     Tab(String, &'static str),
 }
 
@@ -38,7 +39,8 @@ pub(super) struct Screen {
     scroll: ScrollHandle,
     offsets: HashMap<&'static str, Point<Pixels>>,
     pub(super) page: &'static str,
-    selected: Option<NavTarget>,
+    /// What the search found that is no page, while it is picked.
+    found: Option<NavTarget>,
     /// By group, each page's view made when the screen opened.
     pub(super) pages: Vec<(Page, AnyView)>,
     pub(super) agent_pages: HashMap<AgentPageKey, AnyView>,
@@ -68,17 +70,14 @@ impl Screen {
         let _filter = cx.subscribe(&filter, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let query = this.filter.read(cx).value().trim().to_owned();
-                if query.is_empty() {
-                    this.selected = None;
-                }
                 cx.set_global(Sought(query.into()));
                 let visible = this.visible_nav(cx);
-                if !visible.contains(&this.selected_nav(cx)) {
-                    if let Some(first) = visible.first().cloned() {
-                        this.select_nav(first, cx);
-                        return;
+                let cur = this.selected_nav(cx);
+                if !visible.contains(&cur) {
+                    this.found = None;
+                    if let Some(first) = visible.first() {
+                        this.select_nav(first.clone(), cx);
                     }
-                    this.selected = None;
                 }
                 cx.notify();
             }
@@ -109,7 +108,7 @@ impl Screen {
             scroll: ScrollHandle::new(),
             offsets: HashMap::new(),
             page: initial_page,
-            selected: None,
+            found: None,
             pages,
             agent_pages: drafts.agents,
             agent_target: None,
@@ -136,49 +135,33 @@ impl Screen {
     }
 
     pub(super) fn selected_nav(&self, cx: &App) -> NavTarget {
-        if !self.filter.read(cx).value().trim().is_empty() {
-            match &self.selected {
-                Some(target @ NavTarget::Tab(..)) => return target.clone(),
-                Some(target @ NavTarget::Exception(..)) if self.page == REPOSITORIES_PAGE => {
-                    return target.clone();
-                }
-                _ => {}
-            }
-        }
-        NavTarget::Page(self.page)
+        let looks = !self.filter.read(cx).value().trim().is_empty();
+        let found = self.found.clone().filter(|_| looks);
+        found.unwrap_or(NavTarget::Page(self.page))
+    }
+
+    /// Goes to the tab that is picked; false when it is a page.
+    pub(super) fn open_tab(&self, window: &mut Window, cx: &mut App) -> bool {
+        let NavTarget::Tab(repo, tab) = self.selected_nav(cx) else {
+            return false;
+        };
+        super::open_repository_tab(&repo, tab, window, cx);
+        true
     }
 
     pub(super) fn select_nav(&mut self, target: NavTarget, cx: &mut Context<Self>) {
+        self.found = Some(target.clone()).filter(|t| !matches!(t, NavTarget::Page(_)));
+        cx.notify();
         match target {
-            NavTarget::Page(id) => {
-                let changed = self.selected.take().is_some();
-                self.show(id, cx);
-                if changed {
-                    cx.notify();
-                }
-            }
+            NavTarget::Page(id) => self.show(id, cx),
+            NavTarget::Tab(..) => {}
             NavTarget::Exception(repo) => {
-                self.selected = Some(NavTarget::Exception(repo.clone()));
                 self.show(REPOSITORIES_PAGE, cx);
                 if let Some(page) = self.repositories() {
                     let scroll = self.scroll.clone();
                     page.update(cx, |p, cx| p.open_exception(repo, scroll, cx));
                 }
-                cx.notify();
             }
-            NavTarget::Tab(repo, tab) => {
-                self.selected = Some(NavTarget::Tab(repo, tab));
-                cx.notify();
-            }
-        }
-    }
-
-    fn open_selected_tab(&self, window: &mut Window, cx: &mut App) -> bool {
-        if let NavTarget::Tab(repo, tab) = self.selected_nav(cx) {
-            super::open_repository_tab(&repo, tab, window, cx);
-            true
-        } else {
-            false
         }
     }
 
@@ -220,7 +203,7 @@ impl Screen {
 
     pub(super) fn open(&mut self, request: &Open, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = false;
-        self.selected = None;
+        self.found = None;
         self.show(request.0, cx);
         if request.0 == REPOSITORIES_PAGE
             && let Some(target @ (OpenTarget::Repo(repo) | OpenTarget::Skills(repo))) = &request.2
@@ -286,7 +269,7 @@ impl Screen {
                     this.menu = false;
                     window.focus(&this.focus, cx);
                     cx.stop_propagation();
-                    this.open_selected_tab(window, cx);
+                    this.open_tab(window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
@@ -373,13 +356,10 @@ impl Render for Screen {
             .map(|screen| nav::actions(screen, cx))
             .map(|screen| Self::searching(screen, cx))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let bare = !e.keystroke.modifiers.modified() && this.focus.is_focused(window);
                 if e.keystroke.key == "escape" {
                     cx.emit(DismissEvent);
-                } else if e.keystroke.key == "enter"
-                    && !e.keystroke.modifiers.modified()
-                    && this.focus.is_focused(window)
-                    && this.open_selected_tab(window, cx)
-                {
+                } else if bare && e.keystroke.key == "enter" && this.open_tab(window, cx) {
                     cx.stop_propagation();
                 }
             }))

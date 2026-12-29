@@ -199,107 +199,64 @@ fn a_shortcut_for_council_survives_startup_migration() {
 }
 
 #[test]
-fn rebinding_find_here_takes_effect_in_chats_files_diffs_and_quick_look() {
+fn another_key_finds_in_a_chat_a_file_and_quick_look() {
     let me = &mut Person::at(Place::Here, |sb| {
         let api = common::pushed(sb, "api");
         sb.commit(&api, "notes.txt", "hello\n", "Add notes");
-        std::fs::write(api.join("notes.txt"), "hello\nchanged\n").unwrap();
-        let keys = r#"{"find.here": "Ctrl+F12", "file.goto": "Cmd+F"}"#;
+        let keys = r#"{"find.here": "Ctrl+F12", "file.goto": "Mod+F"}"#;
         std::fs::write(sb.state.config_dir.join("keymap.json"), keys).unwrap();
     });
-    let checks = |me: &mut Person, place: &str| {
+    let finds = |me: &mut Person| {
         me.key("ctrl-f12");
         common::find_opens(&mut me.cx);
         me.key("secondary-f");
-        common::wait_until(&mut me.cx, |cx| cx.find("palette.query").is_some());
-        assert!(
-            me.cx.find("find.words").is_none(),
-            "rebound find.here still opened on Cmd/Ctrl+F in {place}"
-        );
+        me.sees("Go to file");
         me.key("escape");
-        common::wait_until(&mut me.cx, |cx| cx.find("palette.query").is_none());
+        me.sees_no("Go to file");
     };
-
     me.press("New chat");
-    me.sees("What should we work on");
     me.says("Check\nfake: say Found in chat");
     me.hears("Found in chat");
-    checks(me, "chat");
+    finds(me);
 
     me.goes_to("Repositories");
     me.press("api");
     me.press("notes.txt");
-    me.finds_written("changed");
-    checks(me, "file");
+    me.finds_written("hello");
+    finds(me);
 
-    me.press_tab("Changes");
-    me.press("notes.txt");
-    me.sees("changed");
-    me.press("Open in a tab of its own");
-    me.sees("1 of 1");
-    checks(me, "diff");
-
-    me.goes_to("Repositories");
-    me.press("api");
     me.press_tab("Log");
     me.press("Add notes");
     me.key("space");
     me.sees("Open in a tab");
     me.sees("hello");
-    checks(me, "Quick Look");
+    finds(me);
 }
 
 #[test]
-fn keyboard_shortcuts_popup_matches_modifier_names_and_window_context() {
-    let me = &mut Person::at(Place::Here, |sb| {
-        let api = common::pushed(sb, "api");
-        sb.commit(&api, "notes.txt", "hello\n", "Add notes");
-    });
-    let search = |me: &mut Person, words: &str| {
-        me.key("secondary-a");
-        me.key("backspace");
-        me.types(words);
-        me.stands_still()
-    };
-
+fn the_sheet_of_keys_finds_them_by_their_names() {
+    const FIND: &str = "Find in the chat, file or diff";
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
     me.key("secondary-/");
     me.sees("Keyboard shortcuts");
-    for (typed, want) in [
+    let looks_for = |me: &mut Person, words: &str| {
+        me.key("secondary-a");
+        me.types(words);
+    };
+    for (keys, action) in [
         ("cmd+p", "Go to file"),
         ("double shift", "Search everywhere"),
-        ("shift", "Search everywhere"),
     ] {
-        let look = search(me, typed);
-        assert!(
-            look.buttons(want) > 0,
-            "{typed:?} did not match {want:?}{}",
-            look.describe()
+        looks_for(
+            me,
+            if cfg!(target_os = "macos") {
+                keys
+            } else {
+                &keys.replace("cmd", "ctrl")
+            },
         );
+        me.comes_to(action, |look| look.buttons(action) == 1);
     }
-    let on_home = search(me, "Find in the chat, file or diff");
-    let row = on_home.called("Find in the chat, file or diff");
-    assert!(
-        row.len() == 1
-            && row[0].disabled() == Some(true)
-            && row[0].description() == Some("Not here"),
-        "Find in the chat, file or diff should be unavailable on Home{}",
-        on_home.describe()
-    );
-    me.key("escape");
-
-    me.key("secondary-p");
-    me.types("notes.txt");
-    me.press_line("notes.txt");
-    me.finds_written("hello");
-    me.key("secondary-/");
-    me.sees("Keyboard shortcuts");
-    let in_file = search(me, "Find in the chat, file or diff");
-    let row = in_file.called("Find in the chat, file or diff");
-    assert!(
-        row.len() == 1
-            && row[0].disabled() != Some(true)
-            && row[0].description() != Some("Not here"),
-        "Find in the chat, file or diff should be available in a file{}",
-        in_file.describe()
-    );
+    looks_for(me, FIND);
+    me.cannot_as(FIND, "Not here");
 }

@@ -6,7 +6,7 @@ mod opened;
 mod pane;
 mod turn;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui_kit::base::{
     ElementExt, TestSupportExt,
@@ -144,10 +144,15 @@ struct RepoChanges {
     main: Interest<Option<String>>,
 }
 
+/// The open files, the passing one of them and the picked one.
+type Tabs = (Vec<DiffDoc>, Option<DiffDoc>, Option<DiffDoc>);
+
 struct Changes {
     from: From,
     /// Whose files these are.
     of: String,
+    /// The tabs of the other missions.
+    kept: HashMap<String, Tabs>,
     repos: Vec<RepoChanges>,
     /// The one repository shown.
     only: Option<String>,
@@ -182,13 +187,9 @@ impl Changes {
         let mut this = Self::empty(window, cx);
         // An empty name is the ask to compare with the main branch, once.
         let asked = Repo::update(cx, &repo, |r, _| r.compare.take_if(|name| name.is_empty()));
-        let compare = asked.flatten().is_some();
-        this.from = if compare { From::Base } else { From::Commit };
+        this.from = asked.flatten().map_or(From::Commit, |_| From::Base);
         (this.only, this.fixed) = (Some(repo), true);
         this.follow(cx);
-        if compare {
-            this.pick(None, cx);
-        }
         this
     }
 
@@ -207,6 +208,7 @@ impl Changes {
         Self {
             from: From::Base,
             of: String::new(),
+            kept: HashMap::new(),
             repos: Vec::new(),
             only: None,
             fixed: false,
@@ -233,15 +235,33 @@ impl Changes {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let of = self.scope_key(cx);
+        let w = Workspace::get(cx);
+        let of = w.scope().id().ui_key("changes", &[w.session_id()]);
         if self.of != of {
-            self.of = of;
+            let old = std::mem::replace(&mut self.of, of);
+            let (opened, passing, picked) = self.kept.remove(&self.of).unwrap_or_default();
+            let opened = std::mem::replace(&mut self.opened, opened);
+            let passing = std::mem::replace(&mut self.passing, passing);
+            self.kept.insert(old, (opened, passing, self.picked.take()));
             self.anew = true;
             self.repos.clear();
             self.only = self.only.take().filter(|_| self.fixed);
-            self.restore_opened(cx);
+            self.pick(picked, cx);
         }
-        let listed = self.listed(cx);
+        let w = Workspace::get(cx);
+        let listed: Vec<_> = match self.only.as_ref().filter(|_| self.fixed) {
+            Some(only) => {
+                let mut all = w.repos().iter().chain(w.session_repos());
+                let repo = all.find(|r| w.path_key(&r.path) == w.path_key(only));
+                repo.map(|r| (only.clone(), r.name.clone()))
+                    .into_iter()
+                    .collect()
+            }
+            None => w
+                .session_checkouts()
+                .map(|r| (r.path.clone(), r.name.clone()))
+                .collect(),
+        };
         let mut old = std::mem::take(&mut self.repos);
         for (path, name) in listed {
             let mut repo = match old.iter().position(|r| r.path == path) {
@@ -325,7 +345,7 @@ impl Changes {
     }
 
     fn shows(&self, repo: &RepoChanges) -> bool {
-        self.fixed || self.only.as_ref().is_none_or(|only| *only == repo.path)
+        self.only.as_ref().is_none_or(|only| *only == repo.path)
     }
 
     fn shown(&self) -> impl Iterator<Item = &RepoChanges> {
@@ -372,7 +392,6 @@ impl Changes {
             self.see(file, true, cx);
         }
         self.pane.update(cx, |pane, cx| pane.show(doc, cx));
-        self.save_opened(cx);
         if was_open != self.picked.is_some() {
             self.width = px(0.);
             cx.refresh_windows();
@@ -431,7 +450,6 @@ impl Changes {
                 view_keep.update(cx, |this, cx| {
                     if this.passing.as_ref() == this.opened.get(ix) {
                         this.passing = None;
-                        this.save_opened(cx);
                         cx.notify();
                     }
                 });

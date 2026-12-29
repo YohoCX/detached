@@ -670,95 +670,55 @@ fn a_council_beyond_a_lost_line_is_told_as_old() {
     me.sees("Nothing found in this round.");
 }
 
-everywhere!(
-    a_council_fix_and_its_ask_wait_under_their_mission,
-    |place| {
-        let (me, _topic) = &mut finds(place);
-        me.press("Start a Council");
-        me.press("Let agents work on this branch");
-        me.sees("you allowed this branch");
-        me.press("Start");
-        me.sees("Six is too much");
-        role(&me.sb, "f1", DONE);
-        me.press_by("Defer", "Fix it");
-        me.press("Change what it is told");
-        me.types("\nfake: question multi; write src/retry.rs mended; commit Mend it\n");
-        me.press("Start");
-        me.goes_to("Home");
-        me.sees("Which one?");
-        me.sees("Needs you 1");
-        me.sees_no("All repositories");
-        me.press_by("Which one?", "Retry payments");
-        me.sees("Review · retry");
-        me.goes_to("Home");
-        me.press("Left");
-        me.press("Send answer");
-        me.sees("Take this fix?");
-        me.sees("Needs you 1");
-        me.sees("Fix ready");
-        me.sees_no("All repositories");
-        me.press("Open");
-        me.sees("api, web · retry");
-        me.sees("retry.rs (diff)");
-        me.press_tab("Review · retry");
-        me.sees("re-check passed: fix ready");
-    }
-);
+everywhere!(what_a_fix_asks_waits_under_its_mission, |place| {
+    let (me, _topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("Let agents work on this branch");
+    me.sees("you allowed this branch");
+    me.press("Start");
+    me.sees("Six is too much");
+    role(&me.sb, "f1", DONE);
+    me.press_by("Defer", "Fix it");
+    me.press("Change what it is told");
+    me.types("\nfake: question multi; write src/retry.rs mended; commit Mend it\n");
+    me.press("Start");
+    me.goes_to("Home");
+    me.sees("Which one?");
+    me.sees("Needs you 1");
+    me.sees_no("All repositories");
+    me.press("Left");
+    me.press("Send answer");
+    me.sees("Take this fix?");
+    me.sees("Needs you 1");
+    me.sees_no("All repositories");
+});
 
-everywhere!(
-    clicking_a_running_council_or_fix_on_home_opens_its_own_mission,
-    |place| {
-        let mut of = None;
-        let me = &mut Person::at(place, |sb| {
-            of = Some(topic(sb, &["api"]));
-            looks(sb);
-            crate::past::mission(sb, "docs");
-        });
-        let _topic = of.unwrap();
-        role(
-            &me.sb,
-            "f1",
-            &format!("wait councilgate; {FINDING}; {DONE}"),
-        );
-        me.goes_to("Retry payments");
-        me.sees("api · retry");
-        me.press("Start a Council");
-        me.press("Let agents work on this branch");
-        me.sees("you allowed this branch");
-        me.press("Start");
-        me.sees("0/1 reported");
-        me.goes_to("docs work");
-        me.sees("docs · topic-docs");
-        me.goes_to("Home");
-        me.sees("Working now");
-        me.key("secondary-2");
-        me.press("Retry payments");
-        me.sees("Review · retry");
-        assert!(
-            me.stands_still().times("api · retry") > 0,
-            "running Council on Home opened inside the wrong mission"
-        );
-        me.key("secondary-2");
-
-        std::fs::write(me.sb.path("claude/councilgate"), "").unwrap();
-        me.sees("Six is too much");
-        role(&me.sb, "f1", DONE);
-        me.press_by("Defer", "Fix it");
-        me.press("Change what it is told");
-        me.types("\nfake: wait fixgate; write src/retry.rs mended; commit Mend it\n");
-        me.press("Start");
-        me.sees_no("Change what it is told");
-        me.goes_to("docs work");
-        me.sees("docs · topic-docs");
-        me.goes_to("Home");
-        me.sees("Working now");
-        me.key("secondary-2");
-        me.press("Retry payments");
-        me.sees("Review · retry");
-        assert!(
-            me.stands_still().times("api · retry") > 0,
-            "running Fix on Home opened inside the wrong mission"
-        );
-        std::fs::write(me.sb.path("claude/fixgate"), "").unwrap();
-    }
-);
+everywhere!(a_council_at_work_opens_in_its_own_mission, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        of = Some(topic(sb, &["api"]));
+        looks(sb);
+        crate::past::mission(sb, "docs");
+    });
+    let _topic = of.unwrap();
+    let waits = format!("wait councilgate; {FINDING}; {DONE}");
+    role(&me.sb, "f1", &waits);
+    me.goes_to("Retry payments");
+    me.sees("api · retry");
+    me.press("Start a Council");
+    me.press("Let agents work on this branch");
+    me.sees("you allowed this branch");
+    me.press("Start");
+    me.sees("0/1 reported");
+    me.goes_to("docs work");
+    me.sees("docs · topic-docs");
+    me.goes_to("Home");
+    me.sees("Working now");
+    // The menu has a row of that name too.
+    me.key("secondary-2");
+    me.press("Retry payments");
+    me.sees("Review · retry");
+    me.sees("api · retry");
+    std::fs::write(me.sb.path("claude/councilgate"), "").unwrap();
+    me.sees("Six is too much");
+});

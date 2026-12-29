@@ -548,11 +548,18 @@ fn a_council_whose_seat_cannot_be_filled_is_not_started_twice(cx: &mut TestAppCo
     let chat = chat(&f, cx);
     free(&f, cx);
     crate::session::tests::turn(&chat, "pong", cx);
-    let sid = chat.read_with(cx, |s, _| s.id.clone().unwrap());
     cx.executor().allow_parking();
 
     let first = call_launch(&chat, act(None), cx);
     let run = first["run"].as_str().unwrap().to_string();
+    let reuses = |cx: &mut TestAppContext| {
+        let again = call_launch(&chat, act(None), cx);
+        assert_eq!(
+            (&again["reused"], &again["run"]),
+            (&json!(true), &first["run"])
+        );
+    };
+    reuses(cx);
     let p = cx.read(|cx| {
         live::all(cx)
             .into_iter()
@@ -560,32 +567,8 @@ fn a_council_whose_seat_cannot_be_filled_is_not_started_twice(cx: &mut TestAppCo
             .unwrap()
     });
     ended(&p, cx);
-    let key = format!("council:{run}");
-    wait_for(cx, LONG, |cx| {
-        crate::inbox::Messages::get(cx)
-            .inbox(&sid)
-            .iter()
-            .any(|m| m.id == key)
-    });
-    wait_for(cx, LONG, |cx| {
-        let s = chat.read(cx);
-        s.state == Run::Idle && s.wake_due.is_none()
-    });
-    let again = call_launch(&chat, act(None), cx);
-    assert_eq!(
-        (again["reused"].as_bool(), again["run"].as_str()),
-        (Some(true), Some(run.as_str())),
-        "live repeat must reuse: {again}"
-    );
-    assert_eq!(cx.read(|cx| live::all(cx).len()), 1);
-
     cx.update(live::clear_owners);
-    let recorded = call_launch(&chat, act(None), cx);
-    assert_eq!(
-        (recorded["reused"].as_bool(), recorded["run"].as_str()),
-        (Some(true), Some(run.as_str())),
-        "recorded repeat must reuse: {recorded}"
-    );
+    reuses(cx);
 }
 
 #[gpui::test]

@@ -74,7 +74,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Registration};
-use crate::panel;
+use crate::{pages, panel};
 use detached_core::sessions::MAIN;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -605,8 +605,10 @@ fn visit(tab: &mut DocTab, cx: &mut Context<DocTab>) {
 }
 
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
-    if file_tabs::select_panel_id(id, w, cx) {
-        return;
+    if let Some(tab) = files(cx).0.into_iter().find(|t| t.panel_id(cx) == id) {
+        let doc = tab.read(cx).doc.clone();
+        open_doc(doc, false, w, cx);
+        return file_tabs::select_file(&tab, w, cx);
     }
     hooks::enter_session(w, cx);
     if terminals::select_panel_id(id, w, cx) {
@@ -731,10 +733,7 @@ pub fn active_repo(cx: &App) -> Option<String> {
         }
     }
     (page_repo(cx).flatten())
-        .filter(|path| {
-            w.repos_at_hand().iter().any(|r| r.path == *path)
-                || w.repos().iter().any(|r| r.path == *path)
-        })
+        .filter(|path| w.repos_at_hand().iter().any(|r| r.path == *path))
         .or_else(|| w.session_current().map(String::from))
 }
 
@@ -769,31 +768,29 @@ pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
 }
 
-/// The strip at hand and which tab is in sight: terminals, then files, then the panel's group.
-pub(crate) fn focused_tabs(window: &Window, cx: &App) -> (Vec<(PanelId, String)>, usize) {
-    if crate::pages::is_floating(window, cx) {
+/// The strip that the keys for the next tab go along, and which of its tabs is in sight.
+pub(crate) fn tabs_at_hand(window: &mut Window, cx: &mut App) -> (Vec<(PanelId, String)>, usize) {
+    let on_mission = pages::is_open(pages::MISSION, window, cx);
+    if pages::is_floating(window, cx) {
         return Default::default();
     }
-    let on_mission = crate::pages::is_open(crate::pages::MISSION, window, cx);
-    let named = |tabs: Vec<Entity<DocTab>>, at| {
-        let tabs = tabs
-            .into_iter()
-            .map(|t| (t.panel_id(cx), t.read(cx).title(cx).to_string()));
-        (tabs.collect(), at)
-    };
-    if on_mission && terminals::focused(cx) {
-        let (tabs, at, _) = terminals::tabs(cx);
-        if tabs.len() >= 2 {
-            return named(tabs, at);
+    let shells = Some(terminals::tabs(cx)).filter(|_| on_mission && terminals::focused(cx));
+    let strip = shells
+        .map(|(tabs, at, _)| (tabs, at))
+        .filter(|s| s.0.len() > 1);
+    let strip = strip.or_else(|| file_tabs::at_hand(window, cx).filter(|s| s.0.len() > 1));
+    match strip {
+        Some((tabs, at)) => {
+            let named = |t: &Entity<DocTab>| (t.panel_id(cx), t.read(cx).title(cx).to_string());
+            (tabs.iter().map(named).collect(), at)
         }
+        None if on_mission => focused_tabs(cx),
+        None => Default::default(),
     }
-    if let Some((tabs, at)) = file_tabs::focused_strip(on_mission, window, cx)
-        && tabs.len() >= 2
-    {
-        return named(tabs, at);
-    }
-    if !on_mission {
-        return Default::default();
-    }
-    current_area(cx).map_or_else(Default::default, |a| panes::focused_tabs(a.read(cx), cx))
+}
+
+pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
+    current_area(cx).map_or_else(Default::default, |area| {
+        panes::focused_tabs(area.read(cx), cx)
+    })
 }

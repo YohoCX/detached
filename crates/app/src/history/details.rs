@@ -181,7 +181,9 @@ impl CommitDetails {
     fn find_branches(&mut self, sha: String, cx: &mut Context<Self>) {
         self.branches = Some(Err("Searching…".into()));
         cx.notify();
-        let job = self.scope.branches_containing(cx, self.repo.clone(), sha);
+        let job = self
+            .scope
+            .branches_containing(cx, self.repo.clone(), sha, None);
         self.search = cx.spawn(async move |this, cx| {
             let found = match job.await {
                 Ok(b) if b.is_empty() => Ok("No branches".into()),

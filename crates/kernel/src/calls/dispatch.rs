@@ -406,9 +406,12 @@ fn dispatch_repo_read(
         Call::CommitSubjects { repo, shas } => {
             api::commit_subjects(core, &repo, &shas).map(Reply::CommitSubjects)
         }
-        Call::BranchesContaining { repo, sha } => {
-            api::branches_containing(core, &repo, &sha).map(Reply::BranchesContaining)
-        }
+        Call::BranchesContaining {
+            repo,
+            sha,
+            worktree,
+        } => api::branches_containing(core, &repo, &sha, worktree.as_deref())
+            .map(Reply::BranchesContaining),
         Call::CommitUrl { repo, sha } => api::commit_url(core, &repo, &sha).map(Reply::CommitUrl),
         Call::Find { repos, rev, query } => history::find(
             &repos,

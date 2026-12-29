@@ -1,5 +1,6 @@
 //! Change lists and the content of one side of a diff.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::Path;

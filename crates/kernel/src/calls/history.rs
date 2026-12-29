@@ -77,15 +77,21 @@ impl Scope {
         )
     }
 
+    /// None for the head of a `worktree` that never got commits of its own.
     pub fn branches_containing(
         &self,
         cx: &App,
         repo: String,
         sha: String,
+        worktree: Option<String>,
     ) -> Task<Result<Vec<String>>> {
         self.query(
             cx,
-            Call::BranchesContaining { repo, sha },
+            Call::BranchesContaining {
+                repo,
+                sha,
+                worktree,
+            },
             |reply| match reply {
                 Reply::BranchesContaining(branches) => Ok(branches),
                 _ => Err(invalid()),
@@ -346,7 +352,7 @@ mod tests {
         let details = foreground.block_test(task).unwrap();
         assert_eq!(details.commit.sha, sha);
         assert_eq!(details.files[0].path, "host-needle.txt");
-        let task = cx.read(|cx| scope.branches_containing(cx, repo.clone(), sha.clone()));
+        let task = cx.read(|cx| scope.branches_containing(cx, repo.clone(), sha.clone(), None));
         assert_eq!(foreground.block_test(task).unwrap(), ["main"]);
 
         let query = FindQuery {

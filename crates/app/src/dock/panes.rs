@@ -349,31 +349,31 @@ pub(super) fn open_history(a: &mut DockArea, doc: Doc, w: &mut Window, cx: &mut 
     show_doc(a, doc, kind, Open::Preview, at, w, cx);
 }
 
-fn has_room(node: NodeId, cx: &App) -> bool {
+/// Whether half of `node` is still a tool one can use.
+fn fits(node: NodeId, cx: &App) -> bool {
     bounds(node, cx).is_none_or(|b| b.size.height > PANEL_MIN_SIZE * 2.)
 }
 
-/// Whether half of `node` is still a tool one can use; says so when it is not.
+/// Whether a tab dropped on an edge of `node` splits the panel.
+pub(super) fn splits(a: &DockArea, node: NodeId, cx: &App) -> bool {
+    groups(a).len() < 2 && fits(node, cx)
+}
+
+/// `fits`, and says so when it does not.
 fn room(node: NodeId, cx: &mut App) -> bool {
-    let fits = has_room(node, cx);
+    let fits = fits(node, cx);
     if !fits {
         kernel::activity::say("The window is too low for a second tool", false, cx);
     }
     fits
 }
 
-/// Whether dropping a tab onto `node` may split the panel into two halves.
-pub(super) fn can_split(a: &DockArea, node: NodeId, cx: &App) -> bool {
-    groups(a).len() < 2 && has_room(node, cx)
-}
-
 pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
-    let (tabs, ix) = super::focused_tabs(w, cx);
-    if tabs.len() < 2 {
-        return;
+    let (tabs, at) = super::tabs_at_hand(w, cx);
+    if tabs.len() > 1 {
+        let at = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
+        super::select_tab(tabs[at].0, w, cx);
     }
-    let at = (ix as isize + by).rem_euclid(tabs.len() as isize) as usize;
-    super::select_tab(tabs[at].0, w, cx);
 }
 
 /// The chat, the terminal strip, the panel and its lower half, in turn.
@@ -485,7 +485,7 @@ pub(super) fn drop_tab(
         let Some(tree) = a.layout(DockPlacement::Center) else {
             return;
         };
-        let side = side.filter(|_| can_split(a, node, cx));
+        let side = side.filter(|_| splits(a, node, cx));
         if tree.find_panel_node(drag.id) != Some(drag.node)
             || tree.find_node(node).is_none()
             || (drag.node == node && ix.is_none() && side.is_none())

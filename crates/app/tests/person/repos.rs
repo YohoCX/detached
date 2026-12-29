@@ -431,8 +431,12 @@ everywhere!(
     |place| {
         let me = &mut Person::at(place, |sb| {
             let api = common::pushed(sb, "api");
-            for name in ["one", "two", "three"] {
+            for name in ["one", "two", "three", "new"] {
                 worktree(sb, &api, name);
+            }
+            for name in ["one", "two"] {
+                sb.commit(&sb.path(name), name, "done\n", name);
+                sb.git(&api, &["merge", "-q", "--no-edit", name]);
             }
             sb.commit(&sb.path("three"), "wip.txt", "wip\n", "Not merged");
         });
@@ -448,6 +452,8 @@ everywhere!(
             [there("one"), there("two"), there("three")],
             [false, true, true]
         );
+        me.press("3 worktrees");
+        me.sees("no commits of its own");
     }
 );
 

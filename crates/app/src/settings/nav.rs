@@ -252,12 +252,8 @@ impl Screen {
                 .picked(picked)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = false;
-                    if let NavTarget::Tab(repo, id) = &target {
-                        super::open_repository_tab(repo, id, window, cx);
-                    } else {
-                        this.select_nav(target.clone(), cx);
-                        cx.notify();
-                    }
+                    this.select_nav(target.clone(), cx);
+                    this.open_tab(window, cx);
                 }));
         Some(row.into_any_element())
     }

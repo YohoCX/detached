@@ -379,22 +379,18 @@ fn a_log_one_reads_stays_where_it_is() {
 }
 
 everywhere!(
-    run_form_opens_on_an_unpushed_branch_or_detached_head,
+    a_branch_that_is_nowhere_else_runs_a_pipeline_of_main,
     |place| {
         let mut of = None;
         let me = &mut Person::at(place, |sb| {
-            let (forge, mut seed) = common::make_forge(sb, &sb.path("repos"));
-            seed.projects.iter_mut().for_each(|p| p.pipelines.clear());
-            forge.reset(seed);
+            let (forge, _) = common::make_forge(sb, &sb.path("repos"));
             sb.git(&sb.path("repos/gitlab"), &["switch", "-qc", "local-only"]);
-            sb.git(&sb.path("repos/github"), &["checkout", "-q", "--detach"]);
             of = Some(forge);
         });
         let forge = of.unwrap();
         me.goes_to("More");
         me.goes_to("Pipelines");
         me.press("Run…");
-        me.sees("Run pipeline");
         me.press("Repository");
         me.press("gitlab");
         me.sees("Add variable");

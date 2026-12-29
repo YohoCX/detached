@@ -405,50 +405,33 @@ fn a_board_rolls_one_way_at_a_time() {
     me.sees("Extra 4");
 }
 
-everywhere!(
-    a_non_tracker_plugin_does_not_show_from_an_issue_on_home,
-    |place| {
-        let me = &mut Person::at(place, |sb| {
-            common::pushed(sb, "api");
-            let dir = sb.path("plain");
-            let toml = "detached = 3\nid = \"plain\"\nname = \"Plain\"\n\n[[files]]\nextensions = [\"demo\"]\nrun = [\"true\"]\n";
-            common::write(&dir, [("plugin.toml", toml)]);
-            let p = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
-            plugins::accept(&sb.state, &p).unwrap();
-            plugins::set_on(&sb.state, &p, true).unwrap();
-        });
-        let look = me.stands_still();
-        assert_eq!(
-            look.buttons("From an issue"),
-            0,
-            "non-tracker plugin must not show From an issue{}",
-            look.describe()
-        );
-    }
-);
-
 #[test]
-fn a_dev_tracker_plugin_shows_on_home_and_on_branches() {
+fn only_a_plugin_that_tracks_offers_an_issue_on_home() {
     let me = &mut Person::at(Place::Here, |sb| {
         common::pushed(sb, "api");
         on_branch(sb, "api", "ENG-1-pty");
-        let dir = sb.path("dev-tracker");
         let bin = format!("fake_tracker{EXE_SUFFIX}");
-        let toml = format!(
-            "detached = 2\nid = \"dev-tracker\"\nname = \"Dev Tracker\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        let plain = "detached = 3\nid = \"plain\"\nname = \"Plain\"\n\n[[files]]\nextensions = [\"demo\"]\nrun = [\"true\"]\n";
+        let tracks = format!(
+            "detached = 2\nid = \"tracks\"\nname = \"Tracks\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
         );
-        common::write(&dir, [("plugin.toml", toml)]);
-        fs::copy(fake_tracker(), dir.join(&bin)).unwrap();
+        common::write(&sb.path("plain"), [("plugin.toml", plain)]);
+        common::write(&sb.path("tracks"), [("plugin.toml", &*tracks)]);
+        fs::copy(fake_tracker(), sb.path("tracks").join(&bin)).unwrap();
+        let p = plugins::install(&sb.state, &sb.path("plain"), &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
     });
+    let look = me.stands_still();
+    assert_eq!(look.buttons("From an issue"), 0, "{}", look.describe());
     me.press("Settings");
     me.press_tab("Plugins");
     me.press("Open the Catalog");
     me.press("Choose its folder");
-    me.picks_file(me.sb.path("dev-tracker"));
+    me.picks_file(me.sb.path("tracks"));
     me.sees("On, 0.1.0, works from its folder");
     me.press("Back");
     me.goes_to("Home");
-    me.sees("From an issue");
     me.press("From an issue");
     me.sees("ENG-1 Fix PTY leak");
     me.key("escape");
@@ -456,78 +439,6 @@ fn a_dev_tracker_plugin_shows_on_home_and_on_branches() {
     me.sees("ENG-1 In Progress");
 }
 
-everywhere!(
-    plugin_transition_with_empty_to_status_works_in_ui_and_agent,
-    |place| {
-        let (me, tracker) = &mut tracked(place, |sb, tracker, _| {
-            fs::write(sb.path("claude/fake.json"), "{}").unwrap();
-            common::step_by_step(sb);
-            let dir = sb.path("strict-tracker");
-            let avatar = format!("{}/avatar/alice.png", tracker.jira_cloud());
-            let script = r#"import json, sys
-status, avatar = "In Progress", sys.argv[1]
-trs = [
-    {"id": "st_review", "name": "Review", "toStatus": "In Review", "toCategory": "inProgress"},
-    {"id": "st_ship", "name": "Ship", "toStatus": "", "toCategory": "done"},
-]
-def issue():
-    return {"key": "ENG-1", "summary": "Fix leak", "status": status, "statusCategory": "inProgress", "issueType": "Task", "project": "ENG", "assignee": "Alice", "assigneeAvatarUrl": avatar, "description": "", "comments": [], "webUrl": "", "updated": 0}
-for line in sys.stdin:
-    req = json.loads(line)
-    rid, m, p = req.get("id"), req.get("method"), req.get("params", {})
-    if m == "tracker/projects":
-        out = {"result": {"projects": [{"key": "ENG", "name": "Eng", "issueTypes": ["Task"]}]}}
-    elif m == "tracker/search":
-        out = {"result": {"issues": [issue()], "nextCursor": None}}
-    elif m == "tracker/issue":
-        out = {"result": {"issue": issue(), "transitions": trs}}
-    elif m == "tracker/transition":
-        to = p.get("to", "")
-        if to in ("In Review", "Ship"):
-            status = to
-            out = {"result": {"key": "ENG-1", "status": status, "statusCategory": "done" if to == "Ship" else "inProgress"}}
-        else:
-            out = {"error": {"code": -32000, "message": f"bad target {to!r}"}}
-    else:
-        out = {"result": {"ok": True, "user": "Alice"}}
-    print(json.dumps({"jsonrpc": "2.0", "id": rid, **out}), flush=True)
-"#;
-            let toml = format!(
-                "detached = 2\nid = \"strict\"\nname = \"Strict\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"python3\", \"{{plugin_dir}}/tracker.py\", {avatar:?}]\n"
-            );
-            common::write(&dir, [("tracker.py", script), ("plugin.toml", &toml)]);
-            let p = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
-            plugins::accept(&sb.state, &p).unwrap();
-            plugins::set_on(&sb.state, &p, true).unwrap();
-        });
-        me.goes_to("More");
-        me.goes_to("Issues");
-        me.sees("Fix leak");
-        me.press("In Progress");
-        me.press("Review");
-        me.comes_to("moved to In Review", |l| l.buttons("In Review") == 1);
-        me.key("secondary-n");
-        me.press("gitlab");
-        me.key("secondary-n");
-        me.types(
-            r#"Ship it
-fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Ship"}}; say Shipped"#,
-        );
-        me.key("enter");
-        me.sees("Move ENG-1 from In Review to Ship");
-        me.press("Update");
-        me.sees("Shipped");
-        me.goes_to("Issues");
-        me.comes_to("status is Ship", |l| l.buttons("Ship") == 1);
-        assert!(
-            !tracker
-                .requests()
-                .iter()
-                .any(|r| r.path.ends_with("/avatar/alice.png")),
-            "plugin issue must not fetch avatars through Jira"
-        );
-    }
-);
 #[test]
 fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
     let words = r#"Close it

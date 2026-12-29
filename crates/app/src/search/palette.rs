@@ -318,7 +318,7 @@ impl Palette {
         }
         if mode == Some(Mode::Tabs) {
             if previous != mode {
-                self.sel = crate::dock::focused_tabs(window, cx).1;
+                self.sel = crate::dock::tabs_at_hand(window, cx).1;
             }
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
@@ -359,7 +359,7 @@ impl Palette {
                 let recent = recent
                     .await
                     .into_iter()
-                    .filter(|l| only.as_ref().is_none_or(|rs| rs.contains(&l.repo)))
+                    .filter(|l| only.as_ref().is_none_or(|all| all.contains(&l.repo)))
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
@@ -373,9 +373,7 @@ impl Palette {
             (Some(Mode::File), [repo]) => {
                 format!("Files in {}", at_rev(w.name_of(repo), rev.as_deref()))
             }
-            (Some(Mode::File), _) if repo_scope.is_workspace() => {
-                "Files in all repositories".into()
-            }
+            (Some(Mode::File), _) if repo_scope.is_workspace() => "Files in all repos".into(),
             (Some(Mode::File), _) => format!("Files in {}", w.session_name()),
             (Some(Mode::Recent), _) => "Recent files".into(),
             (Some(Mode::Everywhere), _) => format!("Search in {}", w.session_name()),
@@ -652,8 +650,6 @@ impl Palette {
         }) = rows.into_iter().nth(sel)
         {
             self.attach_doc(hit, window, cx);
-        } else {
-            self.row_menu(window, cx);
         }
     }
 

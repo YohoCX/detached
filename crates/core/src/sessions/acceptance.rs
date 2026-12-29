@@ -19,6 +19,8 @@ mod publish;
 mod rebase;
 mod stray;
 
+pub use stray::has_work;
+
 pub use merge::Merge;
 use merge::{merge_preview, require_clean_target};
 

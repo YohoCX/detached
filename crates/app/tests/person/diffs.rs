@@ -453,3 +453,31 @@ everywhere!(
         }
     }
 );
+
+everywhere!(changes_show_a_worktree_and_keep_what_is_open, |place| {
+    let me = &mut Person::at(place, |sb| {
+        for name in ["api", "docs"] {
+            let (_, tree) = past::mission(sb, name);
+            std::fs::write(tree.join(format!("{name}.txt")), "new\n").unwrap();
+        }
+        let api = sb.path("repos/api");
+        let side = sb.path("side").display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "side", &side]);
+        std::fs::write(sb.path("side/loose.txt"), "loose\n").unwrap();
+    });
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.press("api.txt");
+    me.sees("Close api.txt");
+    me.goes_to("docs work");
+    me.sees_no("Close api.txt");
+    me.goes_to("api work");
+    me.sees("Close api.txt");
+
+    me.goes_to("Repositories");
+    me.press_by("api", "2 worktrees");
+    me.press("side");
+    me.press_tab("Changes");
+    me.sees("loose.txt");
+});

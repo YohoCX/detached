@@ -6,6 +6,7 @@ use kit::fuzzy;
 use kit::patterns::{Chooser, Line, group, level, line};
 
 use super::palette::{GROUPS, action_group, action_icon};
+use crate::actions::Action;
 use crate::{actions, keymap, settings, window};
 
 const SHEET: &str = "keymap.sheet";
@@ -15,11 +16,7 @@ pub(super) fn toggle(window: &mut Window, cx: &mut App) {
         return window::sink(window, cx);
     }
     let terminal = keymap::in_terminal(window, cx);
-    let all: Vec<_> = actions::all_in(Some(window), cx)
-        .into_iter()
-        .filter(|(a, _)| a.id != SHEET)
-        .map(|(a, off)| (a, off.is_none()))
-        .collect();
+    let all = actions::all_in(Some(window), cx);
     let keys = level("Keyboard shortcuts", "Find an action or its keys", {
         move |typed, cx| lines(typed.trim(), terminal, &all, cx)
     });
@@ -28,12 +25,13 @@ pub(super) fn toggle(window: &mut Window, cx: &mut App) {
     window::float(SHEET, chooser, window, cx);
 }
 
-fn lines(typed: &str, terminal: bool, actions: &[(actions::Action, bool)], cx: &App) -> Vec<Line> {
-    let all: Vec<_> = actions
-        .iter()
-        .map(|&(action, can)| {
+type Known = (Action, Option<&'static str>);
+
+fn lines(typed: &str, terminal: bool, all: &[Known], cx: &App) -> Vec<Line> {
+    let all: Vec<_> = (all.iter().filter(|(a, _)| a.id != SHEET))
+        .map(|(action, off)| {
             let keys = keymap::chords(action.id, terminal, cx).join("  ");
-            (action, can, keys)
+            (*action, off.is_none(), keys)
         })
         .filter(|(.., keys)| !keys.is_empty())
         .collect();

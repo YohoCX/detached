@@ -286,7 +286,7 @@ impl ChatView {
             }
             crate::dock::open_beside(doc.clone(), false, w, cx);
             if Workspace::get(cx).shown() == Some(&doc) {
-                let (tabs, active) = crate::dock::focused_tabs(w, cx);
+                let (tabs, active) = crate::dock::focused_tabs(cx);
                 if let Some((tab, _)) = tabs.get(active) {
                     crate::dock::select_tab(*tab, w, cx);
                 }
