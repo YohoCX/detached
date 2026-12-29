@@ -266,3 +266,28 @@ everywhere!(a_mission_whose_worktree_is_gone_is_finished, |place| {
     me.sees("Nothing needs you");
     me.sees_no("Retry payments");
 });
+
+everywhere!(two_missions_finished_at_once_are_both_finished, |place| {
+    let me = &mut Person::at(place, |sb| {
+        mission(sb, "api");
+        mission(sb, "web");
+    });
+    for name in ["api work", "web work"] {
+        me.goes_to(name);
+        me.sees("What should we work on");
+    }
+    let held = me.work_waits();
+    for name in ["web work", "api work"] {
+        me.goes_to(name);
+        me.orders("Finish the mission…");
+    }
+    drop(held);
+    for _ in 0..2 {
+        me.sees("This is still left:");
+        me.press("Finish");
+        me.sees_no("Finishing…");
+    }
+    me.goes_to("History");
+    me.sees("api work");
+    me.sees("web work");
+});
