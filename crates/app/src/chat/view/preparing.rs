@@ -32,18 +32,22 @@ impl ChatView {
             .map(|(i, entry)| self.outgoing_row(i, &entry, cx))
             .collect();
         let names = preparing.repos.join(", ");
-        let line =
-            match &preparing.error {
-                None => happened("chat.preparing", format!("Preparing {names}")),
-                Some(error) => happened(
-                    "chat.preparing",
-                    format!("Could not prepare {names}: {error}"),
-                )
-                .tone(Tone::Bad)
-                .action(button("chat.prepare", "Try again").on_click(cx.listener(
-                    |this, _, _, cx| crate::chat::command(&this.session, ChatAction::Prepare, cx),
-                ))),
-            };
+        let online = crate::chat::connected(self.session.read(cx), cx);
+        let line = match &preparing.error {
+            None => happened("chat.preparing", format!("Preparing {names}")),
+            Some(error) => happened(
+                "chat.preparing",
+                format!("Could not prepare {names}: {error}"),
+            )
+            .tone(Tone::Bad)
+            .action(
+                button("chat.prepare", "Try again")
+                    .grey((!online).then_some("The machine is not connected"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        crate::chat::command(&this.session, ChatAction::Prepare, cx)
+                    })),
+            ),
+        };
         let talk: Div = column().w_full().max_w(width::chat()).gap(space::LG);
         div()
             .id("chat.preparing.talk")

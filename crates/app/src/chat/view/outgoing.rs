@@ -315,17 +315,34 @@ impl ChatView {
             })
     }
 
-    /// Sends what is written; while the agent works it waits for its next turn, or goes `now`.
-    pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send_blocked(&self, cx: &App) -> Option<&'static str> {
         let chat = self.session.read(cx);
         if chat.terminal {
-            return;
+            Some("Opened in a terminal")
+        } else if !connected(chat, cx) {
+            Some("The machine is not connected")
+        } else if self.send_paused(cx) {
+            Some("Waiting for the previous message")
+        } else {
+            None
         }
-        if self.send_paused(cx) {
+    }
+
+    /// Sends what is written; while the agent works it waits for its next turn, or goes `now`.
+    pub(super) fn send(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.send_blocked(cx) {
+            let off = {
+                let chat = self.session.read(cx);
+                chat.terminal || !connected(chat, cx)
+            };
+            if off {
+                return kernel::activity::say(why, false, cx);
+            }
             // It goes once its machine has the one before it.
-            self.unsent = connected(chat, cx).then_some(now);
+            self.unsent = Some(now);
             return;
         }
+        let chat = self.session.read(cx);
         if chat.agent_missing(cx) {
             self.unsent = Some(now);
             // It may have come since it was last looked for.
@@ -382,6 +399,9 @@ impl ChatView {
     /// Gives a message to the agent at once, past what is written in the box. One that the chat
     /// does not take goes there.
     pub(super) fn give(&mut self, text: String, attached: Vec<Attached>, cx: &mut Context<Self>) {
+        if let Some(why) = self.send_blocked(cx) {
+            return kernel::activity::say(why, false, cx);
+        }
         let prompt = Prompt {
             text: text.clone(),
             parts: attached.iter().map(|a| a.part.clone()).collect(),
@@ -390,7 +410,7 @@ impl ChatView {
         let chat = self.session.read(cx);
         let taken = if !chat.is_mirror() {
             (self.session).update(cx, |chat, cx| chat.send(prompt.clone(), cx))
-        } else if route(chat.scope(), cx).is_some() {
+        } else {
             let draft = Draft {
                 text: text.into(),
                 attached,
@@ -398,8 +418,6 @@ impl ChatView {
             };
             self.hand_over(draft, prompt.clone(), true, cx);
             true
-        } else {
-            false
         };
         if !taken {
             (self.session).update(cx, |chat, cx| chat.give_to_box(prompt, cx));

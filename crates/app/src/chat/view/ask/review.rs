@@ -65,6 +65,21 @@ impl ChatView {
         &mut choices[q]
     }
 
+    pub(super) fn question_error(
+        &self,
+        key: &str,
+        q: usize,
+        question: &Question,
+        cx: &App,
+    ) -> Option<&'static str> {
+        let (input, _) = self.picked.get(key)?.get(q)?.other.as_ref()?;
+        let value = input.read(cx).value();
+        let trimmed = value.trim();
+        (!trimmed.is_empty())
+            .then(|| question.kind.invalid(trimmed))
+            .flatten()
+    }
+
     pub(super) fn answers(
         &self,
         key: &str,
@@ -92,7 +107,12 @@ impl ChatView {
                             .filter(|text| !text.is_empty()),
                     )
                     .collect();
-                (!labels.is_empty()).then(|| (question.question.clone(), labels.join(", ")))
+                let value = (!labels.is_empty()).then(|| labels.join(", "))?;
+                question
+                    .kind
+                    .invalid(&value)
+                    .is_none()
+                    .then(|| (question.question.clone(), value))
             })
             .collect()
     }

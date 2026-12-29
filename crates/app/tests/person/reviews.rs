@@ -479,3 +479,57 @@ everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
     me.sees_no("500");
     me.sees("README.md");
 });
+
+#[test]
+fn disabled_buttons_give_a_reason() {
+    let grey = |me: &mut Person, name: &str| {
+        me.comes_to(&format!("{name:?} is not grey with a reason"), |l| {
+            let found = l.called(name);
+            !found.is_empty()
+                && found.iter().all(|e| {
+                    e.disabled() == Some(true)
+                        && e.description().is_some_and(|d| {
+                            !d.is_empty() && d != "Start a Council on this repository"
+                        })
+                })
+        });
+    };
+
+    let empty = &mut Person::at(Place::Here, |_| ());
+    empty.key("secondary-shift-p");
+    empty.types("Council");
+    empty.key("enter");
+    empty.sees("Pick a repository.");
+    for name in ["Start", "Statistics of roles", "Refresh rounds"] {
+        grey(empty, name);
+    }
+
+    let (me, forge, seed) = &mut servers(Place::Here, |_| ());
+    me.goes_to("Repositories");
+    me.press("github");
+    me.press_tab("Worktrees");
+    grey(me, "New worktree");
+    me.press_field("Branch");
+    me.types("feat");
+    me.comes_to("New worktree did not enable", |l| {
+        l.called("New worktree")
+            .iter()
+            .any(|e| e.disabled() != Some(true))
+    });
+
+    lists(me);
+    me.press("github · #1");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select new line 3");
+    me.types("Name it well");
+    me.press("Add to review");
+    me.press("Overview");
+    me.goes_into("Review summary");
+    me.types("Two things");
+    seed.projects[1].mrs[0].state = MrState::Closed;
+    forge.reset(seed.clone());
+    me.press("Refresh");
+    me.sees("Closed");
+    grey(me, "Submit review");
+}

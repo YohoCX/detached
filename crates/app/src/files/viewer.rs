@@ -11,7 +11,7 @@ use gpui_kit::{
 use super::api::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
 use super::changes;
 use super::file::FileView;
-use crate::actions::{Registration, register};
+use crate::actions::{self, Registration};
 use crate::dock::{DocKind, ViewPosition};
 use crate::util::base_name;
 use kernel::calls::ScopeId;
@@ -36,19 +36,23 @@ pub struct Viewer {
     _actions: Vec<Registration>,
 }
 
+pub(super) const STAND_INS: [&str; 7] = [
+    "diff.next",
+    "diff.prev",
+    "editor.gotoLine",
+    "markdown.preview",
+    "file.save",
+    "file.edit",
+    "file.run",
+];
+
 impl Viewer {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let none = |_: &mut Window, _: &mut App| {};
-        let actions = vec![
-            // The views register their own; these keep the keys quiet when nothing takes them.
-            register(cx, "diff.next", none),
-            register(cx, "diff.prev", none),
-            register(cx, "editor.gotoLine", none),
-            crate::actions::register_when(cx, "markdown.preview", |_| false, none),
-            register(cx, "file.save", none),
-            crate::actions::register_when(cx, "file.edit", |_| false, none),
-            crate::actions::register_when(cx, "file.run", |_| false, none),
-        ];
+        // Views register their own; these keep keys quiet when nothing takes them.
+        let actions = STAND_INS
+            .into_iter()
+            .map(|id| actions::register_silent(cx, id))
+            .collect();
         Viewer {
             shown: None,
             read_only: false,

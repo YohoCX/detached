@@ -3,10 +3,10 @@
 use detached_core::backend::Question;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, IntoElement, ParentElement, SharedString, Styled, Window,
-    div,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::Answer;
+use kit::Tone;
 use kit::basis::{Icon, column, row, small};
 use kit::controls::{button, field};
 use kit::input::{InputEvent, InputState};
@@ -29,9 +29,10 @@ impl Choice {
 }
 
 impl ChatView {
-    fn has_answer(&self, id: &str, q: usize, cx: &App) -> bool {
+    fn has_answer(&self, id: &str, q: usize, question: &Question, cx: &App) -> bool {
         let choice = self.picked.get(id).and_then(|c| c.get(q));
         choice.is_some_and(|c| !c.is_empty(cx))
+            && self.question_error(id, q, question, cx).is_none()
     }
 
     pub(super) fn page(&self, id: &str, count: usize) -> usize {
@@ -43,13 +44,13 @@ impl ChatView {
     pub(super) fn next_question(
         &self,
         id: &str,
-        count: usize,
+        questions: &[Question],
         page: usize,
         cx: &App,
     ) -> Option<usize> {
-        (page + 1..count)
+        (page + 1..questions.len())
             .chain(0..page)
-            .find(|&q| !self.has_answer(id, q, cx))
+            .find(|&q| !self.has_answer(id, q, &questions[q], cx))
     }
 
     fn turn_to(&self, id: &str, page: usize) -> impl Fn(&mut App) + use<> {
@@ -86,18 +87,26 @@ impl ChatView {
         let card = card.children(self.question_choices((i, page), asked, question, online, cx));
         let input = self.picked.get(id).and_then(|c| c.get(page));
         let input = input.and_then(|c| c.other.as_ref());
+        let fault = self.question_error(id, page, question, cx);
         let card = match input {
-            Some((input, _)) => card.child(div().px(space::SM).pt(space::XS).child(field(
-                SharedString::from(format!("chat.other.input.{i}.{page}")),
-                input,
-                "Your answer",
-            ))),
+            Some((input, _)) => card.child(
+                column()
+                    .gap(space::XS)
+                    .px(space::SM)
+                    .pt(space::XS)
+                    .child(field(
+                        SharedString::from(format!("chat.other.input.{i}.{page}")),
+                        input,
+                        "Your answer",
+                    ))
+                    .children(fault.map(|why| small(why).tone(Tone::Bad).wraps())),
+            ),
             None => card,
         };
         if !online {
             return card;
         }
-        let next = self.next_question(id, count, page, cx);
+        let next = self.next_question(id, asked.questions, page, cx);
         let (me, ask) = (self.me.clone(), id.to_owned());
         let go = match next {
             Some(next) => {
@@ -120,9 +129,18 @@ impl ChatView {
                 })
                 .ok();
             });
-        let blank = next.is_none() && !self.has_answer(id, page, cx);
-        card.answer(go.main().grey(blank.then_some("Pick an answer first")))
-            .answer(skip)
+        let any_fault = asked
+            .questions
+            .iter()
+            .enumerate()
+            .find_map(|(q, qu)| self.question_error(id, q, qu, cx));
+        let off = match next {
+            Some(_) => fault,
+            None => any_fault.or_else(|| {
+                (!self.has_answer(id, page, question, cx)).then_some("Pick an answer first")
+            }),
+        };
+        card.answer(go.main().grey(off)).answer(skip)
     }
 
     fn question_tabs(&self, i: usize, asked: Asked<'_>, page: usize, cx: &App) -> AnyElement {
@@ -137,7 +155,7 @@ impl ChatView {
                 .shrinks(width::tag())
                 .toggles(q == page)
                 .on_click(move |_, _, cx| turn(cx));
-            match self.has_answer(asked.id, q, cx) {
+            match self.has_answer(asked.id, q, question, cx) {
                 true => tab.icon(Icon::Check),
                 false => tab,
             }
@@ -158,10 +176,10 @@ impl ChatView {
         online: bool,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let (id, count) = (asked.id, asked.questions.len());
+        let id = asked.id;
         let picked = self.picked.get(id).and_then(|c| c.get(q));
         let multi = question.multi;
-        let next = self.next_question(id, count, q, cx);
+        let next = self.next_question(id, asked.questions, q, cx);
         let options = question.options.iter().enumerate().map(|(o, option)| {
             let id_ = SharedString::from(format!("chat.option.{i}.{q}.{o}"));
             let line = choice(id_, option.label.clone())
@@ -284,9 +302,16 @@ impl ChatView {
         if choice.is_none_or(|c| c.typed(cx).is_none()) {
             return;
         }
-        let count = self.picked.get(id).map_or(0, Vec::len);
-        let questions = self.asked_questions(id, cx).map_or(count, |q| q.len());
-        match self.next_question(id, questions, q, cx) {
+        let Some(questions) = self.asked_questions(id, cx).map(<[Question]>::to_vec) else {
+            return;
+        };
+        if questions
+            .get(q)
+            .is_some_and(|question| self.question_error(id, q, question, cx).is_some())
+        {
+            return;
+        }
+        match self.next_question(id, &questions, q, cx) {
             Some(next) => {
                 self.pages.insert(id.to_owned(), next);
                 cx.notify();

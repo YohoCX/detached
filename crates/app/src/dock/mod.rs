@@ -740,9 +740,33 @@ pub(crate) fn with_active_repo(
     window: &mut Window,
     cx: &mut App,
 ) {
-    match (!repo_ambiguous(cx)).then(|| active_repo(cx)).flatten() {
+    with_repo(title, false, f, window, cx);
+}
+
+/// Like `with_active_repo`, skipping read-only repositories.
+pub(crate) fn with_active_writable_repo(
+    title: &'static str,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    with_repo(title, true, f, window, cx);
+}
+
+fn with_repo(
+    title: &'static str,
+    writes: bool,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let picked = (!repo_ambiguous(cx))
+        .then(|| active_repo(cx))
+        .flatten()
+        .filter(|repo| !(writes && Workspace::get(cx).is_read_only(repo)));
+    match picked {
         Some(repo) => f(repo, window, cx),
-        None => hooks::choose_checkout(title, Box::new(f), window, cx),
+        None => hooks::choose_checkout(title, writes, Box::new(f), window, cx),
     }
 }
 

@@ -410,3 +410,61 @@ everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
     let look = me.stands_still();
     assert!(look.answers("Clean containers"), "{}", look.describe());
 });
+
+everywhere!(
+    a_typed_question_keeps_an_invalid_answer_in_the_form,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::codex(sb);
+        });
+        me.goes_to("Home");
+        me.press("New chat");
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.goes_into("Message");
+        me.says("Check\nacp: elicit-types");
+        me.sees("Enable strict mode?");
+        me.press("In my own words");
+        me.types("maybe");
+        me.key("enter");
+        me.sees("Enable strict mode?");
+        me.sees_no("How many retries?");
+        me.press("Yes");
+        me.sees("How many retries?");
+        me.press("In my own words");
+        me.types("three");
+        me.key("enter");
+        me.sees("How many retries?");
+        me.sees_no("Sample rate?");
+        me.key("secondary-a");
+        me.types("3");
+        me.key("enter");
+        me.sees("Sample rate?");
+        me.press("In my own words");
+        me.types("NaN");
+        me.key("enter");
+        me.sees("Sample rate?");
+        me.sees_no("Any note?");
+        me.key("secondary-a");
+        me.types("0.5");
+        me.key("enter");
+        me.sees("Any note?");
+        me.press("In my own words");
+        me.types("ok");
+        me.press("Retries");
+        me.goes_into("Your answer");
+        me.key("secondary-a");
+        me.types("bad");
+        me.cannot("Send answer");
+        me.key("enter");
+        me.sees("How many retries?");
+        me.key("secondary-a");
+        me.types("3");
+        me.press("Send answer");
+        me.sees(
+            r#"elicit {"action":"accept","content":{"a_flag":true,"b_count":3,"c_rate":0.5,"d_note":"ok"}}"#,
+        );
+    }
+);

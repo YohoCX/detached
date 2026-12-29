@@ -50,7 +50,7 @@ pub(crate) struct TerminalBelow {
 }
 
 pub(crate) type CheckoutCallback = Box<dyn FnOnce(String, &mut Window, &mut App)>;
-pub(crate) type CheckoutPicker = fn(&'static str, CheckoutCallback, &mut Window, &mut App);
+pub(crate) type CheckoutPicker = fn(&'static str, bool, CheckoutCallback, &mut Window, &mut App);
 pub(crate) type NewTabBuilder = fn(Menu, PaneTarget, &mut App) -> Menu;
 pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
 pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
@@ -244,12 +244,13 @@ pub(super) fn catch_up_terminals(window: &mut Window, cx: &mut App) {
 
 pub(super) fn choose_checkout(
     title: &'static str,
+    writes: bool,
     f: CheckoutCallback,
     window: &mut Window,
     cx: &mut App,
 ) {
     if let Some(picker) = cx.try_global::<Hooks>().and_then(|h| h.checkout_picker) {
-        picker(title, f, window, cx);
+        picker(title, writes, f, window, cx);
     }
 }
 

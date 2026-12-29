@@ -197,3 +197,35 @@ fn a_shortcut_for_council_survives_startup_migration() {
         look.describe()
     );
 }
+
+#[test]
+fn disabled_shortcuts_do_not_run() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let docs = common::pushed(sb, "docs");
+        sb.commit(&docs, "README.md", "# Guide\n", "guide");
+        sb.git(&docs, &["push", "-q"]);
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"session.rename": "Ctrl+F12"}"#,
+        )
+        .unwrap();
+    });
+    me.sees("Nothing needs you");
+    me.key("ctrl-f12");
+    me.sees("Rename the mission: Unavailable in this view");
+    me.sees("Nothing needs you");
+    me.key("secondary-s");
+    me.stands_still();
+    me.sees_no("Save:");
+    me.sees_no("Save is not available");
+    me.goes_to("Repositories");
+    me.menu_of("docs");
+    me.press("Read only");
+    me.press("docs");
+    me.press_tab("Files");
+    me.press("README.md");
+    me.sees("Guide");
+    me.key("secondary-shift-e");
+    me.sees("Edit file: Unavailable in this view");
+    me.sees_no("# Guide");
+}

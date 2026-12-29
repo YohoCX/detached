@@ -188,7 +188,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             items: |menu, path, cx| path_items(menu, None, path, cx),
         },
     );
-    vec![
+    let mut regs: Vec<_> = viewer::STAND_INS
+        .into_iter()
+        .map(|id| actions::register_silent(cx, id))
+        .collect();
+    regs.extend([
         actions::register(cx, "panel.project", |w, cx| {
             show_tree(w, cx);
         }),
@@ -209,5 +213,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 }
             },
         ),
-    ]
+    ]);
+    regs
 }

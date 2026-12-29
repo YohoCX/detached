@@ -172,3 +172,80 @@ everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
         on.filter_map(|e| e.label()).eq(["docs"])
     });
 });
+
+#[test]
+fn read_only_and_empty_workspace_guards_hold_in_search_and_vcs() {
+    let empty = &mut Person::at(Place::Here, |_| ());
+    empty.key("secondary-shift-p");
+    empty.types("Log");
+    empty.sees("Unavailable in this view");
+    empty.key("secondary-a");
+    empty.types("Run pipeline");
+    empty.sees("Unavailable in this view");
+    empty.key("escape");
+
+    let me = &mut Person::at(Place::Here, |sb| {
+        for name in ["api", "docs"] {
+            let repo = common::pushed(sb, name);
+            sb.git(&repo, &["checkout", "-qb", &format!("{name}-next")]);
+            sb.commit(&repo, "next.txt", "next\n", "next");
+            sb.git(&repo, &["checkout", "-q", "main"]);
+        }
+    });
+    me.goes_to("Repositories");
+    me.menu_of("docs");
+    me.press("Read only");
+
+    me.key("secondary-shift-g");
+    me.sees("Sync");
+    me.sees_no("Move Jira card left");
+    me.sees_no("Move Jira card right");
+    me.key("escape");
+
+    me.taps_shift_twice();
+    me.types("next");
+    me.sees("api-next");
+    assert!(me.stands_still().called("docs-next").is_empty());
+    me.key("escape");
+
+    me.press("docs");
+    me.press_tab("Files");
+    me.press("README.md");
+    me.sees("Read only");
+    me.key("secondary-b");
+    me.sees("api-next");
+    me.sees_no("docs-next");
+    me.key("escape");
+
+    me.key("secondary-shift-p");
+    me.types("Prune remote branches");
+    me.key("enter");
+    me.sees("api: pruned stale remote branches");
+    me.sees_no("docs: pruned stale remote branches");
+
+    let docs_path = me.cx.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx)
+            .repos()
+            .iter()
+            .find(|r| r.name == "docs")
+            .unwrap()
+            .path
+            .clone()
+    });
+    me.cx.update(|_, cx| {
+        detached_app::repos::checkout(
+            cx,
+            &docs_path,
+            detached_core::types::CheckoutTarget::Local {
+                name: "docs-next".into(),
+            },
+        )
+        .detach();
+    });
+    me.comes_to_rest();
+    assert_eq!(
+        me.sb
+            .git(&me.sb.path("repos/docs"), &["branch", "--show-current"]),
+        "main"
+    );
+}

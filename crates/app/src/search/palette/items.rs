@@ -74,7 +74,14 @@ fn git_group(a: &Action) -> &'static str {
 }
 
 fn can_run(item: &Item) -> bool {
-    !matches!(item, Item::Action(_, Some(_)))
+    !matches!(
+        item,
+        Item::Action(_, Some(_))
+            | Item::DockApp {
+                disabled: Some(_),
+                ..
+            }
+    )
 }
 
 /// `items` under their names, in the order of `names`.
@@ -136,13 +143,22 @@ impl Palette {
 
     /// Those that can be done here, grouped, until something is typed; then the best first.
     fn action_rows(&self, query: &str, window: &Window, cx: &App) -> Vec<Row> {
+        let all: Vec<_> = all_actions(window, cx).collect();
         let mut items: Vec<_> = crate::panel::tools(cx)
             .into_iter()
-            .map(|tool| Item::DockApp {
-                title: tool.title,
-                name: tool.name,
-                icon: tool.icon,
-                action: tool.action,
+            .map(|tool| {
+                let disabled = tool.action.and_then(|id| {
+                    all.iter()
+                        .find(|(a, _)| a.id == id)
+                        .and_then(|(_, off)| *off)
+                });
+                Item::DockApp {
+                    title: tool.title,
+                    name: tool.name,
+                    icon: tool.icon,
+                    action: tool.action,
+                    disabled,
+                }
             })
             .collect();
         let tools: Vec<_> = (items.iter())
@@ -152,7 +168,7 @@ impl Palette {
             })
             .collect();
         items.extend(
-            all_actions(window, cx)
+            all.into_iter()
                 .filter(|(a, _)| !tools.contains(&a.id))
                 .map(|(a, off)| Item::Action(a, off)),
         );
@@ -328,7 +344,14 @@ impl Palette {
         if Workspace::get(cx).scope().id() != &self.scope {
             return;
         }
-        if matches!(&item, Item::Action(_, Some(_))) {
+        if matches!(
+            &item,
+            Item::Action(_, Some(_))
+                | Item::DockApp {
+                    disabled: Some(_),
+                    ..
+                }
+        ) {
             self.input.update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
             return;

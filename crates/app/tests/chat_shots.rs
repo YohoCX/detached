@@ -123,6 +123,7 @@ fn question(header: &str, question: &str, options: &[(&str, &str)]) -> Question 
         header: header.into(),
         multi: false,
         options: options.collect(),
+        kind: Default::default(),
     }
 }
 

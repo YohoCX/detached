@@ -58,11 +58,14 @@ impl FixCard {
                 .tip(settings::AGENTS_WORK)
                 .on_click(cx.listener(|v, _, _, cx| v.act(FixAction::Trust, cx)))
         });
+        let scope = self.scope.id().clone();
         let yourself = button("council.fix.yourself", "Fix it yourself")
             .quiet()
             .on_click(move |_, _, cx| {
-                let doc = Doc::File(at.clone());
-                Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+                if Workspace::get(cx).scope().id() == &scope {
+                    let doc = Doc::File(at.clone());
+                    Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+                }
             });
         mark.into_iter().chain([yourself]).collect()
     }
@@ -353,11 +356,14 @@ impl FixCard {
         let live =
             check.and_then(|c| live::find_in(self.scope.id(), cx, &self.repo, &c.task, &c.run));
         let open = open.filter(|_| check.is_some_and(|c| c.recorded) || live.is_some());
+        let scope = self.scope.id().clone();
         let open = open.map(|doc| {
             button("council.fix.open", "See the re-check")
                 .quiet()
                 .on_click(move |_, _, cx| {
-                    Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx));
+                    if Workspace::get(cx).scope().id() == &scope {
+                        Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx));
+                    }
                 })
         });
         let again = (subject.is_some() && settled).then(|| {

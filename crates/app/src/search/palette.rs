@@ -62,6 +62,7 @@ enum Item {
         name: &'static str,
         icon: kit::basis::Icon,
         action: Option<&'static str>,
+        disabled: Option<&'static str>,
     },
     Page {
         id: gpui_kit::SharedString,
@@ -468,6 +469,7 @@ impl Palette {
             Workspace::get(cx)
                 .session_repos()
                 .iter()
+                .filter(|r| !r.read_only)
                 .map(|r| r.path.clone())
                 .collect()
         } else {

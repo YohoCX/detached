@@ -234,14 +234,22 @@ impl MrPage {
             return vec![];
         };
         let blank = self.review.read(cx).value().trim().is_empty();
-        let ready = m.state == MrState::Open && !blank && pending.matches(m);
+        let why = if m.state != MrState::Open {
+            Some("The pull request is not open")
+        } else if !pending.matches(m) {
+            Some("These comments are on an earlier revision")
+        } else if blank {
+            Some("Write the review first")
+        } else {
+            None
+        };
         let words = match pending.attempted && !self.busy {
             true => "Send again",
             false => "Submit review",
         };
         let submit = button("mr.review.submit", words)
-            .disabled(self.busy || !ready)
-            .grey(blank.then_some("Write the review first"))
+            .busy(self.busy)
+            .grey(why)
             .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx)));
         let discard = button("mr.review.discard", "Discard review")
             .quiet()

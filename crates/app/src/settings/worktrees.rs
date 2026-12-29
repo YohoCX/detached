@@ -19,7 +19,7 @@ use kernel::resource::{self, Interest, On, Policy};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row};
-use kit::controls::{FieldState, button, field, tag};
+use kit::controls::{FieldEvent, FieldState, button, field, tag};
 use kit::patterns::{Setting, page_body, said, setting, settings};
 use kit::tokens::space;
 
@@ -47,15 +47,19 @@ pub fn tab(repo: &str, window: &mut Window, cx: &mut App) -> AnyView {
             move |scope, cx| scope.worktree_recipe(cx, repo.clone())
         },
     );
-    cx.new(|cx| Page {
-        recipe: Interest::view(recipe, cx),
-        scope,
-        repo,
-        branch: cx.new(|cx| FieldState::new(window, cx).placeholder("Branch")),
-        busy: false,
-        made: false,
-        error: None,
-        _workspace: Workspace::observe(cx, |_, cx| cx.notify()),
+    cx.new(|cx| {
+        let branch = cx.new(|cx| FieldState::new(window, cx).placeholder("Branch"));
+        let typed = cx.subscribe(&branch, |_, _, _: &FieldEvent, cx| cx.notify());
+        Page {
+            recipe: Interest::view(recipe, cx),
+            scope,
+            repo,
+            branch,
+            busy: false,
+            made: false,
+            error: None,
+            _subs: [Workspace::observe(cx, |_, cx| cx.notify()), typed],
+        }
     })
     .into()
 }
@@ -70,7 +74,7 @@ struct Page {
     made: bool,
     /// Why no worktree was made.
     error: Option<String>,
-    _workspace: Subscription,
+    _subs: [Subscription; 2],
 }
 
 impl Page {
@@ -125,6 +129,7 @@ impl Page {
                 super::open_repository_tab(&repo, "sharing", window, cx);
             })
         });
+        let blank = self.branch.read(cx).value().trim().is_empty();
         let branch = field("worktrees.branch", &self.branch, "Branch");
         let fault = self.error.clone();
         let fault = fault.map(|e| said("worktrees.error", e, Tone::Bad));
@@ -137,7 +142,8 @@ impl Page {
                     .child(
                         button("worktrees.create", "New worktree")
                             .main()
-                            .disabled(self.busy)
+                            .busy(self.busy)
+                            .grey(blank.then_some("Enter a branch name"))
                             .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
                     ),
             )

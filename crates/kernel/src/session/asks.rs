@@ -222,6 +222,12 @@ impl Session {
         {
             return Err(Error::Other("Answer each of the ask's questions.".into()));
         }
+        if let Some(why) = questions
+            .iter()
+            .find_map(|q| answers.get(&q.question).and_then(|a| q.kind.invalid(a)))
+        {
+            return Err(Error::Other(why.into()));
+        }
         let Some((reply, _)) = self.replies.remove(id) else {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
