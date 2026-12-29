@@ -15,6 +15,7 @@ pub(super) fn host_updates(scope: Scope, cx: &mut App) -> Entity<HostUpdates> {
     cx.new(|cx| {
         let mut host = HostUpdates {
             scope,
+            reachable: true,
             status: None,
             message: None,
             busy: false,
@@ -27,6 +28,7 @@ pub(super) fn host_updates(scope: Scope, cx: &mut App) -> Entity<HostUpdates> {
 
 pub(super) struct HostUpdates {
     scope: Scope,
+    reachable: bool,
     status: Option<(HostUpdateTarget, HostStatus)>,
     message: Option<(String, bool)>,
     busy: bool,
@@ -35,6 +37,28 @@ pub(super) struct HostUpdates {
 }
 
 impl HostUpdates {
+    pub(super) fn set_scope(&mut self, scope: Scope, reachable: bool, cx: &mut Context<Self>) {
+        let back = !self.reachable && reachable;
+        let stale = self
+            .status
+            .as_ref()
+            .is_some_and(|(target, _)| target.is_stale(&scope));
+        self.scope = scope;
+        self.reachable = reachable;
+        if stale {
+            self.status = None;
+        }
+        if (back || stale) && reachable && !self.busy && self.status.is_none() {
+            self.check(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.busy || self.message.is_some()
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
         self.status = None;
         self.message = None;
@@ -135,11 +159,14 @@ impl HostUpdates {
 impl HostUpdates {
     fn news(&self) -> Option<(String, bool)> {
         self.message.clone().or_else(|| {
-            let status = self.status.as_ref().map(|(_, s)| &s.offer);
+            let status = self.status.as_ref().map(|(_, s)| s);
             Some(match status {
-                Some(Ok(Some(v))) => (format!("Detached {v} is available"), false),
-                Some(Ok(None)) => ("No update available".into(), false),
-                Some(Err(error)) => (error.clone(), true),
+                Some(s) if !s.service => ("Update it on that machine".into(), false),
+                Some(s) => match &s.offer {
+                    Ok(Some(v)) => (format!("Detached {v} is available"), false),
+                    Ok(None) => ("No update available".into(), false),
+                    Err(error) => (error.clone(), true),
+                },
                 None if self.busy => ("Checking for updates…".into(), false),
                 None => return None,
             })
@@ -193,11 +220,14 @@ impl HostUpdates {
 impl Render for HostUpdates {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status.as_ref().map(|(_, s)| s);
+        let service = status.is_some_and(|s| s.service);
         let version = status.map_or("Detached".into(), |s| format!("Detached {}", s.version));
-        let offer = status.and_then(|s| s.offer.as_ref().ok()?.clone());
+        let offer = status
+            .filter(|s| s.service)
+            .and_then(|s| s.offer.as_ref().ok()?.clone());
         let ask = |id, label, action: HostAction| {
             button(id, label)
-                .disabled(self.busy)
+                .disabled(self.busy || !self.reachable)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.asks = Some(action.clone());
                     cx.notify();
@@ -212,7 +242,7 @@ impl Render for HostUpdates {
                 let install = HostAction::Install { version };
                 r.control(ask("settings.hostUpdate.install", "Update", install).main())
             })
-            .when(status.is_some(), |r| {
+            .when(service, |r| {
                 r.control(ask(
                     "settings.hostUpdate.restart",
                     "Restart",
@@ -221,7 +251,7 @@ impl Render for HostUpdates {
             })
             .control(
                 button("settings.hostUpdate.check", "Check now")
-                    .disabled(self.busy)
+                    .disabled(self.busy || !self.reachable)
                     .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
             );
         settings().child(row).children(self.question(cx))

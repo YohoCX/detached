@@ -51,10 +51,20 @@ impl Feed {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostStatus {
     pub version: String,
     pub offer: std::result::Result<Option<String>, String>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub service: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,10 +96,17 @@ fn offline_service() -> Error {
 pub(crate) fn host_status(cx: &App) -> impl FnOnce() -> Result<HostStatus> + Send + use<> {
     let update = Update::global(cx);
     let update = update.read(cx);
-    let feed = update.host.as_ref().map(|_| update.feed.clone());
+    let service = update.host.is_some();
+    let feed = update.feed.clone();
     let install = update.install.clone();
     move || {
-        let feed = feed.ok_or_else(offline_service)?;
+        if !service {
+            return Ok(HostStatus {
+                version: feed.version,
+                offer: Ok(None),
+                service: false,
+            });
+        }
         let deb = install == Some(Install::Deb);
         let found = match install {
             Some(_) => feed.check(deb).map_err(|e| e.to_string()),
@@ -102,6 +119,7 @@ pub(crate) fn host_status(cx: &App) -> impl FnOnce() -> Result<HostStatus> + Sen
         Ok(HostStatus {
             version: feed.version,
             offer,
+            service: true,
         })
     }
 }

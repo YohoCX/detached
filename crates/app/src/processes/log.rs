@@ -1,12 +1,11 @@
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::proc::{self as procs, Proc};
 use kernel::resource::Interest;
 use kit::Tone;
 use kit::basis::{Icon, column, row, tiny};
-use kit::code::log;
 use kit::controls::button;
 use kit::fmt::count;
 use kit::patterns::banner;
@@ -28,6 +27,7 @@ impl Processes {
             .then(|| self.repo.as_deref().zip(self.selected.as_deref()))
             .flatten()
             .and_then(|(repo, name)| procs::get_in(cx, self.scope.id(), repo, name));
+        let local_lines = watched.as_ref().map_or(0, |p| p.read(cx).log.len());
         match watched {
             Some(p) if self.watched_log.as_ref().map(|(id, _)| *id) != Some(p.entity_id()) => {
                 self.watched_log = Some((p.entity_id(), cx.observe(&p, |_, _, cx| cx.notify())));
@@ -57,8 +57,17 @@ impl Processes {
             .map(|(repo, name)| (self.scope.id().clone(), repo, name));
         if log_target != self.log_target {
             self.log_target = log_target;
-            self.log_scroll = UniformListScrollHandle::new();
+            self.log_list.reset();
         }
+        let line_count = if self.scope.id().is_local() {
+            local_lines
+        } else {
+            self.log
+                .as_ref()
+                .and_then(|(_, r)| r.read(cx).value.as_ref())
+                .map_or(0, Vec::len)
+        };
+        self.log_list.sync(line_count.min(SHOWN));
     }
 
     pub(super) fn process_log(
@@ -119,11 +128,13 @@ impl Processes {
             .when(line_count == 0 && !loading && failure.is_none(), |d| {
                 d.child(tiny("No process output yet.").dim())
             })
-            .when(line_count > SHOWN, |d| {
-                let earlier = line_count - SHOWN;
-                let earlier = count(earlier, "earlier line is", "earlier lines are");
-                let note = format!("Last {SHOWN} lines · {earlier} available");
-                let copy_btn = button("processes.log.older", "Copy available log")
+            .when(line_count > 0, |d| {
+                let note = (line_count > SHOWN).then(|| {
+                    let earlier = line_count - SHOWN;
+                    let earlier = count(earlier, "earlier line is", "earlier lines are");
+                    format!("Last {SHOWN} lines · {earlier} available")
+                });
+                let copy_btn = button("processes.log.copy", "Copy log")
                     .quiet()
                     .icon(Icon::Copy)
                     .on_click(move |_, _, cx| {
@@ -154,10 +165,14 @@ impl Processes {
                     });
                 d.child(
                     row()
-                        .flex_wrap()
                         .justify_between()
-                        .child(tiny(note).dim())
-                        .child(copy_btn),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .children(note.map(|n| tiny(n).dim())),
+                        )
+                        .child(div().flex_none().child(copy_btn)),
                 )
             })
             .when(shown_count > 0, |d| {
@@ -207,7 +222,7 @@ impl Processes {
                 .child(line)
         });
         let size = (count, widest);
-        let lines = log("processes.log.lines", size, &self.log_scroll, line, cx);
+        let lines = self.log_list.view("processes.log.lines", size, line, cx);
         // Fixed height keeps uniform_list from collapsing inside the scrolling page.
         let box_height = height::line() * count.clamp(1, MAX_VISIBLE_LINES) as f32 + space::SM * 2.;
         tracked("processes.log")

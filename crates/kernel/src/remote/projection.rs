@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use detached_core::error::Result;
@@ -33,6 +33,8 @@ pub(crate) struct Listing {
     pub(crate) repos: Vec<RepoInfo>,
     pub(crate) aliases: HashMap<String, String>,
     pub(crate) sessions: Vec<Workset>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub(crate) missing_excluded: HashSet<String>,
 }
 
 type Status = std::result::Result<RepoStatus, String>;
@@ -296,13 +298,7 @@ pub(super) fn apply(
                 }
             }
             if let Some(listing) = patch.listing.map(Arc::unwrap_or_clone) {
-                workspace.project(
-                    scope.clone(),
-                    listing.repos,
-                    listing.aliases,
-                    listing.sessions,
-                    cx,
-                );
+                workspace.project_listing(scope.clone(), listing, cx);
             }
             let mut statuses = HashMap::new();
             for (path, value) in patch.statuses {
