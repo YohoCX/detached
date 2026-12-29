@@ -544,3 +544,118 @@ fn end_chat_refuses_terminal_mode_and_stops_busy_agent_before_closing(cx: &mut T
             .is_some_and(|e| e.archived)
     });
 }
+
+#[gpui::test]
+fn cleared_folds_past_turns_using_cached_and_provider_commands(cx: &mut TestAppContext) {
+    use detached_core::adapters::CLAUDE;
+    use detached_core::backend::{StopReason, TurnConfig};
+
+    let dir = crate::boot(cx);
+    let repo = dir.path().display().to_string();
+    let clear = SlashCommand {
+        name: "clear".into(),
+        description: String::new(),
+        hint: String::new(),
+    };
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), repo.clone(), 0, vec![], cx));
+    let session = cx.update(|cx| Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx));
+    let past_items = vec![
+        Item::User("Earlier".into()),
+        Item::Text("Old answer".into()),
+        Item::PastTurn(TurnConfig::default()),
+        Item::User("/clear".into()),
+        Item::Text("Cleared".into()),
+        Item::PastTurn(TurnConfig::default()),
+        Item::User("After".into()),
+        Item::Text("New answer".into()),
+        Item::PastTurn(TurnConfig::default()),
+    ];
+    session.update(cx, |s, _| {
+        s.state = Run::Idle;
+        *s.items = past_items;
+        s.commands = None;
+    });
+    chat.update(cx, |c, cx| c.attach_worker(session.clone(), cx));
+    let cut = |cx: &TestAppContext| {
+        chat.read_with(cx, |c, cx| {
+            let feed: Vec<_> = c.feed(cx).collect();
+            c.cleared(&feed, cx)
+        })
+    };
+
+    assert_eq!(cut(cx), None);
+
+    // Provider commands cached in Preset allow folding a passive reopened session.
+    cx.read(|cx| {
+        Preset::save(crate::core(cx), |p| {
+            p.choices(CLAUDE.id).commands = Some(vec![clear.clone()]);
+        })
+    })
+    .unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| {
+        Preset::read(crate::settings::Settings::get(cx))
+            .providers
+            .get(CLAUDE.id)
+            .is_some_and(|c| c.commands.is_some())
+    });
+    assert_eq!(cut(cx), Some(3));
+
+    // A live session whose own list omits /clear does not fold even when Preset has it.
+    session.update(cx, |s, _| s.commands = Some(vec![]));
+    assert_eq!(cut(cx), None);
+
+    // Per-repo commands cached in ui_state fold a passive session even when Preset lacks /clear.
+    cx.read(|cx| {
+        Preset::save(crate::core(cx), |p| {
+            p.choices(CLAUDE.id).commands = Some(vec![]);
+        })
+    })
+    .unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| {
+        Preset::read(crate::settings::Settings::get(cx))
+            .providers
+            .get(CLAUDE.id)
+            .and_then(|c| c.commands.as_ref())
+            .is_some_and(Vec::is_empty)
+    });
+    session.update(cx, |s, _| s.commands = None);
+    assert_eq!(cut(cx), None);
+    let key = chat.read_with(cx, |c, _| c.command_key());
+    cx.update(|cx| {
+        let mut all = serde_json::Map::new();
+        all.insert(key, serde_json::to_value([&clear]).unwrap());
+        ui_state::set(COMMANDS, all, cx);
+    });
+    assert_eq!(cut(cx), Some(3));
+
+    // Live cancelled /clear does not fold; completed live /clear still folds.
+    session.update(cx, |s, _| {
+        s.commands = Some(vec![clear]);
+        *s.items = vec![
+            Item::User("Earlier".into()),
+            Item::Text("Old".into()),
+            Item::End {
+                stop: Some(StopReason::EndTurn),
+                ms: 0,
+                config: TurnConfig::default(),
+                record: None,
+            },
+            Item::User("/clear".into()),
+            Item::End {
+                stop: Some(StopReason::Cancelled),
+                ms: 0,
+                config: TurnConfig::default(),
+                record: None,
+            },
+        ];
+    });
+    assert_eq!(cut(cx), None);
+    session.update(cx, |s, _| {
+        if let Some(Item::End { stop, .. }) = s.items.last_mut() {
+            *stop = Some(StopReason::EndTurn);
+        }
+    });
+    assert_eq!(cut(cx), Some(3));
+}

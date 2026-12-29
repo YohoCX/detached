@@ -448,3 +448,126 @@ fn asks_reach_the_chat_in_the_order_they_came(cx: &mut TestAppContext) {
     let why = "docs is a read-only knowledge base repository.".into();
     assert_eq!(refused, Some(("barred", why)));
 }
+
+#[gpui::test]
+fn terminal_and_cancel_events_wait_for_in_flight_guard_checks(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    served(&f);
+    let mut spec = f.spec(Kind::Chat);
+    spec.guard = cx.update(|cx| guard::guard(&spec, &crate::host::Identity::owner(), cx));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut events = guard::guarded(
+        &spec,
+        Box::new(move |e| {
+            let tag = match e {
+                Event::Ask(ask, _) => format!("ask:{}", ask.tool.id),
+                Event::AskGone(id) => format!("gone:{id}"),
+                Event::Ended(..) => "ended".into(),
+                Event::Closed => "closed".into(),
+                Event::Exited(_) => "exited".into(),
+                _ => return,
+            };
+            _ = tx.send(tag);
+        }),
+    );
+    let ask = |id: &str| {
+        let tool = backend::Tool {
+            id: id.into(),
+            input: Some(json!({"command": "git push origin main"})),
+            ..Default::default()
+        };
+        Event::Ask(
+            Box::new(backend::Ask::action(tool, None)),
+            backend::Reply::new(|_| {}),
+        )
+    };
+    let end = || {
+        Event::Ended(
+            Ok(backend::Turn {
+                stop: backend::StopReason::EndTurn,
+                tokens: None,
+                cache_read: None,
+                cache_write: None,
+            }),
+            backend::TurnConfig::default(),
+        )
+    };
+    events(ask("a1"));
+    events(end());
+    events(ask("a2"));
+    events(Event::AskGone("a2".into()));
+    events(ask("a3"));
+    events(Event::Closed);
+    events(ask("a4"));
+    events(Event::Exited(backend::Exit {
+        code: Some(1),
+        stderr: String::new(),
+    }));
+    let got: Vec<_> = (0..8).map(|_| rx.recv().unwrap()).collect();
+    assert_eq!(
+        got,
+        [
+            "ask:a1", "ended", "ask:a2", "gone:a2", "ask:a3", "closed", "ask:a4", "exited"
+        ]
+    );
+
+    // Through a real Session: an Ended after a slow guard check leaves no zombie ask,
+    // while an idle session still accepts a background ask until AskGone clears it.
+    let s = chat(&f, Mode::Ask, cx);
+    s.update(cx, |s, _| s.state = State::Running);
+    let tx = cx.read(|cx| cx.global::<Sessions>().tx.clone());
+    let mut stream = guard::guarded(&spec, super::super::events::events(s.downgrade(), None, tx));
+    stream(ask("late"));
+    stream(end());
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    assert!(s.read_with(cx, |s, _| s.replies.is_empty()));
+    assert!(!cx.read(|cx| Waiting::get(cx).has_ask(s.entity_id())));
+    assert!(s.read_with(cx, |s, _| {
+        s.items.iter().any(|i| {
+            matches!(
+                i,
+                Item::Ask { tool, answer: Answer::Gone, .. } if tool.id == "late"
+            )
+        })
+    }));
+
+    stream(ask("bg"));
+    wait_until(cx, |cx| !s.read(cx).replies.is_empty());
+    assert!(cx.read(|cx| Waiting::get(cx).has_ask(s.entity_id())));
+    stream(Event::AskGone("bg".into()));
+    wait_until(cx, |cx| s.read(cx).replies.is_empty());
+    assert!(!cx.read(|cx| Waiting::get(cx).has_ask(s.entity_id())));
+}
+
+#[gpui::test]
+fn codex_server_request_resolved_clears_waiting_ask_before_turn_ends(cx: &mut TestAppContext) {
+    let f = boot_codex(cx);
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = Mode::Ask.as_str().into();
+    let s = open_spec(spec, None, cx);
+    s.update(cx, |s, cx| s.prompt("resolve-ask".into(), cx));
+    wait_until(cx, |cx| !s.read(cx).replies.is_empty());
+    assert!(cx.read(|cx| Waiting::get(cx).has_ask(s.entity_id())));
+
+    let home = f.core.data_dir.join("codex-home");
+    std::fs::write(home.join("resolve"), "").unwrap();
+    wait_until(cx, |cx| s.read(cx).replies.is_empty());
+    assert_eq!(state(&s, cx), State::Running);
+    assert!(!cx.read(|cx| Waiting::get(cx).has_ask(s.entity_id())));
+    assert!(s.read_with(cx, |s, _| {
+        s.items.iter().any(|i| {
+            matches!(
+                i,
+                Item::Ask {
+                    answer: Answer::Gone,
+                    ..
+                }
+            )
+        })
+    }));
+
+    std::fs::write(home.join("done"), "").unwrap();
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    assert_eq!(said(&s, 0, cx), "resolved");
+}

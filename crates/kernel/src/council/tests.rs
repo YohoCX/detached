@@ -2921,3 +2921,33 @@ fn dropped_verifiers_keep_tokens_and_runtime_notes_persist_on_replay(cx: &mut Te
         replay.notes
     );
 }
+
+#[gpui::test]
+fn a_prompt_failure_fails_the_participant_attempt_instead_of_stalling(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", &format!("fake: wait go;{}", done()));
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| {
+        p.read(cx).live.first().is_some_and(|l| {
+            l.prompted
+                && l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+        })
+    });
+    let session = p.read_with(cx, |p, _| p.live[0].session.clone().unwrap());
+    session.update(cx, |s, cx| {
+        s.state = crate::session::State::Idle;
+        s.fail("The prompt did not reach the agent: closed".into());
+        cx.notify();
+    });
+    wait_for(cx, LONG, |cx| p.read(cx).live[0].attempt == 2);
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    let s = ended(&p, cx);
+    assert_eq!(
+        (s.participants[0].status, s.participants[0].attempt),
+        (Status::Done, 2)
+    );
+}

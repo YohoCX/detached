@@ -64,7 +64,13 @@ pub(super) fn guarded(spec: &Spec, events: Events) -> Events {
             }));
         }
         e => {
-            if let Event::Update(Update::Tool(tool)) = &e {
+            if matches!(
+                e,
+                Event::Ended(..) | Event::Closed | Event::Exited(_) | Event::AskGone(_)
+            ) {
+                // Keep terminal and cancel events behind any ask check still running.
+                _ = last.take().map(JoinHandle::join);
+            } else if let Event::Update(Update::Tool(tool)) = &e {
                 note(&guard, &dir, tool);
             }
             send(&events, e);

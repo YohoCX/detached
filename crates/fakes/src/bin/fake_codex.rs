@@ -357,6 +357,31 @@ impl Fake {
                 "params":{"threadId": self.id, "turnId":self.turn, "itemId":run, "command":"echo ask",
                           "cwd":self.cwd, "availableDecisions":["accept","decline","cancel"]}
             })),
+            "resolve-ask" => {
+                send(json!({
+                    "id": "permission", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": self.id, "turnId": self.turn, "itemId": run,
+                        "command": "echo resolve", "cwd": self.cwd,
+                        "availableDecisions": ["accept", "decline", "cancel"]}
+                }));
+                let (home, thread, turn) = (self.home.clone(), self.id.clone(), self.turn.clone());
+                std::thread::spawn(move || {
+                    while !home.join("resolve").exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    send(json!({
+                        "method": "serverRequest/resolved",
+                        "params": {"threadId": thread, "requestId": "permission"}
+                    }));
+                    while !home.join("done").exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    let msg = json!({"type": "agentMessage", "id": "msg", "text": "resolved"});
+                    send(json!({"method": "item/completed", "params": {"item": msg}}));
+                    let done = json!({"id": turn, "status": "completed", "items": []});
+                    send(json!({"method": "turn/completed", "params": {"turn": done}}));
+                });
+            }
             s if s.starts_with("run ") => send(json!({
                 "id":"permission", "method":"item/commandExecution/requestApproval",
                 "params":{"threadId": self.id, "turnId":self.turn, "itemId":run, "command":&s[4..],

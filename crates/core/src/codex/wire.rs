@@ -202,7 +202,7 @@ pub(super) fn tool(v: &Value) -> Option<Tool> {
     Some(tool)
 }
 
-pub(super) fn ask(method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask> {
+pub(super) fn ask(id: &Value, method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask> {
     let (kind, title) = match method {
         "item/commandExecution/requestApproval" => (
             "execute",
@@ -258,9 +258,13 @@ pub(super) fn ask(method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask
             && p["additionalPermissions"].is_null()
             && decision(p, "accept")
     });
+    let tool_id = p["itemId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| id.to_string(), str::to_owned);
     Some(Ask {
         tool: Tool {
-            id: text(&p["itemId"]).into(),
+            id: tool_id,
             kind: Some(kind.into()),
             title: Some(title),
             input: Some(input),
