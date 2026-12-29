@@ -36,9 +36,10 @@ calls for failed jobs and their logs.
    Activity op on the serving kernel, then `Comparison` reads that checkout's history.
 5. Create and review writes publish `On::Mrs`, other edits `On::Pipelines`, across interested
    checkouts of the repo family.
-6. Approve uses the head SHA shown to the reviewer. GitLab line comments carry the base, start
-   and head of the displayed diff. GitHub lets the reviewer queue inline comments for that head
-   and submit them together. Queued comments survive closing and reopening the MR page.
+6. GitLab approve uses the head SHA shown and line comments carry the base, start and head of the
+   displayed diff. On GitHub, Submit review, Approve and Request changes all send one review with
+   its verdict, summary and waiting inline comments (on the comments' commit even after a push).
+   Queued comments survive closing and reopening the MR page and clear only after the server accepts.
 
 ## Gotchas
 

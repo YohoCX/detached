@@ -5,54 +5,55 @@
 ## One list of work that ends with the app
 
 Quit, last-window close, update restart, and local service restart disagreed on what ends with the app: running
-terminal commands and Git ops were killed silently, processes were listed once per window, idle chats and idle shell
-prompts triggered needless prompts, local Linux service updates skipped unsaved-file checks, and Quit with no open
-window exited without asking.
-Decided: `dock::closing::running` is the single list of local work that ends with the app. It collects non-quiet chats
-via `chat::tabs::live_in` (`is_live`: actively preparing or `!session.quiet()`, excluding workers), workers and
-councils, local defined processes once, local activity ops, and busy non-broker PTYs from `Ptys::ends_with_app`
-(excluding broker shells, idle prompts, and plugin pages). Quit with work or unsaved files and no window opens one
-through `ShellHost::show`. Local `HostUpdates` names `running` and gates through `dock::confirm_host_restart`, which
-checks unsaved files without calling `cx.quit()` so the service manager stops the app.
-Rejected: a live-work hook inside `terminal`, keeping `terminal::live`, or a new multi-exit abstraction.
-Rule: `dock::closing::running`, `chat::tabs::is_live`, `Ptys::ends_with_app`, `dock::closing::confirm_host_restart`.
+terminal commands, Git ops, and active installs were cut off silently, processes were listed once per window, idle
+chats and prompts triggered needless warnings, the update banner froze stale work, local Linux service updates skipped
+unsaved-file checks, and Quit with no open window exited without asking.
+Decided: `dock::closing::running` is the single list of local work that ends with the app: non-quiet chats via
+`chat::tabs::live_in` (`is_live`), workers, councils, local processes once, local activity ops, busy non-broker PTYs
+(`Ptys::ends_with_app`), and active installs (`Update::installing`). `settings::updates::Updates` observes these and
+reads `running` while drawing instead of freezing `self.warning`. Quit with work or unsaved files and no window opens
+one via `ShellHost::show`. Local `HostUpdates` gates through `dock::confirm_host_restart`.
+Rejected: a live-work hook in `terminal`, keeping `terminal::live`, or a new multi-exit abstraction.
+Rule: `dock::closing::running`, `chat::tabs::is_live`, `Ptys::ends_with_app`, `Update::installing`.
 Tests: `quitting_names_running_processes_once_and_asks_about_ops_and_terminals`,
-`an_update_names_a_running_terminal_command_and_not_an_idle_prompt`,
-`a_restart_names_only_chats_that_are_working`,
-`a_local_service_update_names_running_work_and_asks_about_unsaved_files`,
-`quitting_without_a_window_opens_one_when_work_is_running`.
+`an_update_names_a_running_terminal_command_and_not_an_idle_prompt`, `a_restart_names_only_chats_that_are_working`,
+`the_restart_warning_updates_as_live_work_ends`, `quitting_without_a_window_opens_one_when_work_is_running`,
+`quitting_while_installing_asks_and_an_undone_update_is_told_at_start`,
+`a_local_service_update_names_running_work_and_asks_about_unsaved_files`.
 
 To look at: `Activity.ops` names every running local op. Three tests in `crates/app/src/owner/tests.rs` now attach a
 running test session where they previously tested quit and background-keep with idle chats.
 
-## Updates stage first, check again, and relaunch last
+## Updates stage first, check again, clean stray files, and relaunch last
 
-While an update unpacked and verified, edits typed into discarded tabs, newly edited files, and agents started during
-the wait were silently dropped or cut off once the install finished.
-Decided: `Install::apply` stages the verified package; `Install::start_again` starts it right before `cx.quit()`.
-`dock::closing::confirm_restart` snapshots running work and approved discarded drafts before `run`, re-checks after
-`run` succeeds, and asks again only for what is new. Cancelling leaves edits intact and leaves the update staged for
-the next start. Before relaunching, discarded tabs finish and `save_drafts` plus `blocking::save` flush to disk.
-Rejected: unpacking and running a trial start automatically after download (larger lifecycle and rollback change).
-Rule: `Install::apply`, `Install::start_again`, `Update::start_again`, `dock::closing::confirm_restart`.
-Test: `work_and_edits_begun_during_an_update_are_asked_about`.
+Edits and agents started during install were lost; on Windows NSIS spawned early from fixed `%TEMP%` before quit hooks
+finished; interrupted macOS/Linux updates left `.detached-update-*` or `.new` files and rolled back silently.
+Decided: `Install::apply` stages the package (on Windows to unique `Detached-setup-*.exe` in `cache_dir`), and
+`Install::start_again` runs right before `cx.quit()` (on Windows via hidden PowerShell waiting on this PID so quit
+hooks finish before NSIS runs). `confirm_restart` re-checks live work and unsaved tabs after `apply` and flushes
+`save_drafts` plus `blocking::save` before relaunching. `update::clean_stale` removes old Windows setups and AppImage
+`.new` files at start; macOS `recover_and_clean` sweeps unjournaled `.detached-update-*` folders, and
+`mark_undone`/`take_undone` notifies the user after an undone swap.
+Rejected: automatic post-download trial starts or env-var rollback signals.
+Rule: `Install::apply`, `Install::start_again`, `update::clean_stale`, `mac::recover_and_clean`, `confirm_restart`.
+Tests: `work_and_edits_begun_during_an_update_are_asked_about`, `orphan_staging_dirs_are_removed_without_a_journal`,
+`windows_updates_stage_uniquely_in_cache_and_stale_files_are_cleaned`.
 
-To look at: if the user cancels the second prompt after `apply_ready` replaced the bundle on disk, `Update.state`
-stays `Installing` for the rest of that run while the installed update waits for the next launch.
+To look at: if PowerShell fails to spawn on Windows, `relaunch_windows` starts NSIS directly. If the user cancels the
+second prompt after `apply_ready`, `Update.state` stays `Installing` while `applied` prevents re-asking on quit. An
+undone swap back into an older build leaves `updates/.undone` until a newer build clears it.
 
 ## Deleting a workspace or disconnecting a machine checks all windows
 
-Deleting a workspace open in another window silently dropped unsaved edits, killed running agents, and closed homeless
-windows through bare `remove_window()`; disconnecting a remote machine silently dropped unsaved remote edits.
+Deleting a workspace open in another window dropped unsaved edits, killed running agents, and closed homeless windows
+via bare `remove_window()`; disconnecting a remote machine dropped unsaved remote edits.
 Decided: `dock::closing::confirm_leave` checks unsaved tabs across all windows for the target scopes first, holding
-discard until live work (`running_where`, using `chat::tabs::is_live`) is confirmed. Both
-`repos::places::sheets::delete` and `remote::api::remove_host` use it, and `shell::Event::Homeless` calls
-`dock::close_window`.
+discard until live work (`running_where`) is confirmed. Both `repos::places::sheets::delete` and
+`remote::api::remove_host` use it, and `shell::Event::Homeless` calls `dock::close_window`.
 Rejected: keeping the docked-terminal-only refusal in `repos::places::sheets`.
 Rule: `dock::closing::confirm_leave`, `dock::closing::running_where`, `chat::tabs::live_in`.
 Tests: `deleting_a_workspace_or_machine_asks_about_unsaved_files_and_live_work`,
-`places_of_other_machines_are_found_and_opened_by_keys`,
-`a_window_leaves_a_workspace_that_its_machine_no_longer_has`.
+`places_of_other_machines_are_found_and_opened_by_keys`, `a_window_leaves_a_workspace_that_its_machine_no_longer_has`.
 
 To look at: global plugin disable and remote past-chat bulk clear still skip other-window cleanup.
 
@@ -74,16 +75,15 @@ Over a slow link, prompts with pictures timed out in 5 s on the host and 12 s on
 box, and big workspace snapshots dropped every 12 s while buffered pages drained.
 Decided: `transfer_timeout(base, bytes)` beside `ACK_TIMEOUT` (at 64 KiB/s) extends deadlines for client call sends,
 paired host opening frames (capped at `MAX_FRAME`), and host snapshot acks; strangers still time out at 5 s. Client
-`greet` gives the first snapshot page `SILENCE` instead of `DIAL`. "Put back in the box" on an unconfirmed prompt
-checks the receipt and restores the draft and images when the host says it did not get or returned it.
-`Frame.invalidations` skips unknown variants from newer hosts on the same protocol.
+`greet` gives the first snapshot page `SILENCE` instead of `DIAL`. "Put back in the box" checks the receipt and restores
+the draft and images when the host did not receive or returned it. `Frame.invalidations` skips unknown variants.
 Rejected: chunking opening frames or changing the wire protocol; dropping transcripts from the first snapshot.
 Rule: `transfer_timeout`, `read_invalidations`, `ChatView::check_receipt`.
 Tests: `a_slow_link_carries_a_big_snapshot_and_a_large_prompt`, `a_slow_first_snapshot_page_gets_silence_not_dial`,
 `unknown_invalidations_from_a_newer_host_do_not_drop_the_link`,
 `a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks`.
 
-To look at: older 0.11.3 hosts keep a 5 s opening-frame limit; receipt-checked "Put back in the box" recovers drafts.
+To look at: older hosts keep a 5 s opening-frame limit; receipt-checked "Put back in the box" recovers drafts.
 
 ## Terminals survive background close and keep failed commands
 
@@ -126,7 +126,14 @@ were left unchanged.
 ## Small ones
 
 - `owner::watch_window_close` reads `Closing.stay` instead of `mem::take`, cleared in `Shell::new` via
-  `owner::clear_stay`, so popup ask windows do not quit headless runs; test
-  `keeping_work_in_the_background_survives_an_ask_window`.
-- Non-native window close button already wires through `kit::frame::set_cross` to `dock::closing::close_window`;
-  watched by `the_cross_the_app_draws_asks_as_the_one_of_the_system`.
+  `owner::clear_stay`, so ask popups do not quit headless runs (`keeping_work_in_the_background_survives_an_ask_window`).
+- Non-native close button routes via `kit::frame::set_cross` to `dock::closing::close_window`
+  (`the_cross_the_app_draws_asks_as_the_one_of_the_system`).
+- `plugins::retain_hosted` keeps hosted TUI PTYs alive in `State::Consent` for the same scope and id, matching
+  `View::sync` (`updating_a_hosted_plugin_keeps_its_tui_in_consent_until_approved_or_disabled`).
+- `branches::edits::wait_land` ignores prior `Run.results` on retry, watches `Remote`, and stops with a notice after
+  `SILENCE` without starting rebase (`wait_land_ignores_stale_failure_on_retry_and_stops_on_disconnect`).
+- Unix `git::runner::command` uses `os::detach_session` (`setsid`) for `Kind::Network` so SSH cannot prompt on
+  `/dev/tty` while preserving GUI sign-in and group kills (`network_git_runs_in_its_own_detached_session`).
+- `inbox::watch::watch_process` checks `Run::has_ready()`, replies at once without a pattern (watching exit only), and
+  GraphQL `Process.ready` is nullable (`watching_a_process_without_a_ready_pattern_says_so_at_once_and_watches_its_exit`).

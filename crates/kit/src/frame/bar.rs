@@ -193,11 +193,8 @@ impl RenderOnce for Bar {
         });
         let before = grab("bar.before", window, cx).test_support();
         let after = grab("bar.after", window, cx).test_support();
-        // Beside what stands in the middle only the empty places give way.
-        let full = self.middle.is_some();
         let left = row()
             .flex_1()
-            .when(full, |d| d.min_w_auto())
             .h_full()
             .children(lights)
             .children(self.lead)
@@ -276,9 +273,10 @@ fn buttons(window: &Window, cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{Modifiers, TestAppContext, div};
+    use gpui_kit::{Modifiers, TestAppContext, div, px, size};
 
     use super::*;
+    use crate::basis::small;
     use crate::stage::stage;
 
     #[test]
@@ -374,5 +372,39 @@ mod tests {
         cx.simulate_mouse_down(inside, left, Modifiers::none());
         cx.simulate_mouse_move(inside, None, Modifiers::none());
         cx.simulate_mouse_move(inside, Some(left), Modifiers::none());
+    }
+
+    #[gpui_kit::test]
+    fn a_long_lead_gives_way_before_the_middle_and_the_trail(cx: &mut TestAppContext) {
+        let long = "a very long title that must give way before the rest ".repeat(6);
+        let mut cx = stage(cx, move |_, _| {
+            let lead = div()
+                .id("lead")
+                .test_support()
+                .min_w_0()
+                .child(small(long.clone()));
+            let mid = div()
+                .id("mid")
+                .test_support()
+                .flex_none()
+                .w(px(200.))
+                .h(height::control());
+            let trail = div()
+                .id("trail")
+                .test_support()
+                .flex_none()
+                .w(px(120.))
+                .h(height::control());
+            let line = bar().on(Chrome::None).lead(lead).middle(mid).trail(trail);
+            div().size_full().child(line)
+        });
+        cx.simulate_resize(size(px(800.), px(200.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let at = |id: &'static str| w.find(id).bounds();
+            assert!(at("lead").right() <= at("mid").left());
+            assert!(at("mid").right() <= at("trail").left());
+            assert!(at("trail").right() <= at("bar").right());
+        });
     }
 }

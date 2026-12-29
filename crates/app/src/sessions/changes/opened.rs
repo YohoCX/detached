@@ -110,6 +110,9 @@ impl Changes {
             if let Some(at) = all.iter().position(|f| f.doc == *doc) {
                 return at.saturating_add_signed(by);
             }
+            if by == 0 {
+                return 0;
+            }
             let place = |repo: &str| self.repos.iter().position(|r| r.path == repo);
             let comes_after = |f: &ChangedFile| {
                 let repos = place(&f.doc.repo).cmp(&place(&doc.repo));

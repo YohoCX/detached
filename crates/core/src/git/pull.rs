@@ -201,17 +201,19 @@ pub fn pull(
         }
         let counts = ["rev-list", "--left-right", "--count", "HEAD...@{u}"];
         let counts = run(&env, repo, &counts, Kind::Read, Opts::default())?;
-        if counts.code != 0 {
-            let (remote, gone) = upstream_of(&env, repo, &branch)?;
-            if gone {
-                return Err(Error::Other("its branch is gone from the server".into()));
+        let text = match counts.ok() {
+            Ok(counts) => counts.text(),
+            Err(err) => {
+                let (remote, gone) = upstream_of(&env, repo, &branch)?;
+                if gone {
+                    return Err(Error::Other("its branch is gone from the server".into()));
+                }
+                if remote.is_none() {
+                    return Ok(PullResult::NoUpstream);
+                }
+                return Err(err);
             }
-            if remote.is_none() {
-                return Ok(PullResult::NoUpstream);
-            }
-            counts.ok()?;
-        }
-        let text = counts.text();
+        };
         let mut n = text
             .split_whitespace()
             .map(|s| s.parse::<u32>().unwrap_or(0));

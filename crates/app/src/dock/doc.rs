@@ -35,6 +35,10 @@ pub struct ViewPosition {
 /// What a document's tab does that differs by kind. It is given docs of its own kind, but for
 /// `replace`'s `new`, which may be any kind that shares the preview tab.
 pub trait DocKind {
+    /// Whether a saved tab still has what it needs when loaded again.
+    fn keeps(&self, _: &Doc, _: &App) -> bool {
+        true
+    }
     /// Built when the tab is first on screen; it may update `doc`, as a restored shell its id.
     fn view(&self, doc: &mut Doc, read_only: bool, window: &mut Window, cx: &mut App) -> AnyView;
     /// Like `view`, with the tab's own workspace scope.

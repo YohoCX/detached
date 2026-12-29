@@ -637,7 +637,7 @@ fn a_notice_opens_in_the_workspace_where_its_work_began() {
     let topic = of.unwrap();
     me.cx.update(|w, _| w.activate_window());
     me.press("Retry payments");
-    me.sees("1 file");
+    me.sees("2 files");
     me.press("What to do with the changes");
     me.press("Open merge request…");
     me.sees("New merge request");

@@ -182,7 +182,7 @@ pub(crate) fn checkouts(env: &Env, root: &Path) -> Vec<PathBuf> {
     };
     let mut extra = vec![];
     let mut add = |p: PathBuf| {
-        if p.is_dir() && seen.insert(crate::os::real(&p)) {
+        if p.join(".git").exists() && seen.insert(crate::os::real(&p)) {
             extra.push(p);
         }
     };

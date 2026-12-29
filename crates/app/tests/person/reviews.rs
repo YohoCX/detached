@@ -697,3 +697,109 @@ everywhere!(
         me.sees("The 50 changed last");
     }
 );
+
+everywhere!(
+    a_review_carries_its_verdict_and_comments_after_a_push,
+    |place| {
+        let (me, forge, seed) = &mut servers(place, |_| ());
+        lists(me);
+        me.press("github · #1");
+        let add_comment = |me: &mut Person, line: &str, words: &str| {
+            me.press("Changes");
+            me.press("README.md");
+            me.press(&format!("Select {line}"));
+            me.types(words);
+            me.press("Add to review");
+            me.press("Overview");
+        };
+        add_comment(me, "new line 3", "Name it well");
+        add_comment(me, "old line 6", "And this");
+        me.sees("Inline comments in this review (2)");
+        me.goes_into("Review summary");
+        me.types("Fix both");
+        forge.breaks(true);
+        me.press("Request changes");
+        me.sees("502");
+        me.sees("Inline comments in this review (2)");
+        me.sees("It may have arrived");
+        forge.breaks(false);
+        me.press("Send again");
+        me.sees_no("Inline comments in this review");
+        me.sees("Fix both");
+        me.sees("README.md:3");
+        let reviews = sent(forge, "/reviews");
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0]["event"], "REQUEST_CHANGES");
+        assert_eq!(reviews[0]["body"], "Fix both");
+        let on = |at: usize| {
+            let c = &reviews[0]["comments"][at];
+            (c["body"].clone(), c["line"].clone(), c["side"].clone())
+        };
+        assert_eq!(on(0), (json!("Name it well"), json!(3), json!("RIGHT")));
+        assert_eq!(on(1), (json!("And this"), json!(6), json!("LEFT")));
+
+        add_comment(me, "old line 5", "Minor nit");
+        me.sees("Inline comments in this review (1)");
+        let old_head = seed.projects[1].mrs[0].head_sha.clone();
+        let repo = me.sb.path("repos/github");
+        let new_head = me.sb.commit(&repo, "late.txt", "late\n", "Author push");
+        seed.projects[1].mrs[0].head_sha = new_head;
+        forge.reset(seed.clone());
+        me.press("Refresh");
+        me.sees("The pull request moved since these comments were written.");
+        me.goes_into("Review summary");
+        me.types("Looks good overall");
+        me.press("Approve");
+        me.sees_no("Inline comments in this review");
+        me.sees("Approved by");
+        me.sees("Looks good overall");
+        let reviews = sent(forge, "/reviews");
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0]["event"], "APPROVE");
+        assert_eq!(reviews[0]["commit_id"], old_head);
+        assert_eq!(reviews[0]["body"], "Looks good overall");
+        assert_eq!(reviews[0]["comments"][0]["body"], "Minor nit");
+    }
+);
+
+everywhere!(
+    mr_changes_filter_stays_when_files_shrink_and_clears_on_escape,
+    |place| {
+        let (me, forge, seed) = &mut servers(place, |_| ());
+        let old_head = seed.projects[0].mrs[0].head_sha.clone();
+        let repo = me.sb.path("repos/gitlab");
+        let extra: Vec<_> = (1..=14)
+            .map(|n| (format!("part_{n:02}.txt"), format!("part {n}\n")))
+            .collect();
+        common::write(&repo, extra);
+        me.sb.git(&repo, &["add", "-A"]);
+        me.sb.git(&repo, &["commit", "-qm", "Many files"]);
+        let many_head = me.sb.git(&repo, &["rev-parse", "HEAD"]);
+        seed.projects[0].mrs[0].head_sha = many_head;
+        forge.reset(seed.clone());
+
+        lists(me);
+        me.press("gitlab · !1");
+        me.press("Changes");
+        me.sees("part_01.txt");
+        me.press_field("Find a file");
+        me.types("zzz");
+        me.sees("No changed file has these words.");
+        me.key("escape");
+        me.sees("part_01.txt");
+        me.sees_no("No changed file has these words.");
+
+        me.press_field("Find a file");
+        me.types("part_01");
+        me.sees("part_01.txt");
+        me.sees_no("part_02.txt");
+        seed.projects[0].mrs[0].head_sha = old_head;
+        forge.reset(seed.clone());
+        me.press("Refresh");
+        me.sees("3 files");
+        me.sees("No changed file has these words.");
+        me.press_field("Find a file");
+        me.key("escape");
+        me.sees("README.md");
+    }
+);

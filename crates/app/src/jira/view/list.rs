@@ -163,17 +163,19 @@ impl JiraView {
         let page_len = page.issues.len() as u32;
         let next_cursor = page.next_cursor.clone();
         let has_prev = !self.page_history.is_empty();
-        let has_next = next_cursor.is_some();
+        let has_next = !page.issues.is_empty() && next_cursor.is_some();
         if !has_prev && !has_next {
             return None;
         }
-        let showing = match page.total {
-            Some(total) => format!(
+        let showing = match (page.issues.is_empty(), page.total) {
+            (true, Some(total)) => format!("0 of {total}"),
+            (true, None) => "0".into(),
+            (false, Some(total)) => format!(
                 "{}–{} of {total}",
                 self.page_offset + 1,
                 self.page_offset as usize + page.issues.len(),
             ),
-            None => format!(
+            (false, None) => format!(
                 "{}–{}",
                 self.page_offset + 1,
                 self.page_offset as usize + page.issues.len(),
@@ -206,6 +208,7 @@ impl JiraView {
                                                 this.page_offset = offset;
                                                 this.cursor = cur;
                                             }
+                                            (this.selected_key, this.detail) = (None, None);
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),
@@ -218,6 +221,7 @@ impl JiraView {
                                                 .push((this.page_offset, this.cursor.clone()));
                                             this.page_offset += page_len.max(1);
                                             this.cursor = next_cursor.clone();
+                                            (this.selected_key, this.detail) = (None, None);
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),
@@ -251,6 +255,7 @@ impl JiraView {
             }
             Ok(Some(pair)) => pair,
         };
+        let pager = self.render_pager(&page, cx);
         let selected = self.selected_key.as_deref();
         let count = page.issues.len();
         // Each row lies in the scroll itself, for the marked one to be brought into sight.
@@ -262,31 +267,25 @@ impl JiraView {
                 .when(i + 1 == count, |d| d.pb(space::SM))
                 .child(row)
         });
-        let Some(first) = rows.next() else {
-            let none = empty("No issues found").id("jira.none").into_any_element();
-            return match stale {
-                Some(err) => column()
-                    .flex_1()
-                    .w_full()
-                    .min_h_0()
-                    .gap_0()
-                    .child(stale_error("jira.list.stale", err))
-                    .child(none)
-                    .into_any_element(),
-                None => none,
-            };
+        let body = match rows.next() {
+            Some(first) => scroll("jira.list", first)
+                .track(&self.list_scroll)
+                .children(rows)
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(empty("No issues found").id("jira.none"))
+                .into_any_element(),
         };
-        let rows = scroll("jira.list", first)
-            .track(&self.list_scroll)
-            .children(rows);
-        let pager = self.render_pager(&page, cx);
         column()
             .flex_1()
             .w_full()
             .min_h_0()
             .gap_0()
             .children(stale.map(|e| stale_error("jira.list.stale", e)))
-            .child(rows)
+            .child(body)
             .children(pager)
             .into_any_element()
     }

@@ -160,6 +160,15 @@ fn command(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Co
         .stdin((opts.input.as_ref()).map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Detach network calls from any controlling terminal so ssh never prompts on /dev/tty;
+    // setsid also makes the child its own process-group leader for Cancel and silence timeouts.
+    #[cfg(unix)]
+    if kind == Kind::Network {
+        os::detach_session(&mut cmd);
+    } else {
+        os::group(&mut cmd);
+    }
+    #[cfg(not(unix))]
     os::group(&mut cmd);
     if kind == Kind::Read {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");

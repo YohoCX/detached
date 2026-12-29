@@ -157,6 +157,7 @@ pub struct Update {
     pub installed: Option<String>,
     cancel: Option<Cancel>,
     package: Option<TempPath>,
+    staged: Option<PathBuf>,
     applied: bool,
     host: Option<Arc<dyn HostInstaller>>,
     host_busy: bool,
@@ -168,7 +169,8 @@ impl Global for GlobalUpdate {}
 
 pub(crate) fn init(cx: &mut App) {
     // Not in the cache, which two Detached with folders of their own may share.
-    let dir = crate::core(cx).data_dir.join("updates");
+    let data_dir = crate::core(cx).data_dir.clone();
+    let dir = data_dir.join("updates");
     let update = cx.new(|_| Update {
         install: Install::current(),
         writable: true,
@@ -178,11 +180,25 @@ pub(crate) fn init(cx: &mut App) {
         installed: None,
         cancel: None,
         package: None,
+        staged: None,
         applied: false,
         host: None,
         host_busy: false,
     });
     cx.set_global(GlobalUpdate(update));
+    let undone = blocking::run(cx, move || update::take_undone(&data_dir));
+    crate::spawn(cx, async move |cx| {
+        if undone.await {
+            cx.update(|cx| {
+                crate::activity::say(
+                    "The last update did not finish, so the previous version started instead.",
+                    true,
+                    cx,
+                );
+            });
+        }
+    })
+    .detach();
 }
 
 /// Checks now and then daily, an offer or not.
@@ -205,6 +221,11 @@ impl Update {
     /// Whether this install can download and replace itself in place.
     pub fn can_update_in_place(&self) -> bool {
         self.writable && self.install.as_ref().is_some_and(|i| !i.packaged())
+    }
+
+    /// Whether an update package is being unpacked or verified right now.
+    pub fn installing(&self) -> bool {
+        self.state == State::Installing && !self.applied
     }
 
     /// Whether a check may start: not while one runs, nor from downloading to the restart.
@@ -427,13 +448,18 @@ impl Update {
         logger::info("update", "It is being installed");
         self.state = State::Installing;
         cx.notify();
-        let applied = blocking::run(cx, move || install.apply(&package));
+        let cache_dir = crate::core(cx).cache_dir.clone();
+        let applied = blocking::run(cx, move || install.apply(&package, &cache_dir));
         crate::spawn_entity_or(
             cx,
             || false,
             async move |this, cx| match applied.await {
-                Ok(()) => {
-                    this.update(cx, |u, _| u.applied = true).ok();
+                Ok(staged) => {
+                    this.update(cx, |u, _| {
+                        u.staged = staged;
+                        u.applied = true;
+                    })
+                    .ok();
                     true
                 }
                 Err(e) => {
@@ -455,7 +481,23 @@ impl Update {
             return Task::ready(Ok(()));
         };
         self.applied = false;
-        blocking::run(cx, move || install.start_again())
+        let staged = self.staged.take();
+        let started = blocking::run(cx, move || install.start_again(staged.as_deref()));
+        crate::spawn_entity_or(
+            cx,
+            || Ok(()),
+            async move |this, cx| {
+                let result = started.await;
+                if let Err(e) = &result {
+                    this.update(cx, |u, cx| {
+                        u.state = failed("The restart", e);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                result
+            },
+        )
     }
 }
 

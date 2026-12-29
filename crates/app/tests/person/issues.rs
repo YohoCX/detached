@@ -1029,3 +1029,44 @@ fn a_context_menu_on_the_board_blocks_board_shortcuts() {
         !sent(tracker, "/DET-102/transitions").is_empty()
     });
 }
+
+everywhere!(paging_keeps_prev_and_updates_detail, |place| {
+    let (me, tracker) = &mut issues(place, |seed| {
+        for n in 1..=105 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Small thing {n}."));
+            more.updated = "2026-11-15T14:00:00.000+0000".into();
+            if n >= 45 {
+                more.description_adf = json!({
+                    "version": 1,
+                    "type": "doc",
+                    "content": [{
+                        "type": "paragraph",
+                        "content": [{ "type": "text", "text": "On the second page." }]
+                    }]
+                });
+            }
+            seed.issues.push(more);
+        }
+    });
+    me.sees("Raise timeout");
+    me.press("Next");
+    me.sees("On the second page.");
+    me.sees_no("Raise timeout");
+
+    tracker.seed_jira(JiraSeed::sample());
+    me.press("Next");
+    me.sees("No issues found");
+    me.sees_no("On the second page.");
+    me.press("Prev");
+    me.sees("On the second page.");
+    me.press("Prev");
+    me.sees("Fix login timeout");
+    me.sees("Raise timeout");
+
+    me.goes_into("Search by words, key or JQL");
+    me.types("det-101");
+    me.key("enter");
+    me.sees("Fix login timeout");
+    me.sees_no("Add keyboard shortcut");
+});

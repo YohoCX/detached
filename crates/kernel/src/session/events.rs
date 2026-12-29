@@ -118,7 +118,7 @@ type RepoChanges = (std::result::Result<Option<TurnDiff>, Error>, String);
 
 fn turn_changes(core: &AppState, repo: &str, start: String) -> Result<Option<TurnDiff>, Error> {
     git::if_present(Path::new(repo), || {
-        let end = api::snapshot(core, repo)?;
+        let end = api::snapshot_after(core, repo, &start)?;
         let (mut files, mut lines, mut needs) = (vec![], None, vec![]);
         if end != start {
             let from = Side::Rev { rev: start.clone() };
@@ -508,10 +508,12 @@ impl Session {
                     lines,
                     needs,
                 })) => {
-                    crate::invalidate::status_in(cx, &self.workspace, &repo).detach();
                     ends.push((repo.clone(), end.clone()));
                     if self.who.can.contains(&"report_step") && repo == self.spec.repo {
                         self.step_tree = Some(end.clone());
+                    }
+                    if end != start {
+                        crate::invalidate::status_in(cx, &self.workspace, &repo).detach();
                     }
                     if !files.is_empty() {
                         let at = self

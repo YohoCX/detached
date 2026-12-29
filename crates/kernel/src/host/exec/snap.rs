@@ -186,7 +186,7 @@ pub struct ProcSnap {
     pub agents: Agents,
     pub state: &'static str,
     pub exit: Option<i32>,
-    pub ready: bool,
+    pub ready: Option<bool>,
     /// Why not, where its owner closed it to agents.
     pub log: Result<Vec<String>, String>,
 }

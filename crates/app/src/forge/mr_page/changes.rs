@@ -6,13 +6,14 @@ use std::rc::Rc;
 use detached_core::types::{self, FileChange, Hunk, MrAction, MrState, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use kernel::calls::{ForgeRead, ForgeView, MrComparison};
-use kit::basis::{Icon, column, row as line, small, tiny};
+use kit::basis::{Icon, column, filter_keys, row as line, small, tiny};
 use kit::controls::{button, search, tip};
 use kit::diff::{Line, Side as Half};
+use kit::patterns::empty;
 use kit::tokens::{ICON_SMALL, height, space};
 
 use super::super::mr::{is_gitlab, links};
@@ -189,6 +190,21 @@ impl MrPage {
         found.into_iter().map(|hit| hit.item).collect()
     }
 
+    pub(super) fn pick_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Refs::Ready(r) = &self.refs else {
+            return;
+        };
+        let shown = self.found(r, cx);
+        let kept = self
+            .file
+            .as_ref()
+            .is_some_and(|f| shown.iter().any(|x| x.path == f.path));
+        if !kept && let Some(first) = shown.first().copied().cloned() {
+            self.pick(first, cx);
+        }
+        window.focus(&self.list, cx);
+    }
+
     pub(super) fn changes(&self, r: &MrComparison, cx: &mut Context<Self>) -> AnyElement {
         if r.files.is_empty() {
             return words("mr.no_files", "It changes no files.");
@@ -241,11 +257,15 @@ impl MrPage {
             .justify_between()
             .child(small(head).dim())
             .children(review);
-        let find = (r.files.len() > MANY).then(|| {
+        let looks = !self.find.read(cx).value().is_empty();
+        let find = (looks || r.files.len() > MANY).then(|| {
             let find = search("mr.find", &self.find, files::FIND, cx);
             div().p(space::XS).child(find)
         });
-        let head = column().gap_0().child(head).children(find);
+        let none = shown
+            .is_empty()
+            .then(|| empty("No changed file has these words.").id("mr.files_none"));
+        let head = column().gap_0().child(head).children(find).children(none);
         let at = (self.file.as_ref())
             .and_then(|f| shown.iter().position(|x| x.path == f.path))
             .unwrap_or(0);
@@ -258,7 +278,13 @@ impl MrPage {
         };
         let diff = div().id("mr.diff").size_full().min_w_0();
         let diff = diff.children(self.diff.clone());
-        self.beside("mr.files", (head, rows.collect()), (at, go), diff, cx)
+        let body = self.beside("mr.files", (head, rows.collect()), (at, go), diff, cx);
+        filter_keys(
+            div().size_full().min_h_0().min_w_0().child(body),
+            &self.find,
+            &self.list,
+        )
+        .into_any_element()
     }
 }
 
