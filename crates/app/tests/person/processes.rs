@@ -540,7 +540,7 @@ everywhere!(
     a_process_log_opens_at_the_end_and_copies_short_output,
     |place| {
         let many = if cfg!(windows) {
-            "for /L %i in (1,1,30) do @echo line-%i"
+            "for /L %%i in (1,1,30) do @echo line-%%i"
         } else {
             "i=1; while [ $i -le 30 ]; do echo line-$i; i=$((i+1)); done"
         };
