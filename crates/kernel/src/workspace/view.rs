@@ -96,10 +96,14 @@ impl<'a> View<'a> {
             .map_or(&[], |source| &source.sessions)
     }
 
-    pub(crate) fn sessions_on(
-        self,
-        scope: &ScopeId,
-    ) -> impl Iterator<Item = (&'a ScopeId, &'a Workset)> {
+    pub fn scopes_on(self, scope: &ScopeId) -> impl Iterator<Item = &'a ScopeId> {
+        self.sources
+            .0
+            .keys()
+            .filter(move |id| id.machine == scope.machine)
+    }
+
+    pub fn sessions_on(self, scope: &ScopeId) -> impl Iterator<Item = (&'a ScopeId, &'a Workset)> {
         self.sources
             .0
             .iter()

@@ -255,6 +255,8 @@ impl Remote {
             if state == LinkState::Online {
                 let away = self.scope.away().to_string();
                 Activity::global(cx).update(cx, |a, cx| a.no_longer(&away, cx));
+            } else if let Some(devices) = &mut self.devices {
+                devices.online.clear();
             }
             self.state = state;
             cx.notify();

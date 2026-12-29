@@ -1979,3 +1979,36 @@ fn streaming_chat_chunks_do_not_recapture_unchanged_subsystems(cx: &mut TestAppC
         )
     });
 }
+
+#[gpui::test]
+fn disconnecting_clears_online_devices_while_keeping_paired_list(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let mut snap = snapshot("ok", 1, REPO);
+    snap.rest = Arc::new(Rest {
+        devices: Some(devices::Devices {
+            enabled: true,
+            revision: 1,
+            paired: [("peer-1".into(), "Laptop".into())].into(),
+            pending: vec![],
+            last_seen: [("peer-1".into(), 100)].into(),
+            online: ["peer-1".into()].into(),
+        }),
+        ..Rest::default()
+    });
+    foreground.block_test(welcome(&mut feed, &ticket("boot-a", 1), snap));
+    cx.read(|cx| {
+        let d = remote.read(cx).devices().unwrap();
+        assert!(d.online.contains("peer-1"));
+    });
+    drop(feed);
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Reconnecting);
+    cx.read(|cx| {
+        let d = remote.read(cx).devices().unwrap();
+        assert!(d.online.is_empty(), "stale online devices: {:?}", d.online);
+        assert_eq!(d.paired.get("peer-1").map(String::as_str), Some("Laptop"));
+        assert_eq!(d.last_seen.get("peer-1"), Some(&100));
+    });
+}

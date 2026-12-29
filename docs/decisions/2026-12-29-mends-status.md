@@ -97,6 +97,24 @@ cached Installed agents view on close, which would lose unsaved CLI path edits.
 To look at: auth failures are matched from error text in `Agents::note_turn`, so an unfamiliar provider message could
 miss a rescan until the next focus or periodic scan.
 
+## Machine reach, hand-run checks, and unpushed branches
+
+Offline hosts kept "Connected now" on devices, paused hosts offered new pairing, incompatible hosts offered retry,
+hand-started `check` runs saved no verdict, and never-pushed branches folded into "up to date".
+
+- `reach` (`app/src/remote/machines.rs`) matches `LinkState` whole (`Off` -> retry, `Revoked`/`Unknown` -> pair,
+  `Incompatible` -> Updates, `Gone` -> none); `Remote::set_state` clears `devices.online` off `Online`.
+- `processes::start_check` (`core/src/processes/check.rs`) streams `check` on a PTY while writing `latest.json`
+  under the gate lock; `kernel::proc` routes `check` there and calls `invalidate::checked` on unstopped exit.
+- `RepoStatus::unpushed` (`serde(default)`) marks untracked branches with commits not on `--remotes` when a remote
+  exists; `remote_stand` (`app/src/repos/status.rs`) drives `stands` and `checkouts::step`.
+- Rejected: duplicating `gate::run_check`'s blocking loop in `proc`, or nagging repos without any remote.
+- Tests: `starting_check_records_gate_verdict_and_stopping_keeps_previous_one`,
+  `every_link_state_maps_to_its_own_reach_and_offline_host_never_says_connected_now`,
+  `unpushed_marks_untracked_branch_with_remote_commits_only`.
+
+To look at: `has_remote` skips `includeIf` remotes; `shell/remote_state.rs` still offers retry on version mismatch.
+
 ## Small ones
 
 - GitLab `locked` merge requests now map to `MrState::Open` with a `"being merged"` hold instead of `MrState::Closed`,
@@ -109,6 +127,13 @@ miss a rescan until the next focus or periodic scan.
   can be renewed (`kernel/src/agents.rs`).
 - Missing CLI and adapter errors in `crates/acp/src/lib.rs` now name "Installed agents in Settings" instead of
   "the Agents page".
+- Checks tab and Mission tab badges include local repository checks (`Failed`, `Broken`, `NotAccepted`) via
+  `checks::own_badges` (`app/src/sessions/checks.rs`; `allowed_to_fail_job_warns_and_own_check_failure_badges_tabs`).
+- `allow_failure` failed CI jobs move to a warning bucket in `checks::bucket` instead of counting as failures.
+- Multi-branch missions headline "Waits before merge" when held (`card::headline_for`;
+  `held_multi_branch_mission_never_headlines_ready_to_merge`).
+- `machines::work_on` counts repos and missions across all workspaces on the machine, `shut_out` finishes via
+  `kernel::spawn` and `crate::tell`, and `Command::List` no longer wipes `fault` on `Ok`.
 
 To look at: the GitLab merge call still uses the shared 10 s HTTP timeout; a slow merge can still error on the write
 even though the MR is no longer stuck as `Closed` afterwards.

@@ -1019,3 +1019,71 @@ everywhere!(
         me.sees("Ready to ship");
     }
 );
+
+everywhere!(
+    allowed_to_fail_job_warns_and_own_check_failure_badges_tabs,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = common::mission::topic(sb, &["api"]);
+            common::mark_trusted(sb, &topic.repos[0]);
+            topic.open_mr(
+                sb,
+                0,
+                142,
+                &[("lint", Status::Success), ("optional", Status::Failed)],
+            );
+            topic.seed.projects[0].pipelines[0].status = Status::Success;
+            topic.forge.reset(topic.seed.clone());
+            topic.forge.set_allow_failure("group/api", 14201, true);
+            let def = detached_core::processes::Definition {
+                name: detached_core::processes::gate::NAME.into(),
+                command: "echo own-check-boom && exit 1".into(),
+                agents: detached_core::processes::Agents::Start,
+                ..Default::default()
+            };
+            detached_core::processes::save(&sb.state, &topic.repos[0], &def).unwrap();
+            of = Some(topic);
+        });
+        let _topic = of;
+        me.goes_to("Retry payments");
+        me.shows_the_panel();
+        me.press_tab("Mission");
+        me.sees("Checks passed, ready to merge");
+        me.sees("1 not run, 1 passed");
+        let look = me.stands_still();
+        assert_eq!(look.times("1 failed"), 0, "{}", look.describe());
+        assert!(
+            !look.says("Repository's check: failed"),
+            "{}",
+            look.describe()
+        );
+
+        me.press("Add a tool");
+        me.press_item("Checks");
+        me.sees("allowed to fail");
+        assert!(!me.stands_still().says("Repository's check: failed"));
+
+        me.press_tab("Mission");
+        me.press("Run all");
+        me.sees("1 failed, 1 passed");
+        me.comes_to(
+            "Mission and Checks tabs show local check failure badge",
+            |look| {
+                ["Mission", "Checks"].into_iter().all(|name| {
+                    let tab = look
+                        .things
+                        .iter()
+                        .find(|e| e.role() == Some(gpui_kit::Role::Tab) && e.label() == Some(name));
+                    tab.is_some_and(|tab| {
+                        look.things.iter().any(|e| {
+                            e.visible()
+                                && e.path().starts_with(tab.path())
+                                && e.label() == Some("Repository's check: failed")
+                        })
+                    })
+                })
+            },
+        );
+    }
+);

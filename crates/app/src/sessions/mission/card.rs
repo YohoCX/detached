@@ -71,13 +71,18 @@ impl Mission {
                 .child(small(words).strong())
                 .on_click(move |_, w, cx| forge::show_mr(cx, w, repo.clone(), n))
         });
+        let bg = if c.grounded { c.hov } else { c.code };
+        let held = self.held(next, cx);
+        let head = self.headline(next, held.as_deref(), cx);
+        let held = head.as_ref().and_then(|_| held);
+        let tone = match held {
+            Some(_) => Tone::Waits,
+            None => next.act.tone(),
+        };
         let icon = div()
             .flex_none()
-            .text_color(next.act.tone().color(cx))
+            .text_color(tone.color(cx))
             .child(Icon::Mr.into_element());
-        let bg = if c.grounded { c.hov } else { c.code };
-        let head = self.headline(next, cx);
-        let held = head.as_ref().and_then(|_| self.held(next, cx));
         let told = match held {
             Some(why) => format!("{}. {why}", next.words).into(),
             None => next.words.clone(),
@@ -118,17 +123,13 @@ impl Mission {
     }
 
     /// What finished work waits for, over the words about its files.
-    fn headline(&self, next: &Next, cx: &App) -> Option<String> {
+    fn headline(&self, next: &Next, held: Option<&str>, cx: &App) -> Option<String> {
         let facts = self.facts.read(cx);
         let mut of = next.of.iter().map(|&i| &facts.repos[i]);
         if state(cx) != MissionState::Ready || of.any(|repo| repo.mr(cx).is_some()) {
             return None;
         }
-        (next.act == Act::Ready).then(|| match (self.goes_to(next, cx), self.held(next, cx)) {
-            (Some(branch), Some(_)) => format!("Waits for {branch}"),
-            (Some(branch), None) => format!("Ready to merge into {branch}"),
-            (None, _) => "Ready to merge".into(),
-        })
+        (next.act == Act::Ready).then(|| headline_for(self.goes_to(next, cx).as_deref(), held))
     }
 
     fn act(&self, next: &Next, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -214,6 +215,15 @@ impl Mission {
         window.defer(cx, move |window, cx| {
             forge::create_mrs_for(repos, window, cx);
         });
+    }
+}
+
+fn headline_for(goes_to: Option<&str>, held: Option<&str>) -> String {
+    match (goes_to, held) {
+        (Some(branch), Some(_)) => format!("Waits for {branch}"),
+        (None, Some(_)) => "Waits before merge".into(),
+        (Some(branch), None) => format!("Ready to merge into {branch}"),
+        (None, None) => "Ready to merge".into(),
     }
 }
 
@@ -330,4 +340,23 @@ pub(super) fn git(view: Entity<Mission>) -> impl IntoElement {
             .line()
             .item(all)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::headline_for;
+
+    #[test]
+    fn held_multi_branch_mission_never_headlines_ready_to_merge() {
+        assert_eq!(headline_for(Some("main"), None), "Ready to merge into main");
+        assert_eq!(
+            headline_for(Some("main"), Some("main has uncommitted changes")),
+            "Waits for main"
+        );
+        assert_eq!(headline_for(None, None), "Ready to merge");
+        assert_eq!(
+            headline_for(None, Some("main has uncommitted changes")),
+            "Waits before merge"
+        );
+    }
 }
