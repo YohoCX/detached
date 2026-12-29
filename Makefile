@@ -13,7 +13,7 @@ check:
 	cargo clippy $(WORKSPACE) --all-targets -- -D warnings
 # The product as shipped: no tests, no test-only features.
 	cargo clippy $(WORKSPACE) -- -D warnings
-	$(call TESTS,$(WORKSPACE) --no-fail-fast)
+	$(call TESTS,$(WORKSPACE) $(TARGETS) --no-fail-fast)
 
 structure:
 	bash ./scripts/ratchet.sh
