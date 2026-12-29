@@ -3,7 +3,7 @@
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Task, Window};
 use kernel::activity::{self, Notice, ToastAction};
-use kernel::calls::{HistoryEdit, ScopeId};
+use kernel::calls::{HistoryEdit, ScopeId, UNARCHIVE_GONE};
 use kernel::chat::provider;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -105,7 +105,18 @@ pub(in crate::chat) fn bring_back(
         let done = done.await;
         _ = cx.update(|_, cx| {
             if let Err(e) = done {
-                return activity::say(e.to_string(), true, cx);
+                if e.to_string() != UNARCHIVE_GONE {
+                    activity::say(e.to_string(), true, cx);
+                } else if Workspace::get(cx).scope().id() == scope.id() {
+                    super::open_gone_in_archive(
+                        edit.repo,
+                        provider(&edit.provider),
+                        edit.id,
+                        None,
+                        cx,
+                    );
+                }
+                return;
             }
             if Workspace::get(cx).scope().id() != scope.id() {
                 return;

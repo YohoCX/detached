@@ -623,7 +623,7 @@ fn show_handoff_records_a_newer_packaged_version(cx: &mut TestAppContext) {
             u.install = Some(detached_core::update::Install::Deb);
             u.feed.version = "0.3.0".into();
         });
-        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+        attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap();
     });
     let _ = install_fake_windowing(cx, None);
     let display = DisplayEnv {

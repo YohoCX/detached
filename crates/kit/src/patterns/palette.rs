@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::sheet::{Close, veil};
-use crate::basis::{Icon, divider, hold, list, panel, row, small, tiny};
+use crate::basis::{Icon, divider, hold_modal, list, panel, row, small, tiny};
 use crate::controls::Field;
 use crate::theme::{theme, within};
 use crate::tokens::{MENU, height, radius, sheet, space};
@@ -175,7 +175,7 @@ impl Palette {
 impl RenderOnce for Palette {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let first = self.field.focus(cx);
-        let focus = hold(self.id.clone(), Some(first), window, cx);
+        let focus = hold_modal(self.id.clone(), Some(first), window, cx);
         let (id, name, close) = (self.id.clone(), self.name.clone(), self.close.clone());
         let tall = window.viewport_size().height;
         let room = tall - tall / 8. - space::XL;

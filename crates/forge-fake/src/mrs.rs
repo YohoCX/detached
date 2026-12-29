@@ -1263,7 +1263,8 @@ fn gl_pipeline(s: &State, p: usize, pl: &Pipeline) -> Value {
 fn gl_job(s: &State, p: usize, pl: &Pipeline, j: &Job) -> Value {
     let mut job = json!({
         "id": j.id, "name": j.name, "stage": j.stage, "status": j.status,
-        "duration": (!active(j.status)).then_some(60), "allow_failure": false,
+        "duration": (!active(j.status)).then_some(60),
+        "allow_failure": s.allow_failure.contains(&(p, j.id)),
         "web_url": format!("{}/-/jobs/{}", web(s, p, "gitlab"), j.id),
         "pipeline": { "id": pl.id, "project_id": p + 1, "ref": pl.r#ref, "sha": pl.sha, "status": pl.status },
     });

@@ -604,3 +604,84 @@ fn the_code_of_another_machine_waits_for_the_device_it_was_given_to() {
     me.sees("Desk was already paired; reconnected");
     me.sees_no("Copy the code");
 }
+
+#[test]
+fn paused_host_does_not_say_connected_now_or_ask_to_pair_again() {
+    let me = &mut beside();
+    let first = code(me);
+    gives(me, &first);
+    agree(me);
+    me.goes_to("Machines");
+    me.sees("Connected now");
+
+    lets_in(me, false);
+    me.sees("It lets nobody in now. Turn that on in its Settings, Network");
+    let look = me.stands_still();
+    assert_eq!(look.times("Connected now"), 0, "{}", look.describe());
+    assert_eq!(look.buttons("Connect again"), 0, "{}", look.describe());
+    assert_eq!(look.buttons("Try now"), 1, "{}", look.describe());
+
+    me.press("Try now");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("A computer with Detached open"),
+        0,
+        "{}",
+        look.describe()
+    );
+    lets_in(me, true);
+    me.sees("Connected now");
+}
+
+#[test]
+fn offline_host_does_not_say_connected_now_on_its_devices() {
+    use kernel::calls::{Request, serve};
+    use kernel::remote::Version;
+
+    let me = &mut Person::at(Place::OtherMachine, |_| ());
+    over_there(me, Command::SetEnabled(true));
+    let code = match over_there(me, Command::Invite) {
+        Reply::Invite(invite) => invite.code,
+        _ => panic!("no code"),
+    };
+    let desk = knocks(me, "desk", &code, "Desk");
+    over_there(
+        me,
+        Command::Approve {
+            knock: desk.knock.id,
+        },
+    );
+    let mut held = None;
+    me.over_there(|host| {
+        let (mut client, server) = Pipe::pair();
+        let ws = host.cx.read(|cx| {
+            kernel::workspace::Workspace::get(cx)
+                .local_id()
+                .workspace
+                .clone()
+        });
+        host.cx
+            .update(|_, cx| serve(cx, server, "desk".into()).detach());
+        let sub = Request::Subscribe {
+            workspace: ws,
+            version: Version::current(),
+        };
+        host.cx
+            .foreground_executor()
+            .block_test(client.send(&sub))
+            .unwrap();
+        common::wait_until(&mut host.cx, |cx| {
+            cx.read(|cx| devices::snapshot(cx).is_some_and(|d| d.online.contains("desk")))
+        });
+        held = Some(client);
+    });
+    crate::machines::comes_home(me);
+    me.sees("Desk");
+    me.sees("Connected now");
+    me.loses_the_line();
+    me.waits(60);
+    me.sees("Does not answer");
+    me.sees("Desk");
+    assert_eq!(me.stands_still().times("Connected now"), 0);
+    drop(held);
+}

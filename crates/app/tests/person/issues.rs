@@ -872,6 +872,7 @@ everywhere!(
         me.comes_to("returned to origin workspace", |_| {
             cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().id() == &origin)
         });
+        me.goes_to("Issues");
         me.tries("Board");
         me.sees("DET-101");
         seed.fail_transitions = true;

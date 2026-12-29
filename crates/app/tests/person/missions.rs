@@ -633,6 +633,41 @@ everywhere!(
     }
 );
 
+everywhere!(
+    multi_repo_mission_with_different_targets_does_not_say_ready_while_held,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            for repo in &topic.repos {
+                detached_core::sessions::tasks::Goes::Main
+                    .set(&sb.state, repo.display().to_string())
+                    .unwrap();
+            }
+            sb.git(&topic.repos[1], &["branch", "-m", "main", "develop"]);
+            sb.git(&topic.repos[1], &["push", "-q", "-u", "origin", "develop"]);
+            sb.git(
+                &topic.repos[1],
+                &["remote", "set-head", "origin", "develop"],
+            );
+            fs::write(topic.repos[0].join("dirty.txt"), "wip\n").unwrap();
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.press_tab("Mission");
+        me.sees("Waits before merge");
+        assert_eq!(me.stands_still().times("Ready to merge"), 0);
+        fs::remove_file(topic.repos[0].join("dirty.txt")).unwrap();
+        match place {
+            Place::OtherMachine => me.over_there(Person::comes_back),
+            _ => me.comes_back(),
+        }
+        me.sees("Ready to merge");
+    }
+);
+
 #[test]
 fn mission_menus_disable_host_actions_offline_and_background_archive_keeps_page() {
     let me = &mut Person::at(Place::OtherMachine, |sb| {

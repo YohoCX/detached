@@ -2631,7 +2631,7 @@ fn query_in_does_not_leak_sessions_from_another_workspace(cx: &mut TestAppContex
             cx,
             s1.clone(),
             &Identity::owner(),
-            "{ sessions { id repo } }",
+            "{ sessions { id repo { path } } }",
         )
     });
     let out = cx.foreground_executor().block_test(task).unwrap();

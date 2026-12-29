@@ -14,7 +14,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
-use kit::controls::{button, dot, icon_button};
+use kit::controls::{button, dot, icon_button, tag};
 use kit::patterns::{ListRow, Section, banner, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
 
@@ -44,9 +44,94 @@ pub(super) fn register(cx: &mut App) {
     crate::seen::on::<ChecksTool>(ChecksTool::set_seen, cx);
 }
 
-/// Whether a check failed or runs, and where.
+fn rank(tone: Tone) -> u8 {
+    match tone {
+        Tone::Bad => 0,
+        Tone::Runs => 1,
+        Tone::Waits => 2,
+        _ => 3,
+    }
+}
+
+fn own_badge(row: &Row, failed_run: bool) -> Option<(Tone, &'static str)> {
+    if matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged)) {
+        return None;
+    }
+    match &row.gate {
+        Ok(Status::Failed(_)) => Some((Tone::Bad, "Repository's check: failed")),
+        Ok(Status::Needed) if failed_run => Some((Tone::Bad, "Repository's check: failed")),
+        Err(Unusable::Broken(_)) if row.commit.is_ok() => {
+            Some((Tone::Bad, "Repository's check: cannot run"))
+        }
+        Err(Unusable::NotAccepted) => Some((Tone::Waits, "Repository's check: needs approval")),
+        Ok(Status::Needed | Status::Passed | Status::Unconfigured) | Err(_) => None,
+    }
+}
+
+fn combine_badges(
+    forge: Option<(Tone, SharedString)>,
+    local: Vec<(Tone, String)>,
+) -> Option<Badge> {
+    let mut worst = forge.as_ref().map(|(tone, _)| *tone);
+    let mut lines: Vec<String> = forge.into_iter().map(|(_, s)| s.to_string()).collect();
+    for (tone, line) in local {
+        if worst.is_none_or(|cur| rank(tone) < rank(cur)) {
+            worst = Some(tone);
+        }
+        lines.push(line);
+    }
+    worst.map(|tone| Badge::State(tone, lines.join("\n").into()))
+}
+
+pub(super) fn own_badges(cx: &App) -> Vec<(Tone, String)> {
+    let Some(set) = super::mission::facts::set(cx) else {
+        return Vec::new();
+    };
+    let Some(rows) = kernel::workset::acceptance::loaded_preview(cx, set) else {
+        return Vec::new();
+    };
+    let w = Workspace::get(cx);
+    let several = rows.len() > 1;
+    let mut out: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            let needed = matches!(row.gate, Ok(Status::Needed));
+            let (tone, words) = own_badge(row, needed && check_failure(row, cx).is_some())?;
+            let line = match several {
+                true => format!("{}: {words}", w.name_of(&row.repo)),
+                false => words.to_owned(),
+            };
+            Some((tone, line))
+        })
+        .collect();
+    out.sort_by_key(|(tone, _)| rank(*tone));
+    out
+}
+
+/// Whether a check failed, runs or waits for approval, and where.
 pub(super) fn badge(cx: &App) -> Option<Badge> {
-    forge::runs(cx).map(|(tone, words)| Badge::State(tone, words))
+    combine_badges(forge::runs(cx), own_badges(cx))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bucket {
+    Failed,
+    Warned,
+    Running,
+    Pending,
+    Passed,
+    Skipped,
+}
+
+fn bucket(status: &PipelineStatus, allow_failure: bool) -> Bucket {
+    match status {
+        PipelineStatus::Failed if allow_failure => Bucket::Warned,
+        PipelineStatus::Failed => Bucket::Failed,
+        PipelineStatus::Running => Bucket::Running,
+        PipelineStatus::Pending | PipelineStatus::Manual => Bucket::Pending,
+        PipelineStatus::Success => Bucket::Passed,
+        PipelineStatus::Cancelled | PipelineStatus::Skipped => Bucket::Skipped,
+    }
 }
 
 fn aside(status: &PipelineStatus, took: Option<u64>) -> String {
@@ -60,10 +145,20 @@ fn aside(status: &PipelineStatus, took: Option<u64>) -> String {
 
 fn job(id: String, repo: &str, check: &Check, cx: &App) -> ListRow {
     let open = open_log(repo, check);
-    list_row(SharedString::from(id), check.job.name.clone())
-        .leading(forge::mark(&check.job.status, cx))
+    let row = list_row(SharedString::from(id), check.job.name.clone())
+        .on_click(move |_, w, cx| open(w, cx));
+    if bucket(&check.job.status, check.job.allow_failure) == Bucket::Warned {
+        let took = kit::fmt::took(check.job.duration);
+        let row = row
+            .leading(dot(Tone::Waits, "Allowed to fail"))
+            .facts(tag("allowed to fail").tone(Tone::Waits));
+        return match took.is_empty() {
+            true => row,
+            false => row.aside(took),
+        };
+    }
+    row.leading(forge::mark(&check.job.status, cx))
         .aside(aside(&check.job.status, check.job.duration))
-        .on_click(move |_, w, cx| open(w, cx))
 }
 
 fn acceptance_run(cx: &App) -> Option<&kernel::workset::acceptance::Run> {
@@ -207,6 +302,7 @@ struct Collected {
     unaccepted: Vec<(String, ListRow)>,
     pending: Placed,
     passed: Placed,
+    warned: Placed,
     skipped: Placed,
     not_run: usize,
     /// Not run, and agents may not work there yet.
@@ -228,11 +324,12 @@ impl Collected {
             + self.pending.len()
             + self.left()
             + self.passed.len()
+            + self.warned.len()
             + self.skipped.len()
     }
 
     fn all_done(&self) -> bool {
-        !self.passed.is_empty()
+        (!self.passed.is_empty() || !self.warned.is_empty())
             && self.failed.is_empty()
             && self.running.is_empty()
             && self.unaccepted.is_empty()
@@ -255,20 +352,20 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
                 job(format!("mission.check.{at}.{i}"), &repo.path, &check, cx),
                 repo,
             );
-            if check.job.status == PipelineStatus::Failed
-                || kernel::forge::active(&check.job.status)
-            {
+            let kind = bucket(&check.job.status, check.job.allow_failure);
+            if kind == Bucket::Failed || kernel::forge::active(&check.job.status) {
                 out.open.insert(at);
             }
-            match check.job.status {
-                PipelineStatus::Failed => {
+            match kind {
+                Bucket::Failed => {
                     let key = (check.job.name.to_lowercase(), repo.name.to_lowercase());
                     out.failed.push((key, row));
                 }
-                PipelineStatus::Running => out.running.push((at, row)),
-                PipelineStatus::Pending | PipelineStatus::Manual => out.pending.push((at, row)),
-                PipelineStatus::Success => out.passed.push((at, row)),
-                PipelineStatus::Cancelled | PipelineStatus::Skipped => out.skipped.push((at, row)),
+                Bucket::Warned => out.warned.push((at, row)),
+                Bucket::Running => out.running.push((at, row)),
+                Bucket::Pending => out.pending.push((at, row)),
+                Bucket::Passed => out.passed.push((at, row)),
+                Bucket::Skipped => out.skipped.push((at, row)),
             }
         }
         let Some(row) = all.row(&repo.path, cx) else {
@@ -393,6 +490,13 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
     let tick = forge::mark(&PipelineStatus::Success, cx);
     list.extend(grouped(whole, "mission.check.passed", "Passed", tick));
     list.extend(part.into_iter().map(|(_, row)| row));
+    let warn = dot(Tone::Waits, "Allowed to fail");
+    list.extend(grouped(
+        c.warned,
+        "mission.check.warned",
+        "Allowed to fail",
+        warn,
+    ));
     let dim = forge::mark(&PipelineStatus::Skipped, cx);
     list.extend(grouped(c.skipped, "mission.check.skipped", "Skipped", dim));
     let more = list.len() > super::mission::LIMIT;
@@ -524,7 +628,132 @@ impl Render for ChecksTool {
 
 #[cfg(test)]
 mod tests {
-    use super::{grouped_label, summary_text};
+    use detached_core::processes::{Unusable, gate::Status};
+    use detached_core::sessions::ComparisonBase;
+    use detached_core::sessions::acceptance::{Commit, Merge, Row};
+    use detached_core::types::PipelineStatus;
+    use kit::Tone;
+
+    use super::{Bucket, bucket, combine_badges, grouped_label, own_badge, summary_text};
+    use crate::pages::Badge;
+
+    fn row(gate: Result<Status, Unusable>, merge: Result<Merge, String>, ok_commit: bool) -> Row {
+        let commit = match ok_commit {
+            true => Ok(Commit {
+                branch: "retry".into(),
+                sha: "abc".into(),
+                ahead: Ok(1),
+                clean: true,
+            }),
+            false => Err("missing".into()),
+        };
+        Row {
+            repo: "/r".into(),
+            checkout: "/wt".into(),
+            base: ComparisonBase::Unavailable(String::new()),
+            commit,
+            gate,
+            gate_log: None,
+            target: Ok("main".into()),
+            behind: None,
+            merge,
+            staged: Ok(None),
+            merged: false,
+            loose: false,
+            barred: None,
+        }
+    }
+
+    #[test]
+    fn allow_failure_jobs_warn_instead_of_failing() {
+        use PipelineStatus::*;
+        assert_eq!(bucket(&Failed, false), Bucket::Failed);
+        assert_eq!(bucket(&Failed, true), Bucket::Warned);
+        assert_eq!(bucket(&Success, true), Bucket::Passed);
+        assert_eq!(bucket(&Running, true), Bucket::Running);
+        assert_eq!(bucket(&Pending, true), Bucket::Pending);
+        assert_eq!(bucket(&Manual, true), Bucket::Pending);
+        assert_eq!(bucket(&Skipped, true), Bucket::Skipped);
+        assert_eq!(bucket(&Cancelled, true), Bucket::Skipped);
+    }
+
+    #[test]
+    fn checks_badge_includes_repository_checks_and_keeps_worst_tone() {
+        let ff = Ok(Merge::FastForward {
+            head: "h".into(),
+            tree: None,
+        });
+        assert_eq!(
+            own_badge(&row(Ok(Status::Passed), ff.clone(), true), false),
+            None
+        );
+        assert_eq!(
+            own_badge(&row(Ok(Status::Needed), ff.clone(), true), false),
+            None
+        );
+        assert_eq!(
+            own_badge(&row(Ok(Status::Needed), ff.clone(), true), true),
+            Some((Tone::Bad, "Repository's check: failed"))
+        );
+        assert_eq!(
+            own_badge(
+                &row(Ok(Status::Failed("boom".into())), ff.clone(), true),
+                false
+            ),
+            Some((Tone::Bad, "Repository's check: failed"))
+        );
+        assert_eq!(
+            own_badge(
+                &row(Err(Unusable::Broken("bad".into())), ff.clone(), true),
+                false
+            ),
+            Some((Tone::Bad, "Repository's check: cannot run"))
+        );
+        assert_eq!(
+            own_badge(
+                &row(Err(Unusable::Broken("bad".into())), ff.clone(), false),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            own_badge(&row(Err(Unusable::NotAccepted), ff, true), false),
+            Some((Tone::Waits, "Repository's check: needs approval"))
+        );
+        assert_eq!(
+            own_badge(
+                &row(
+                    Ok(Status::Failed("boom".into())),
+                    Ok(Merge::NoCommits),
+                    true
+                ),
+                false
+            ),
+            None
+        );
+
+        assert_eq!(combine_badges(None, vec![]), None);
+        assert_eq!(
+            combine_badges(
+                None,
+                vec![(Tone::Waits, "Repository's check: needs approval".into())]
+            ),
+            Some(Badge::State(
+                Tone::Waits,
+                "Repository's check: needs approval".into()
+            ))
+        );
+        assert_eq!(
+            combine_badges(
+                Some((Tone::Runs, "Pipeline #1: running".into())),
+                vec![(Tone::Bad, "Repository's check: failed".into())]
+            ),
+            Some(Badge::State(
+                Tone::Bad,
+                "Pipeline #1: running\nRepository's check: failed".into()
+            ))
+        );
+    }
 
     #[test]
     fn summary_text_joins_only_nonzero_counts() {

@@ -942,6 +942,35 @@ fn finished_work_is_not_listed_when_a_machine_goes_offline() {
 }
 
 #[test]
+fn machines_counts_all_workspaces_and_routes_incompatible_to_updates() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        for name in ["Shop", "Bank"] {
+            let folder = sb.path(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::rename(common::pushed(sb, name), folder.join(name)).unwrap();
+            let ws = api::save_workspace(&sb.state, name.into(), None).unwrap();
+            api::add_folder(&sb.state, Some(ws), folder.display().to_string()).unwrap();
+        }
+    });
+    me.key("secondary-o");
+    me.press_line("Bank");
+    me.stands_still();
+    me.key("secondary-o");
+    me.press_line("Shop");
+    me.stands_still();
+    comes_home(me);
+    me.sees("2 repositories");
+
+    me.speaks_another_protocol_there(true, true);
+    me.sees("It has another version of Detached. Update both");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Try now"), 0, "{}", look.describe());
+    assert_eq!(look.buttons("Connect again"), 0, "{}", look.describe());
+    me.press("Updates");
+    me.sees("Open the log");
+}
+
+#[test]
 fn machines_waits_for_listing_sums_workspaces_and_skips_archived_missions() {
     let me = &mut Person::at(Place::OtherMachine, |sb| {
         crate::past::past(sb, "api");
