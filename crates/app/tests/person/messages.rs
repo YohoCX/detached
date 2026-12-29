@@ -525,6 +525,22 @@ fn a_message_the_agent_has_is_not_sent_again_after_its_machine_restarts() {
 }
 
 #[test]
+fn a_message_its_machine_lost_in_a_crash_is_sent_again() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.says("Refunds too");
+    me.sees("1");
+    me.sees_no("Sending…");
+    me.crashes_there_without("chat.queue");
+    me.goes_to("Retry payments");
+    me.sees("It may not have arrived");
+    me.press("Try again");
+    me.sees_no("It may not have arrived");
+    me.over_there(|me| me.sees("Refunds too"));
+}
+
+#[test]
 fn a_message_after_one_that_did_not_arrive_stays_in_the_box() {
     let words = "Retry payments\nfake: say Payments wait; wait gate; say They go";
     let me = &mut begins_to(Place::OtherMachine, words, "{}");

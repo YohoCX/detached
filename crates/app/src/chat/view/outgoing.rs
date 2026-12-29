@@ -102,6 +102,10 @@ impl Outgoing {
 
     /// What of it outlives the app, until its agent has it.
     pub(super) fn keep(&mut self, chat: &Entity<Chat>, cx: &mut App) -> Option<Sent> {
+        let there = |d: &Delivery| chat.read(cx).prompt_state(&d.receipt, cx).is_some();
+        if self.delivery.as_ref().is_some_and(there) {
+            self.can_be_lost();
+        }
         let checked = self.delivery.as_ref().and_then(|d| d.checked);
         let arrived =
             checked == Some(PromptState::Sent) || self.status(chat.read(cx), cx) == Status::Sent;
@@ -117,6 +121,16 @@ impl Outgoing {
             text: self.draft.text.text().to_string(),
             pasted: self.draft.pasted.clone(),
         })
+    }
+
+    /// From now on its machine has it only while that says so: a crash there may lose it.
+    pub(super) fn can_be_lost(&mut self) {
+        if let Some(delivery) = &mut self.delivery {
+            if matches!(delivery.outcome, Some(WriteOutcome::Confirmed(()))) {
+                delivery.outcome = Some(WriteOutcome::Unknown);
+            }
+            (delivery.checked).take_if(|state| *state == PromptState::Queued);
+        }
     }
 
     pub(super) fn rewrite(&mut self, text: String, cx: &mut Context<Self>) {
@@ -365,22 +379,30 @@ impl ChatView {
         }
     }
 
-    /// Gives a message to the agent at once, past what is written in the box.
+    /// Gives a message to the agent at once, past what is written in the box. One that the chat
+    /// does not take goes there.
     pub(super) fn give(&mut self, text: String, attached: Vec<Attached>, cx: &mut Context<Self>) {
         let prompt = Prompt {
             text: text.clone(),
             parts: attached.iter().map(|a| a.part.clone()).collect(),
             ..Prompt::default()
         };
-        if self.session.read(cx).is_mirror() {
+        let chat = self.session.read(cx);
+        let taken = if !chat.is_mirror() {
+            (self.session).update(cx, |chat, cx| chat.send(prompt.clone(), cx))
+        } else if route(chat.scope(), cx).is_some() {
             let draft = Draft {
                 text: text.into(),
                 attached,
                 ..Draft::default()
             };
-            self.hand_over(draft, prompt, true, cx);
+            self.hand_over(draft, prompt.clone(), true, cx);
+            true
         } else {
-            self.session.update(cx, |s, cx| s.send(prompt, cx));
+            false
+        };
+        if !taken {
+            (self.session).update(cx, |chat, cx| chat.give_to_box(prompt, cx));
         }
     }
 

@@ -1267,8 +1267,25 @@ impl Person {
 
     /// The app of the other machine quits and starts again.
     pub fn starts_anew_there(&mut self) {
+        self.begins_again_there(|_| true);
+    }
+
+    /// The app of the other machine crashes before it has written `key` on the disk.
+    pub fn crashes_there_without(&mut self, key: &str) {
+        self.begins_again_there(|kept| !kept.starts_with(key));
+    }
+
+    fn begins_again_there(&mut self, keeps: impl Fn(&str) -> bool) {
         self.loses_the_line();
-        self.over_there(Self::restarts);
+        self.over_there(|me| {
+            let next = me.closes();
+            let file = me.sb.state.config_dir.join("ui.json");
+            let kept = std::fs::read_to_string(&file).unwrap_or("{}".into());
+            let mut kept: serde_json::Map<_, _> = serde_json::from_str(&kept).unwrap();
+            kept.retain(|key, _| keeps(key));
+            std::fs::write(&file, serde_json::Value::from(kept).to_string()).unwrap();
+            me.opens(next);
+        });
         let host = self.host.as_mut().unwrap();
         host.line.late.set(false);
         host.line.leads_to(&mut host.app);

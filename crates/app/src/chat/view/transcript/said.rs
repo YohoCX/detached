@@ -223,7 +223,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let files = read_files(&self.session, chips, cx);
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        // Pressed twice, it goes once.
+        self._again = crate::spawn_entity_in(window, cx, async move |this, cx| {
             let files = files.await;
             _ = this.update_in(cx, |this, window, cx| {
                 if !change && files.iter().all(|file| file.note.is_none()) {
@@ -233,8 +234,7 @@ impl ChatView {
                 this.put_in_box(&text, window, cx);
                 this.composer_changed(cx);
             });
-        })
-        .detach();
+        });
     }
 
     /// Puts a message back in the box, over what is written there.
@@ -276,7 +276,11 @@ impl ChatView {
         // While a limit is out, the banner has the ways on.
         let quiet = (chat.current().map(|s| s.read(cx)))
             .is_some_and(|s| s.quiet() && s.limited_until().is_none());
-        let free = last && quiet && !chat.can_restart(cx) && self.composer_empty(cx);
+        let free = last
+            && quiet
+            && !chat.can_restart(cx)
+            && self.composer_empty(cx)
+            && self.on_way(cx).is_empty();
         let said = message_before(&s.items, at.1);
         let line = happened(("chat.item", i), text.to_owned()).tone(Tone::Bad);
         let again = said.filter(|_| free).map(|said| {

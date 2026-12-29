@@ -86,6 +86,8 @@ pub struct ChatView {
     /// What the agent does, as said now; it changes once a second.
     act: Option<(SharedString, SharedString)>,
     _act: Task<()>,
+    /// Reads the files of a message that is said again.
+    _again: Task<()>,
     /// Tool calls whose output shows.
     outputs: HashSet<String>,
     /// Thought blocks expanded by the user.
@@ -200,6 +202,7 @@ impl ChatView {
             open_said: HashSet::new(),
             act: None,
             _act: Task::ready(()),
+            _again: Task::ready(()),
             outputs: HashSet::new(),
             expanded_thoughts: HashSet::new(),
             expanded_asks: HashSet::new(),
@@ -237,6 +240,7 @@ impl ChatView {
             view.send_again(view.kept.sent.clone(), cx);
         }
         for entry in &view.outgoing {
+            entry.update(cx, |sent, _| sent.can_be_lost());
             Self::observe_outgoing(entry, cx);
         }
         view.seen = view.transcript(cx).items.len();

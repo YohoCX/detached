@@ -170,7 +170,7 @@ impl ChatView {
         if edit.here {
             self.put_back_edited(if changed { text } else { edit.was.text }, cx);
         } else if changed {
-            self.rewrite(edit.key, &edit.was, text, cx).detach();
+            self.rewrite(edit.key, &edit.was, text, true, cx).detach();
         }
     }
 
@@ -196,7 +196,7 @@ impl ChatView {
         }
         if !edit.here && save && text != edit.was.text {
             let key = edit.key;
-            let done = self.rewrite(key, &edit.was, text, cx);
+            let done = self.rewrite(key, &edit.was, text, false, cx);
             // Without an answer it stays open, as nobody knows what the message says.
             return crate::spawn_entity_in(window, cx, async move |this, cx| {
                 if done.await {
@@ -220,8 +220,16 @@ impl ChatView {
     }
 
     /// Gives a message on another machine its new text. One that the agent has already comes to the
-    /// box. False when there was no answer.
-    fn rewrite(&self, key: u64, was: &session::Queued, text: String, cx: &mut App) -> Task<bool> {
+    /// box, and without an answer the words of an editor that `leaves` do too. False when they stay in
+    /// the editor.
+    fn rewrite(
+        &self,
+        key: u64,
+        was: &session::Queued,
+        text: String,
+        leaves: bool,
+        cx: &mut App,
+    ) -> Task<bool> {
         let sent = self.waiting_there(was, cx);
         let sent = sent.map(|at| self.outgoing[at].clone());
         let (chat, chips) = (self.session.clone(), was.chips.clone());
@@ -238,11 +246,11 @@ impl ChatView {
                         }
                         true
                     }
-                    WriteOutcome::Refused(_) => {
+                    WriteOutcome::Unknown if !leaves => false,
+                    _ => {
                         to_box(chat, text, chips, sent, cx);
                         true
                     }
-                    WriteOutcome::Unknown => false,
                 })
             },
         )
