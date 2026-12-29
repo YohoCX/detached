@@ -141,6 +141,9 @@ impl FixCard {
         let task = match step {
             Step::Preview => {
                 self.preview = None;
+                if !self.edits {
+                    self.text = None;
+                }
                 let task = route.preview_fix(cx, ids);
                 cx.spawn(async move |_, _| task.await.map(Some))
             }

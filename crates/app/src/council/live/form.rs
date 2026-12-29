@@ -65,6 +65,9 @@ pub fn open_form(
     let key = (of, scope.id().clone(), repo.clone(), item);
     let mut left = std::mem::take(&mut cx.default_global::<Left>().0);
     left.retain(|_, form| form.read(cx).typed);
+    if let Some(form) = left.get(&key).filter(|form| !form.read(cx).busy) {
+        form.update(cx, |form, cx| form.check(cx));
+    }
     let form = left
         .entry(key)
         .or_insert_with(|| cx.new(|cx| Form::new(scope, repo, prefill, window, cx)));
@@ -423,7 +426,8 @@ fn budget(s: &str) -> Result<Option<u64>, String> {
     n.trim()
         .parse::<f64>()
         .ok()
-        .filter(|n| n.is_finite() && *n > 0.0)
-        .map(|n| Some((n * unit) as u64))
+        .map(|n| n * unit)
+        .filter(|n| n.is_finite() && *n >= 1.0)
+        .map(|n| Some(n as u64))
         .ok_or("Budget: a number of tokens, like 500000, 50k or 1.5m".into())
 }
