@@ -965,7 +965,7 @@ mod tests {
         let d = data();
         let bin = d.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        fs::write(bin.join(cli_file(&CLAUDE)), "").unwrap();
+        crate::testutil::program(&bin.join(cli_file(&CLAUDE)));
         let mine = d.path().join("mine");
         fs::write(&mine, "").unwrap();
         let env = Env {
@@ -1001,9 +1001,9 @@ mod tests {
         let (relative, absolute) = (Path::new("relative"), data());
         let bin = cli_file(&CLAUDE);
         fs::create_dir(relative).unwrap();
-        fs::write(relative.join(&bin), "").unwrap();
+        crate::testutil::program(&relative.join(&bin));
         let installed = absolute.path().join(&bin);
-        fs::write(&installed, "").unwrap();
+        crate::testutil::program(&installed);
         let env = Env {
             path: std::env::join_paths([Path::new(""), relative, absolute.path()])
                 .unwrap()

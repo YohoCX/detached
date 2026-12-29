@@ -10,7 +10,7 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use gpui_kit::{App, AppContext, AsyncApp, Context, Entity, WeakEntity};
 use kernel::calls::{AttachError, HostedPty, PtyInput, PtyLink, Scope, WriteOutcome};
-use kernel::pty::{self, Control, Ptys};
+use kernel::pty::{self, Control, Ptys, Shells};
 use kernel::remote::{LinkState, Remote, devices::Access};
 
 use super::super::font;
@@ -143,9 +143,17 @@ impl Session {
             self.font_offset = font::load(self.durable_doc, &self.cwd, cx);
         }
         self.host_target = Some((scope, pty));
+        self.learn_work(cx);
+        cx.observe_global::<Shells>(Self::learn_work).detach();
         self.sync_memory(cx);
         cx.emit(Opened);
         cx.notify();
+    }
+
+    fn learn_work(&mut self, cx: &mut Context<Self>) {
+        let told = |(scope, pty): &(Scope, _)| pty::told(scope.id(), pty, cx);
+        self.work = self.host_target.as_ref().and_then(told);
+        self.tell(cx);
     }
 
     /// Whether its machine has not said yet which shell it is.
@@ -228,7 +236,7 @@ fn apply_state(
     cx: &mut Context<Session>,
 ) {
     s.grid = state.grid;
-    s.title = state.title;
+    s.set_title(state.title);
     if let Some(cwd) = state.cwd {
         s.cwd = cwd;
     }

@@ -61,11 +61,7 @@ pub fn keyring_status() -> KeyringStatus {
         {
             return Ok(true);
         }
-        match service.get_default_collection() {
-            Ok(collection) => collection.is_locked(),
-            Err(Error::NoResult) => Ok(false),
-            Err(e) => Err(e),
-        }
+        service.get_default_collection()?.is_locked()
     };
     match locked() {
         Ok(true) | Err(Error::Locked) => KeyringStatus::Locked,

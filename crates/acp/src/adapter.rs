@@ -297,8 +297,24 @@ impl Adapter {
             .rsplit("::")
             .next()
             .unwrap_or_default();
-        let timeout = || Error::Other(format!("The agent did not answer {name} in {wait:?}"));
-        rx.recv_timeout(wait).map_err(|_| timeout())?.map_err(error)
+        match rx.recv_timeout(wait) {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(e)) if !self.gone() => Err(error(e)),
+            Err(std_mpsc::RecvTimeoutError::Timeout) if !self.gone() => Err(Error::Other(format!(
+                "The agent did not answer {name} in {wait:?}"
+            ))),
+            _ => Err(self.ended()),
+        }
+    }
+
+    fn ended(&self) -> Error {
+        let code = self.proc.wait(GRACE).and_then(|status| status.code());
+        let code = code.map_or(String::new(), |code| format!(" with code {code}"));
+        let words = match self.proc.stderr_after_exit().trim() {
+            "" => ".".into(),
+            words => format!(": {words}"),
+        };
+        Error::Other(format!("The agent ended{code}{words}"))
     }
 
     pub(super) fn new_session(&self, o: &Options) -> Result<(Opened, HashMap<String, String>)> {

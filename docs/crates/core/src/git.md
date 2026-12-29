@@ -70,7 +70,7 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
    `GIT_OPTIONAL_LOCKS=0`; Network puts `--progress` after `fetch`/`push`. Own process group.
 4. Two threads read stdout and stderr to EOF; every 50 ms the loop hands stderr lines (split on
    `\r` and `\n`) to `progress` and stdout lines to `lines`, whose `false` kills the group.
-5. Limits: Read 30 s in all, Network 120 s of stderr silence; both stop on cancel. Write has none.
+5. Limits: Read 30 s in all, Network 120 s of stderr silence; both stop on cancel. Write 300 s.
 6. A stopped Network call gets SIGTERM to its group, SIGKILL after 5 s, so git removes its lock
    files (`runner.rs:233`); a stopped Read gets SIGKILL.
 7. Once git exits the loop reads at most `DRAIN` (1 s) more and returns; a hook's background job
@@ -92,7 +92,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 ## Gotchas
 - On Unix a write requests graceful shutdown after five minutes or on cancellation. The checkout
   lock remains held until the writer and its known descendants exit. A stopped write reports an
-  uncertain outcome and is not retried.
+  uncertain outcome and is not retried. Windows has no way to ask, so 5 s later the write is ended by
+  force, which may leave `index.lock`; the message says so.
 - Read's 30 s covers a whole streamed `log` and `cat-file --filters`, which may download LFS
   objects for a diff side or image.
 - A `lines` callback that stops git yields `Output { code: 0 }` with empty stdout, not an error.

@@ -1148,9 +1148,8 @@ impl Client {
                 }
                 Ok(None) => break,
                 Err(err) => {
-                    if err.kind() == io::ErrorKind::InvalidData {
-                        line_error = Some(err.to_string());
-                    }
+                    let long = err.kind() == io::ErrorKind::InvalidData;
+                    line_error = long.then(|| err.to_string());
                     break;
                 }
             }
@@ -1159,18 +1158,19 @@ impl Client {
         self.ended.store(true, Ordering::SeqCst);
         if let Some(error) = &line_error {
             self.state.lock().unwrap().exit_error = Some(error.clone());
-            self.out.lock().unwrap().take();
             self.proc.kill();
         }
+        self.out.lock().unwrap().take();
         self.pending.lock().unwrap().clear();
         let steers = std::mem::take(&mut self.state.lock().unwrap().steers);
         steers
             .into_iter()
             .for_each(|(_, ack)| ack(SteerOutcome::Unknown));
         let status = loop {
-            if let Some(s) = self.proc.wait(Duration::from_secs(60)) {
+            if let Some(s) = self.proc.wait(GRACE) {
                 break s;
             }
+            self.proc.kill();
         };
         let mut st = self.state.lock().unwrap();
         st.gone = true;
