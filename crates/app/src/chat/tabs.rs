@@ -55,14 +55,7 @@ pub(crate) fn label_in(scope: &ScopeId, path: &str, cx: &App) -> String {
     if let Some(name) = session_place(scope, path, cx) {
         return name;
     }
-    let w = Workspace::get(cx);
-    let here = w.session_repos().iter().filter(|_| w.scope().id() == scope);
-    here.chain(w.repos_in(scope))
-        .find(|r| r.path == path)
-        .map_or_else(
-            || format!("{}/", crate::util::folder_name(path)),
-            |r| r.name.clone(),
-        )
+    repo_label(scope, path, path, cx)
 }
 
 pub(super) fn archived(chat: &Entity<Chat>, cx: &App) -> bool {
@@ -314,7 +307,7 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
         }
         for (repo, n) in dock::session_chats(workspace, session, cx) {
             let chat = model::find(w.scope().id(), session, &repo, n, cx);
-            let place = place_in(&repo, set, cx);
+            let place = place_in(w.scope().id(), &repo, set, cx);
             tabs.push(Tab {
                 owner: Some((workspace.into(), session.into())),
                 repo,
@@ -328,14 +321,14 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
     tabs
 }
 
-pub(super) fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
-    if let Some(name) = session_place(Workspace::get(cx).scope().id(), repo, cx) {
+pub(super) fn place_in(scope: &ScopeId, repo: &str, set: Option<&Workset>, cx: &App) -> String {
+    if let Some(name) = session_place(scope, repo, cx) {
         return name;
     }
     let origin = set
         .and_then(|s| s.members.iter().find(|m| m.path == repo))
         .map_or(repo, |m| m.repo.as_str());
-    repo_label(repo, origin, cx)
+    repo_label(scope, repo, origin, cx)
 }
 
 fn session_place(scope: &ScopeId, path: &str, cx: &App) -> Option<String> {
@@ -358,11 +351,17 @@ fn mission_at<'a>(scope: &ScopeId, path: &str, cx: &'a App) -> Option<&'a Workse
     sets.find(|s| s.id == id)
 }
 
-fn repo_label(repo: &str, path: &str, cx: &App) -> String {
-    Workspace::get(cx)
-        .repos()
+fn repo_label(scope: &ScopeId, repo: &str, path: &str, cx: &App) -> String {
+    let w = Workspace::get(cx);
+    let origin = w
+        .sessions_in(scope)
         .iter()
-        .find(|r| r.path == path)
+        .flat_map(|s| &s.members)
+        .find(|m| m.path == path)
+        .map_or(path, |m| m.repo.as_str());
+    let here = w.session_repos().iter().filter(|_| w.scope().id() == scope);
+    here.chain(w.repos_in(scope))
+        .find(|r| r.path == path || r.path == origin)
         .map_or_else(
             || format!("{}/", crate::util::folder_name(repo)),
             |r| r.name.clone(),
@@ -387,7 +386,7 @@ pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
         .iter()
         .find(|r| r.path == chat.repo)
         .map_or_else(
-            || repo_label(&chat.repo, &chat.repo, cx),
+            || repo_label(chat.scope(), &chat.repo, &chat.repo, cx),
             |r| r.name.clone(),
         )
 }
@@ -414,25 +413,23 @@ fn is_live(chat: &Chat, cx: &App) -> bool {
 }
 
 fn live_names<'a>(chats: impl Iterator<Item = &'a Entity<Chat>>, cx: &App) -> Vec<String> {
-    let mut list: Vec<_> = chats
-        .map(|chat| (&chat.read(cx).repo, chat.read(cx).number, chat))
-        .collect();
-    list.sort_by_cached_key(|(_, n, chat)| (chat_place(chat.read(cx), cx), *n));
-    list.into_iter()
-        .map(|(repo, n, chat)| named(repo.clone(), n, chat, cx))
-        .collect()
+    let mut list: Vec<_> = chats.collect();
+    list.sort_by_cached_key(|chat| {
+        let c = chat.read(cx);
+        (chat_place(c, cx), c.number)
+    });
+    list.into_iter().map(|chat| named(chat, cx)).collect()
 }
 
 /// A chat by its place and its tab's title.
-fn named(repo: String, n: u32, chat: &Entity<Chat>, cx: &App) -> String {
-    let place = chat_place(chat.read(cx), cx);
-    format!(
-        "{place} · {}",
-        chat.read(cx)
-            .topic(cx)
-            .map(first_line)
-            .map_or_else(|| tab_title(&repo, n, cx), SharedString::from,)
-    )
+fn named(chat: &Entity<Chat>, cx: &App) -> String {
+    let c = chat.read(cx);
+    let place = chat_place(c, cx);
+    let title = c.topic(cx).map(first_line).map_or_else(
+        || title_with_topic_in(c.scope(), &c.repo, None, cx),
+        SharedString::from,
+    );
+    format!("{place} · {title}")
 }
 
 /// Resets the idle open chat that shows past conversation `id`, which is going away.
@@ -451,8 +448,8 @@ pub fn name_of(id: &str, cx: &App) -> String {
     let chat = open(cx)
         .into_iter()
         .find(|(.., s)| s.read(cx).conversation(cx) == Some(id));
-    if let Some((repo, n, chat)) = chat {
-        return named(repo, n, &chat, cx);
+    if let Some((.., chat)) = chat {
+        return named(&chat, cx);
     }
     let scope = Workspace::get(cx).scope().id();
     let worker = kernel::inbox::workers(scope, cx).find(|s| s.read(cx).id.as_deref() == Some(id));
@@ -489,7 +486,10 @@ pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
 }
 
 pub(crate) fn title_with_topic(repo: &str, topic: Option<&str>, cx: &App) -> SharedString {
-    let scope = Workspace::get(cx).scope().id();
+    title_with_topic_in(Workspace::get(cx).scope().id(), repo, topic, cx)
+}
+
+fn title_with_topic_in(scope: &ScopeId, repo: &str, topic: Option<&str>, cx: &App) -> SharedString {
     let mission = mission_at(scope, repo, cx).filter(|set| scope.is_local() && set.tab_only());
     match (mission, topic) {
         (Some(set), topic) if set.name != sessions::NEW_MISSION || topic.is_none() => {

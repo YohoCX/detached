@@ -2305,3 +2305,91 @@ fn stops_with_names_other_agents_stopped_with_a_session(cx: &mut TestAppContext)
             && lead.read(cx).state == State::Idle
     });
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut TestAppContext) {
+    use detached_core::owner::ShellMessage;
+    use detached_core::proc::pty::CommandBuilder;
+    use detached_core::sessions::{self, MAIN};
+
+    use crate::pty::{Place, Ptys};
+
+    let f = boot(cx);
+    f.list(cx);
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    let checkout = f.dir.path().join("topic");
+    detached_core::git::runner::out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &["worktree", "add", "-b", "topic", checkout.to_str().unwrap()],
+        detached_core::git::runner::Kind::Write,
+    )
+    .unwrap();
+    let set = sessions::adopt(&f.core, &ws, "Msg", &[checkout.to_str().unwrap().into()]).unwrap();
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
+    let spec = Spec::new(&CLAUDE, cwd.to_str().unwrap(), Kind::Chat);
+    let lead = cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.session_saved(&ws, set.clone(), false, cx));
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
+    });
+    wait_for(cx, Duration::from_secs(60), |cx| {
+        lead.read(cx).state == State::Idle
+    });
+    turn(&lead, "fake: say ready", cx);
+    let lead_id = lead.read_with(cx, |s, _| s.id.clone().unwrap());
+
+    let (_peer, peer_id) = open(&f, "default", "fake: say ready", cx);
+    group(&[&lead_id, &peer_id], &[], cx);
+
+    let ptys = cx.read(Ptys::get).clone();
+    let mut cmd = CommandBuilder::new("sleep");
+    cmd.arg("30");
+    let tab = ptys
+        .open_shell(
+            Place::new(ws.clone(), checkout).of_session(Some(set.id.clone())),
+            Some(cmd),
+            None,
+        )
+        .unwrap();
+    let mut main_cmd = CommandBuilder::new("sleep");
+    main_cmd.arg("30");
+    let other_dir = f.dir.path().join("elsewhere");
+    std::fs::create_dir(&other_dir).unwrap();
+    let main_tab = ptys
+        .open_shell(
+            Place::new(ws.clone(), other_dir).of_session(Some(MAIN.into())),
+            Some(main_cmd),
+            None,
+        )
+        .unwrap();
+
+    let groups = cx.read(|cx| shell_peers(cx, tab.as_u64(), None).unwrap());
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0].from, lead_id);
+    assert_eq!(groups[0].peers.len(), 1);
+    assert_eq!(groups[0].peers[0].conversation, peer_id);
+
+    let sent = cx.update(|cx| {
+        shell_send(
+            cx,
+            tab.as_u64(),
+            ShellMessage {
+                from: lead_id.clone(),
+                to: peer_id.clone(),
+                text: "hello from mission shell".into(),
+                generation: None,
+            },
+        )
+    });
+    finish(cx, sent).unwrap();
+    assert_eq!(inbox_of(&peer_id, cx)[0].text, "hello from mission shell");
+
+    let main_groups = cx.read(|cx| shell_peers(cx, main_tab.as_u64(), None).unwrap());
+    assert!(main_groups.is_empty(), "{main_groups:?}");
+
+    ptys.close(&ws, tab).unwrap();
+    ptys.close(&ws, main_tab).unwrap();
+}

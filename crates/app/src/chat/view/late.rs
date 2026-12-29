@@ -71,7 +71,7 @@ impl Late {
             return;
         }
         let (mission, repo) = (self.mission.clone(), self.repo.clone());
-        let opened = self.scope.open_tab(cx, mission, repo, self.n);
+        let opened = self.scope.open_tab(cx, mission.clone(), repo, self.n);
         let scope = self.scope.id().clone();
         self.asking = Some(cx.spawn(async move |this, cx| {
             let show = async {
@@ -85,7 +85,14 @@ impl Late {
                     }
                     TabChat::Gone(past) => Some(Box::new(move |cx| {
                         let provider = model::provider(&past.provider);
-                        open_gone_in_archive(past.repo, provider, past.id, Some(past.title), cx);
+                        open_gone_in_archive(
+                            (scope, mission),
+                            past.repo,
+                            provider,
+                            past.id,
+                            Some(past.title),
+                            cx,
+                        );
                     })),
                     TabChat::Ended => None,
                 })
