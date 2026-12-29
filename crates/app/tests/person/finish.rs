@@ -158,7 +158,7 @@ everywhere!(a_request_is_named_also_when_git_failed_at_first, |place| {
 everywhere!(merged_work_is_finished_and_comes_back, |place| {
     let mut tree = std::path::PathBuf::new();
     let me = &mut Person::at(place, |sb| {
-        let api = common::repo(sb, "api");
+        let api = common::pushed(sb, "api");
         tree = sb.path("topic");
         let at = tree.display().to_string();
         sb.git(&api, &["worktree", "add", "-qb", "topic", &at]);
@@ -181,6 +181,7 @@ everywhere!(merged_work_is_finished_and_comes_back, |place| {
     me.press("Retry payments");
     me.press("Finish");
     me.sees("Finished: Retry payments");
+    me.sees("In main of api, 1 commit is not pushed.");
     me.comes_to("the worktree stays", |_| !tree.exists());
     me.goes_to("History");
     me.press("Retry payments");
