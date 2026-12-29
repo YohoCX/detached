@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::actions::{self, Registration};
 
 const NAME: &str = "theme.name";
+const FILE: &str = "theme.file";
 const MODE: &str = "theme.mode";
 const PINCH_TEXT: &str = "pinch.text";
 /// A cancelled pinch comes without an end on macOS.
@@ -93,6 +94,21 @@ pub fn seed_text_size(percent: i32, cx: &mut App) {
     cx.set_global(StartSize(percent));
 }
 
+fn start_file(dir: &Path, name: &str, saved: Option<PathBuf>) -> (File, Option<PathBuf>) {
+    if let Some(path) = &saved {
+        let one = themes::read_file(dir, path);
+        if let (_, Ok(found)) = files::find(&[one], name, None) {
+            return (found.file, found.path);
+        }
+    } else if file::bundled(name).is_none() {
+        let all = themes::read_files(&themes::stamp(dir), &[]);
+        if let (_, Ok(found)) = files::find(&all, name, None) {
+            return (found.file, found.path);
+        }
+    }
+    (file::bundled(name).cloned().unwrap_or_default(), saved)
+}
+
 /// Shows the chosen theme and follows its file, the plugins and the choice.
 pub fn init(cx: &mut App) {
     if cx.has_global::<Active>() {
@@ -102,8 +118,8 @@ pub fn init(cx: &mut App) {
         detached_core::logger::again("app", format!("the fonts did not load: {e}"));
     }
     let name = chosen(cx);
-    let file = file::bundled(&name).cloned().unwrap_or_default();
     let dir = kernel::core(cx).config_dir.join("themes");
+    let (file, path) = start_file(&dir, &name, ui_state::get(FILE, cx));
     let plugins = kernel::plugins::list(cx, kernel::calls::Scope::local(String::new()));
     let plugins = Interest::new(plugins, cx);
     cx.observe(plugins.resource(), |_, cx| reload(cx)).detach();
@@ -117,7 +133,7 @@ pub fn init(cx: &mut App) {
         error: None,
         system_dark: is_night(cx.window_appearance()),
         seen: None,
-        path: None,
+        path,
         plugins,
         _reading: None,
     });
@@ -260,8 +276,13 @@ fn take(seen: Seen, names: Vec<String>, found: Result<files::Found, String>, cx:
     (active.names, active.seen) = (names, Some(seen));
     match found {
         Ok(found) => {
+            let saved = found.path.clone();
             (active.name, active.file, active.path) = (name, found.file, found.path);
             active.error = None;
+            match saved {
+                Some(path) => ui_state::set(FILE, path, cx),
+                None => ui_state::remove(FILE, cx),
+            }
             show(cx);
         }
         Err(e) => {
@@ -344,6 +365,10 @@ fn show_saved(cx: &mut App) {
     show(cx);
 }
 
+pub(crate) fn reset_text_size(cx: &mut App) {
+    change_text_size(|_| DEFAULT_TEXT_SIZE, cx);
+}
+
 fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
     save_pinched(cx);
     save_text_size(change, cx);
@@ -373,7 +398,7 @@ pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
     ];
     let reset = |window: &mut Window, cx: &mut App| {
         if !kit::frame::whole(window) {
-            change_text_size(|_| DEFAULT_TEXT_SIZE, cx)
+            reset_text_size(cx);
         }
     };
     all.push(actions::register(cx, "text.reset", reset));

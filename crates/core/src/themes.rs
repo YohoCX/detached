@@ -31,6 +31,15 @@ pub fn stamp(dir: &Path) -> Stamp {
     files
 }
 
+/// Reads one theme file from disk, noting whether it lives in `dir`.
+pub fn read_file(dir: &Path, path: &Path) -> ThemeFile {
+    ThemeFile {
+        own: path.parent() == Some(dir),
+        path: path.to_path_buf(),
+        text: fs::read_to_string(path).map_err(|e| e.to_string()),
+    }
+}
+
 /// Reads every plugin and user theme file from disk in load order.
 pub fn read_files(user: &Stamp, plugins: &[PathBuf]) -> Vec<ThemeFile> {
     plugins

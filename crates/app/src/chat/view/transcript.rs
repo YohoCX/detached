@@ -529,6 +529,23 @@ impl ChatView {
         bind_focus(specs, local, window, cx)
     }
 
+    /// Key of a work group: its first step not held by an ask.
+    pub(super) fn work_key(
+        &self,
+        i: usize,
+        n: usize,
+        feed: &[At],
+        cx: &App,
+    ) -> Option<(EntityId, usize)> {
+        let chat = self.session.read(cx);
+        (i..i + n).find_map(|j| {
+            let &at = feed.get(j)?;
+            let session = chat.sessions.get(at.0)?;
+            let item = session.read(cx).items.get(at.1)?;
+            (!self.held_by_ask(at, item, cx)).then(|| (session.entity_id(), at.1))
+        })
+    }
+
     fn prepare_work_focus(
         &self,
         i: usize,
@@ -540,10 +557,10 @@ impl ChatView {
         let (local, specs) = {
             let chat = self.session.read(cx);
             let mut specs = Vec::new();
-            let first = feed
-                .get(i)
-                .and_then(|at| Some((chat.sessions.get(at.0)?, at.1)));
-            if first.is_some_and(|(s, at)| self.open_work.contains(&(s.entity_id(), at))) {
+            if self
+                .work_key(i, n, feed, cx)
+                .is_some_and(|key| self.open_work.contains(&key))
+            {
                 for &at in feed.iter().skip(i).take(n) {
                     self.collect_item_focus(at, cx, &mut specs);
                 }
@@ -625,14 +642,14 @@ impl ChatView {
                 (i, self.answered(said(i), end))
             }
             Row::Work(i, n) => {
+                let Some(key) = self.work_key(i, n, feed, cx) else {
+                    return div().into_any_element();
+                };
                 let entries: Vec<_> = (i..i + n)
                     .filter_map(|j| peek(j).map(|e| (j, e)))
                     .filter(|(_, (at, item))| !self.held_by_ask(*at, item, cx))
                     .collect();
-                if entries.is_empty() {
-                    return div().into_any_element();
-                }
-                (i, self.work_row(&entries, &ctx, cx))
+                (i, self.work_row(key, &entries, &ctx, cx))
             }
             Row::Docs(i) => match peek(i) {
                 Some((_, Item::Docs { repo, needs })) => (i, self.docs(i, repo, needs, cx)),

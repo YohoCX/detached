@@ -49,11 +49,19 @@ impl View {
             .into_any_element()
     }
 
-    fn reload(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn reload(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(rows) = &self.rows_res {
             rows.update(cx, |rows, cx| rows.refresh(cx));
         }
         self.list.refresh(cx);
+        if self.terminal.is_none()
+            && self.error.is_some()
+            && self.current.as_ref().is_some_and(|(_, t)| t.tui.is_some())
+        {
+            self.error = None;
+            self.start_tui(window, cx);
+            cx.notify();
+        }
     }
 
     fn acts(&self, cx: &Context<Self>) -> Vec<Button> {

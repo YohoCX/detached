@@ -188,3 +188,98 @@ fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(cx: &mut Test
     assert_eq!(counts(cx, (0, 0)).2, 0);
     assert_eq!(counts(cx, (0, 2)).2, 3);
 }
+
+#[gpui_kit::test]
+fn find_unfolds_refused_first_work_and_resolved_asks_and_keeps_reveal_focus(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::backend::Question;
+    use gpui_kit::base::test_support::texts;
+    use kernel::session::Answer;
+    use kit::find::Searched;
+
+    let refused = Tool {
+        id: "t1".into(),
+        kind: Some("execute".into()),
+        title: Some("rm -rf build".into()),
+        status: Some("failed".into()),
+        ..Tool::default()
+    };
+    let edit = Tool {
+        id: "t2".into(),
+        kind: Some("edit".into()),
+        title: Some("README.md".into()),
+        status: Some("completed".into()),
+        input: Some(serde_json::json!({"path": "README.md"})),
+        output: Some(serde_json::json!("ok")),
+        ..Tool::default()
+    };
+    let items = vec![
+        Item::Tool(refused.clone()),
+        Item::Tool(edit),
+        Item::Ask {
+            id: "a1".into(),
+            tool: refused,
+            answer: Answer::Rejected,
+            always: None,
+            questions: vec![],
+            danger: None,
+        },
+        Item::Ask {
+            id: "a2".into(),
+            tool: Tool::default(),
+            answer: Answer::Once,
+            always: None,
+            questions: vec![Question {
+                question: "Which way?".into(),
+                header: "Way".into(),
+                multi: false,
+                options: vec![],
+            }],
+            danger: None,
+        },
+    ];
+    let (window, view, session) = opened(cx, items);
+    let session_id = session.entity_id();
+    render(cx, window);
+
+    view.update(cx, |v, cx| {
+        v.go_to(&(0, 1), cx);
+        v.go_to(&(0, 3), cx);
+    });
+    render(cx, window);
+
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert!(v.open_work.contains(&(session_id, 1)));
+        assert!(v.open_resolved_asks.contains("a2"));
+    });
+    cx.update_window(window, |_, w, cx| {
+        w.activate_window();
+        let shown: Vec<_> = texts(w).into_iter().map(|t| t.text().to_owned()).collect();
+        assert!(
+            shown.iter().any(|t| t.contains("Edit README.md")),
+            "{shown:?}"
+        );
+        assert!(shown.iter().any(|t| t.contains("Which way?")), "{shown:?}");
+        let mut reached = false;
+        for _ in 0..40 {
+            w.focus_next(cx);
+            w.render_frame(cx);
+            if w.try_find(("chat.step", 1usize))
+                .is_some_and(|e| e.focused() == Some(true))
+            {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "tool step did not take focus");
+        let reveal = crate::actions::all_in(Some(w), cx)
+            .into_iter()
+            .find(|(a, _)| a.id == "file.reveal")
+            .unwrap()
+            .1;
+        assert_eq!(reveal, None);
+    })
+    .unwrap();
+}

@@ -45,6 +45,8 @@ pub struct Entry {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub themes_only: bool,
 }
 
 impl Catalog {

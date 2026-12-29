@@ -319,3 +319,27 @@ fn a_text_too_big_for_another_machine_is_told_from_a_file_that_is_no_text() {
     me.sees("raw.bin: Attach a text file or image from this computer");
     me.sees("big.log: Over 100 KB");
 }
+
+#[test]
+fn a_long_paste_replaces_the_selection_in_the_box() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    let long = format!(
+        "{}fake: say Got it",
+        (0..30).map(|n| format!("line {n}\n")).collect::<String>()
+    );
+    me.types("old words");
+    me.key("secondary-a");
+    me.pastes_text(&long);
+    me.sees("Pasted, 31 lines");
+    me.comes_to("the selected text stayed", |l| !l.holds("old words"));
+    me.key("secondary-z");
+    me.finds_written("old words");
+    me.press("Remove Pasted, 31 lines");
+    me.key("secondary-a");
+    me.pastes_text(&long);
+    me.sees("Pasted, 31 lines");
+    me.key("enter");
+    me.hears("Got it");
+    me.sees_no("old words");
+}

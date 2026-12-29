@@ -77,6 +77,48 @@ unbound every leader sequence. Other multi-command prefix clashes also named onl
 To look at: binding a sequence that starts with the leader and hits an existing leader command still offers
 `Use them here`, which unbinds both the direct chord and the leader chord of that command.
 
+## Plugin themes apply to every workspace and load before the window opens
+
+Themes in a workspace-scoped plugin never showed in Appearance, and user or plugin themes flashed Graphite at start.
+
+- Theme-only catalog entries (`Entry::themes_only`, `Manifest::themes_only`) are offered for every workspace only;
+  workspace-scoped plugins with themes note on Installed that themes show when installed for every workspace.
+  `appearance::take` saves `theme.file` in `ui.json`, read via `themes::read_file` in `appearance::init` before open.
+- Why / Rejected: Appearance is shared across all windows, so loading one workspace's themes would recolor other
+  windows; scanning all plugins synchronously on startup was rejected in favor of reading the one saved theme file.
+- Rule / Tests: `Manifest::themes_only`, `Page::offer`, `Page::entry`, `appearance::start_file`;
+  `person::plugins::a_plugin_of_one_workspace_says_its_themes_need_every_workspace`,
+  `person::looks::an_own_or_plugin_theme_holds_from_the_first_look_after_a_restart`.
+
+To look at: catalog publishing must set `themes_only: true` for future theme-only entries; if a plugin is disabled
+offline, its cached `theme.file` paints once on startup before `reload` reports it missing.
+
+## Every added folder without its own group gets a head
+
+Adding a folder whose repositories sit in subfolders or alone in `Other folders` left no head to remove or lock it.
+
+- `extra_groups` gives a folder head and menu to every added folder without its own group or solo repo; `build_group`
+  shows the empty-folder row only when no listed repo sits inside and hides the fold chevron with no direct rows.
+- Why / Rejected: listing folders only in Settings was rejected because folder actions live on Repositories.
+- Rule / Test: `rows::extra_groups` (`repos/list/rows.rs`), `build_group` (`repos/list.rs`);
+  `person::repos::an_added_folder_with_subfolders_is_marked_read_only_and_removed`.
+
+To look at: a workspace with one repo in its default folder now shows that folder's head under `Other folders`.
+
+## Orphan worktree removal accepts a listed worktree's main repository
+
+Removing a merged worktree whose main repo lives outside the workspace failed as "no longer listed".
+
+- `calls::git::edit_worktree` accepts `WorktreeEdit::Remove` when `path` is listed and its `worktree_of` equals
+  `repo`, while still refusing unlisted `Create`, unlisted `Remove` and mismatched `repo`.
+- Why / Rejected: passing the worktree path as `repo` was rejected because `git worktree remove` acts on the main
+  repository and the kernel still validates both paths.
+- Rule / Tests: `calls::git::edit_worktree` (`crates/kernel/src/calls/git.rs`);
+  `person::trees::an_orphan_worktree_that_is_merged_is_removed`,
+  `kernel::calls::git::tests::an_unlisted_repository_is_refused_except_removing_its_listed_worktree`.
+
+To look at: matching compares stored strings (`r.path == *path`, `r.worktree_of == repo`), relying on listed paths.
+
 ## Small ones
 
 - `dock::place::widen` returns early when `room <= 0` or `part::least() / room >= 0.5` so keyboard resize never
@@ -85,3 +127,14 @@ To look at: binding a sequence that starts with the leader and hits an existing 
 - `appearance::reload` passes `active.path` as `last` to `files::find` only when `active.name == name`, so a broken
   active custom theme does not block switching to another theme
   (`person::looks::a_broken_theme_still_lets_one_switch_to_another`).
+- `plugins::tab::View::reload` clears `error` and calls `start_tui` (bumping `launch`) for failed TUI tabs
+  (`person::plugins::a_failed_plugin_terminal_starts_when_tried_again`).
+- Settings `Reset` calls `appearance::reset_text_size` directly; `terminal::input::handle_font_action` checks
+  `kit::frame::whole(window)` before resetting terminal font size
+  (`person::looks::reset_beside_text_size_and_zero_in_a_terminal_act_on_the_right_zoom`).
+- `ChatView::paste` clears any non-empty selection via `replace("", window, cx)` before pushing a long-paste chip so
+  undo still restores it (`person::composer::a_long_paste_replaces_the_selection_in_the_box`).
+- `ChatView::work_key` (first non-held step) is shared by `work_row`, `prepare_work_focus` and `find::open_to`, and
+  answered asks unfold via `open_resolved_asks`
+  (`app::chat::view::tests::find_unfolds_refused_first_work_and_resolved_asks_and_keeps_reveal_focus`,
+  `person::answers::find_unfolds_an_answered_question`).

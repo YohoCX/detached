@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{App, Context, EntityId, FocusHandle, Focusable, ListOffset, Pixels};
-use kernel::session::Item;
+use kernel::session::{Answer, Item};
 use kit::find::{Regex, Searched};
 
 use super::format::{kind, title};
@@ -113,17 +113,31 @@ impl ChatView {
 
     /// Unfolds what `place` stands in.
     fn open_to(&mut self, place: &At, row: usize, cx: &App) {
-        let Some(transcript) = &self.transcript else {
+        let Some(transcript) = self.transcript.clone() else {
             return;
         };
         let key = |at: At| Some((self.session.read(cx).sessions.get(at.0)?.entity_id(), at.1));
         match transcript.rows[row] {
-            Row::Work(first, _) => {
-                let work = transcript.items.get(first).and_then(|at| key(*at));
+            Row::Work(first, len) => {
+                let work = self.work_key(first, len, &transcript.items, cx);
+                let thought = key(*place);
                 self.open_work.extend(work);
-                self.expanded_thoughts.extend(key(*place));
+                self.expanded_thoughts.extend(thought);
             }
-            _ => self.open_said.extend(key(*place)),
+            _ => {
+                let resolved = self.session.read(cx).sessions.get(place.0).and_then(|s| {
+                    match s.read(cx).items.get(place.1) {
+                        Some(Item::Ask { id, answer, .. }) if *answer != Answer::Waiting => {
+                            Some(id.clone())
+                        }
+                        _ => None,
+                    }
+                });
+                match resolved {
+                    Some(id) => _ = self.open_resolved_asks.insert(id),
+                    None => self.open_said.extend(key(*place)),
+                }
+            }
         }
     }
 }

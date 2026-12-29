@@ -129,6 +129,9 @@ impl Page {
                     r.control(act("update", "Update", change).main())
                 }
                 (Some(_), None) => r.control(said(id("status"), "Installed", Tone::Dim)),
+                (None, _) if entry.themes_only && into != Scope::Global => {
+                    r.control(said(id("status"), "Every workspace only", Tone::Dim))
+                }
                 (None, _) => {
                     let version = entry.version.clone();
                     let change = Change::InstallCatalog(into, entry.id.clone(), version);

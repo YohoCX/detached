@@ -523,6 +523,19 @@ impl Manifest {
             .err()
             .map(|e| e.to_string())
     }
+
+    pub fn themes_only(&self) -> bool {
+        !self.themes.is_empty()
+            && self.tabs.is_empty()
+            && self.actions.is_empty()
+            && self.schedules.is_empty()
+            && self.worktree.is_none()
+            && self.tracker.is_none()
+            && self.mcp.is_none()
+            && self.docs.is_none()
+            && self.files.is_empty()
+            && self.hooks.is_empty()
+    }
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {

@@ -146,13 +146,13 @@ impl Render for Page {
         );
         let text = setting("settings.text", "Text size")
             .control(
-                act(
-                    "text.reset",
-                    "Reset",
-                    percent != DEFAULT_TEXT_SIZE,
-                    "It is the usual size",
-                )
-                .quiet(),
+                button("text.reset", "Reset")
+                    .quiet()
+                    .disabled(percent == DEFAULT_TEXT_SIZE)
+                    .when(percent == DEFAULT_TEXT_SIZE, |b| {
+                        b.tip("It is the usual size")
+                    })
+                    .on_click(|_, _, cx| appearance::reset_text_size(cx)),
             )
             .control(step);
         let pinches = ["Enlarge the picture", "Change the text size"];

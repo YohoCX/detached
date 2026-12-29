@@ -272,3 +272,20 @@ everywhere!(each_repository_shares_what_is_its_own, |place| {
     shares(me, false);
     me.sees_no("Keep only here");
 });
+
+everywhere!(an_orphan_worktree_that_is_merged_is_removed, |place| {
+    let mut tree = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let outside = sb.clone_pair("outside");
+        tree = sb.path("repos/orphan");
+        let at = tree.display().to_string();
+        sb.git(&outside, &["worktree", "add", "-qb", "orphan", &at]);
+    });
+    me.goes_to("Repositories");
+    me.sees("1 worktree is merged and clean");
+    me.press("Review…");
+    me.press("Remove the worktree");
+    me.sees_no("merged and clean");
+    assert!(!tree.exists());
+});

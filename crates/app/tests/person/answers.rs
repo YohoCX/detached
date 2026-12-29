@@ -279,3 +279,17 @@ everywhere!(docs_a_turn_made_old_are_told_and_renewed, |place| {
     me.press("Update them");
     me.sees("this turn changed files");
 });
+
+#[test]
+fn find_unfolds_an_answered_question() {
+    let me = &mut begins_over(Place::Here, WORDS, "{}", |sb, _| common::step_by_step(sb));
+    me.sees("Payments wait");
+    me.says("Ask\nfake: question two");
+    me.press("Skip all");
+    me.sees("answered null");
+    me.sees_no("And then?");
+    me.key("secondary-f");
+    me.types("And then?");
+    me.sees("1 of 1");
+    me.sees("And then?");
+}
