@@ -351,6 +351,8 @@ everywhere!(a_question_is_argued_by_several, |place| {
     me.sees("against it");
     me.sees("not so");
     me.sees("The cap is left to the owner");
+    me.press("Council");
+    me.sees("Should it stay? · 1 round");
 });
 
 everywhere!(ideas_for_a_question_are_ranked, |place| {
@@ -689,3 +691,28 @@ everywhere!(a_question_stays_when_its_council_cannot_start, |place| {
     me.finds_written("What next?");
     me.finds_written("50k");
 });
+
+everywhere!(
+    what_the_verifier_wrote_is_shown_and_told_to_the_fix,
+    |place| {
+        let (me, _topic) = &mut finds(place);
+        let refined = VERDICT.replace("confirmed", "refined").replace(
+            r#""same_as": "e1""#,
+            r#""body": "Only when attempt is negative""#,
+        );
+        role(&me.sb, "verifier", &format!("{refined}; {DONE}"));
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.press("Start");
+        me.sees("Six is too much");
+        me.sees("Only when attempt is negative");
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.finds_written("Only when attempt is negative");
+        me.press("Cancel");
+        me.press("Wide");
+        me.press("Flow");
+        me.sees("refined: Only when attempt is negative");
+    }
+);

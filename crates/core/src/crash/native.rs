@@ -49,6 +49,11 @@ extern "C" fn mark(signal: libc::c_int) {
     }
 }
 
+/// Rust is about to abort over a panic that has its own report.
+pub(super) fn leave_abort() {
+    unsafe { libc::signal(libc::SIGABRT, libc::SIG_DFL) };
+}
+
 fn recover(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     let Some(record) = bytes.as_chunks::<8>().0.last() else {
         return Ok(());
@@ -83,5 +88,30 @@ mod tests {
         assert!(report.contains("coredumpctl info 4321"));
         #[cfg(target_os = "macos")]
         assert!(report.contains("Console › Crash Reports"));
+    }
+
+    #[test]
+    fn an_abort_after_a_panic_leaves_the_panics_report_the_newest() {
+        const DIR: &str = "DETACHED_TEST_CRASH";
+        extern "C" fn boom(what: libc::c_int) {
+            assert!(what == 0, "real boom");
+        }
+        if let Some(dir) = std::env::var_os(DIR) {
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
+            let dir = std::path::PathBuf::from(dir);
+            install(&dir).unwrap();
+            std::panic::set_hook(Box::new(move |info| super::super::save(&dir, info)));
+            boom(1);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        crate::testutil::alone(&name, |cmd| _ = cmd.env(DIR, dir.path())).unwrap_err();
+        install(dir.path()).unwrap();
+        let newest = fs::read_to_string(super::super::newest(dir.path()).unwrap()).unwrap();
+        assert!(newest.contains("panic: real boom"), "{newest}");
     }
 }

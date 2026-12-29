@@ -13,7 +13,7 @@ use super::super::files::{
 use super::super::mcp::Server;
 use super::super::pipe::{HostFn, RpcCall};
 use super::super::rpc::Daemon;
-use super::super::{FileHandler, Manifest, expand_plugin_dir, other, program, valid_file_name};
+use super::super::{FileHandler, Manifest, expand_plugin_dir, other, valid_file_name};
 use super::{TestEnv, TestOptions, TestReport, test_env};
 use crate::error::{Error, Result};
 use crate::proc;
@@ -212,7 +212,7 @@ pub(super) fn check_files(
                 .as_ref()
                 .ok_or_else(|| other("[[files]] needs run or an [mcp] server"))?;
             let spec = proc::Spec {
-                program: program(dir, &run[0], path_var)?,
+                program: super::runner::resolve_program(dir, m, &run[0], path_var, cancel)?,
                 args: run[1..].iter().map(|a| expand_plugin_dir(a, dir)).collect(),
                 cwd: dir.to_path_buf(),
                 env: env_cfg.vars.clone(),

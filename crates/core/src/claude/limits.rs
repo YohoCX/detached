@@ -44,3 +44,13 @@ pub(super) fn limits(r: &Value) -> Vec<Limit> {
         .flatten()
         .collect()
 }
+
+/// Tokens in and out, read from and written to the cache, by the `usage` of a turn's results.
+pub(super) fn result_usage(all: &[Value]) -> (Option<(u64, u64)>, Option<u64>, Option<u64>) {
+    let sum = |key: &str| (all.iter().filter_map(|u| u[key].as_u64())).reduce(|a, b| a + b);
+    (
+        sum("input_tokens").zip(sum("output_tokens")),
+        sum("cache_read_input_tokens"),
+        sum("cache_creation_input_tokens"),
+    )
+}

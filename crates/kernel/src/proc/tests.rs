@@ -524,3 +524,17 @@ fn log_lines_notify_proc_without_waking_procs_global(cx: &mut gpui::TestAppConte
     done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
     assert!(global_hits.get() >= 1);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_question_is_seen_before_its_line_ends(cx: &mut gpui::TestAppContext) {
+    let command = "printf 'Proceed? '; until [ -f go ]; do sleep 0.05; done; echo yes; sleep 30";
+    let (dir, repo) = slow(cx, command);
+    done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
+    let p = cx.read(|cx| get(cx, &repo, "slow").unwrap());
+    let mut shows = |line: &str| crate::wait_until(cx, |cx| p.read(cx).log == [line]);
+    shows("Proceed?");
+    std::fs::write(dir.path().join("repo/go"), "").unwrap();
+    shows("Proceed? yes");
+    done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
+}
