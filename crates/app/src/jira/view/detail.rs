@@ -10,11 +10,12 @@ use gpui_kit::{
 };
 use kernel::calls::{JiraIssueDetail, Scope};
 use kernel::jira as kernel_jira;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
+use kit::Tone;
 use kit::basis::{Icon, code, column, divider, heading, row, scroll, small, tiny};
 use kit::controls::{button, icon_button, menu, tag, tag_menu};
 use kit::markdown::{Markdown, Options};
-use kit::patterns::empty;
+use kit::patterns::{empty, said};
 use kit::tokens::{space, width};
 
 use super::super::chip::move_items;
@@ -331,26 +332,25 @@ impl IssueView {
 
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let key = &self.key;
-        let (value, error, loading) = {
-            let r = self.detail.read(cx);
-            (r.value.clone(), r.error.clone(), r.loading())
+        let state = match self.detail.read(cx).known() {
+            Known::Reading => Ok(None),
+            Known::Failed(err) => Err(err.to_owned()),
+            Known::Is(detail, why) => Ok(Some((detail.clone(), why.map(str::to_owned)))),
         };
-        if value.is_none() && loading {
-            let text = format!("Loading {key}…");
-            return empty(text).id("jira.detail.loading").into_any_element();
-        }
-        if let Some(err) = error
-            && value.is_none()
-        {
-            let retry = button("jira.detail.retry", "Try again")
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-            return empty(err)
-                .id("jira.detail.error")
-                .button(retry)
-                .into_any_element();
-        }
-        let Some(detail) = value else {
-            return div().flex_1().into_any_element();
+        let (detail, stale) = match state {
+            Ok(None) => {
+                let text = format!("Loading {key}…");
+                return empty(text).id("jira.detail.loading").into_any_element();
+            }
+            Err(err) => {
+                let retry = button("jira.detail.retry", "Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+                return empty(err)
+                    .id("jira.detail.error")
+                    .button(retry)
+                    .into_any_element();
+            }
+            Ok(Some(pair)) => pair,
         };
         self.source = self.source.take().or(detail.source);
         let issue = detail.issue;
@@ -369,6 +369,7 @@ impl IssueView {
                 .max_w(width::page())
                 .p(space::XL)
                 .gap(space::LG)
+                .children(stale.map(|e| said("jira.detail.stale", e, Tone::Bad)))
                 .child(header)
                 .child(
                     div()

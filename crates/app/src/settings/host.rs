@@ -139,6 +139,15 @@ impl Host {
         let drafts = self.drafts.remove(&key).unwrap_or_default();
         let screen = cx.new(|cx| Screen::new(e.0, key, drafts, return_focus, window, cx));
         set_active_pages(screen.read(cx).page_ids(cx), cx);
+        let views: Vec<_> = screen
+            .read(cx)
+            .pages
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect();
+        for view in &views {
+            crate::seen::tell(view, true, cx);
+        }
         screen.update(cx, |d, cx| d.open(e, window, cx));
         let closed = cx.subscribe_in(
             &screen,
@@ -184,6 +193,9 @@ impl Host {
         }
         for view in agents.values() {
             super::agents::reset_scan(view, cx);
+        }
+        for view in pages.values() {
+            crate::seen::tell(view, false, cx);
         }
         self.drafts.insert(context, Drafts { pages, agents });
         return_focus

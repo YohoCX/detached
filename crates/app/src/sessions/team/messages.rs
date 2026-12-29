@@ -55,7 +55,7 @@ fn pick<'a>(inboxes: &[(&'a String, &'a [Message])]) -> Vec<(&'a String, &'a Mes
                 .filter_map(move |(j, m)| Some((m.at?, j, i, *to, m)))
         })
         .collect();
-    dated.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+    dated.sort_by_key(|d| std::cmp::Reverse((d.0, d.1, d.2)));
     let mut out: Vec<_> = dated
         .into_iter()
         .take(LAST)

@@ -50,8 +50,8 @@ pub(super) fn shown<V: 'static>(
 /// Leaves markdown preview for source; editable files enter Edit without changing the saved preference.
 pub(super) fn leave_preview(
     code: &Entity<Code>,
-    preview: &mut Option<Entity<Markdown>>,
     editable: bool,
+    preview: &mut Option<Entity<Markdown>>,
     cx: &mut App,
 ) {
     if preview.take().is_some() && editable {

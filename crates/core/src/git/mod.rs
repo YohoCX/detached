@@ -173,6 +173,44 @@ pub fn git_common_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
     ))
 }
 
+/// `root`, its main checkout, and every existing linked worktree sharing its git common dir.
+pub(crate) fn checkouts(env: &Env, root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_path_buf()];
+    let mut seen = std::collections::HashSet::from([crate::os::real(root)]);
+    let Ok(common) = git_common_dir(env, root) else {
+        return roots;
+    };
+    let mut extra = vec![];
+    let mut add = |p: PathBuf| {
+        if p.is_dir() && seen.insert(crate::os::real(&p)) {
+            extra.push(p);
+        }
+    };
+    if common.ends_with(".git")
+        && let Some(main) = common.parent()
+    {
+        add(main.to_path_buf());
+    }
+    for entry in std::fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Some(wt) = std::fs::read_to_string(entry.path().join("gitdir"))
+            .ok()
+            .and_then(|t| match t.trim() {
+                "" => None,
+                t => entry.path().join(t).parent().map(crate::os::lexical),
+            })
+        {
+            add(wt);
+        }
+    }
+    extra.sort();
+    roots.extend(extra);
+    roots
+}
+
 /// What Git said besides the counters it draws for `--progress`.
 fn without_counters(stderr: &str) -> String {
     const COUNTERS: [&str; 8] = [

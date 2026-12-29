@@ -224,6 +224,44 @@ everywhere!(a_file_that_went_with_its_folder_is_saved_again, |place| {
     holds(me, "deep/down.txt", "My one\n");
 });
 
+everywhere!(
+    dropping_unsaved_text_on_a_deleted_file_shows_it_is_gone,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            seed(sb);
+            fs::write(sb.path("outside.txt"), "loose\n").unwrap();
+        });
+        opens(me);
+        writes_into(me, "notes.txt", "My ");
+        fs::remove_file(me.sb.path("repos/api/notes.txt")).unwrap();
+        me.sees("The file was deleted on disk while you edited it.");
+        me.press("Drop my text");
+        me.sees("File not found: notes.txt");
+        me.sees_no("not saved");
+        let look = me.stands_still();
+        assert_eq!(look.buttons("Edit"), 0, "{}", look.describe());
+        assert_eq!(look.buttons("Save"), 0, "{}", look.describe());
+
+        me.writes("api", "notes.txt", "back\n");
+        me.finds_written("back");
+
+        if place == Place::Here {
+            let outside = me.sb.path("outside.txt");
+            me.is_handed(&[outside.clone()]);
+            me.press("Edit");
+            me.types("My ");
+            me.finds_written("My loose");
+            fs::remove_file(&outside).unwrap();
+            me.sees("The file was deleted on disk while you edited it.");
+            me.press("Drop my text");
+            me.sees("No file here");
+            me.sees_no("not saved");
+            let look = me.stands_still();
+            assert_eq!(look.buttons("Edit"), 0, "{}", look.describe());
+        }
+    }
+);
+
 everywhere!(what_is_not_saved_is_asked_about_before_it_goes, |place| {
     let me = &mut Person::at(place, |sb| {
         seed(sb);

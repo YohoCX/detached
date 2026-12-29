@@ -20,6 +20,7 @@ use futures::lock::Mutex;
 use futures::{FutureExt, StreamExt};
 use gpui_kit::{App, Global, GraphicalEnvironment, Task, Window, WindowingRequest};
 use kernel::blocking;
+use kernel::calls::ScopeId;
 #[cfg(unix)]
 use kernel::{activity::Activity, remote::devices};
 use serde_json::Value;
@@ -68,7 +69,7 @@ type Request = (Option<u64>, Ask, reply::Sender<Result<Value>>);
 
 fn setup(
     socket: PathBuf,
-    query: impl Fn(&str, &mut App) -> Task<Result<Value>> + 'static,
+    query: impl Fn(ScopeId, &str, &mut App) -> Task<Result<Value>> + 'static,
     cx: &mut App,
 ) -> (Arc<Tabs>, owner::Handler) {
     let tabs = Arc::new(Tabs::default());
@@ -93,8 +94,7 @@ fn setup(
     kernel::spawn(cx, async move |cx| {
         while let Some((tab, ask, send)) = rx.next().await {
             let answer = cx.update(|cx| match (tab, ask) {
-                (Some(tab), Ask::Q(q)) => query_tab(tab, &q, &query, cx),
-                (None, Ask::Q(q)) => query(&q, cx),
+                (tab, Ask::Q(q)) => query(query_scope(tab, cx), &q, cx),
                 (Some(tab), Ask::Env(profile)) => env(tab, profile, cx),
                 #[cfg(unix)]
                 (Some(_), Ask::Events { after }) => Task::ready(
@@ -190,7 +190,7 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
 /// Serves an already-bound owner socket; `query` answers `detached-cli q`.
 pub fn attach(
     bound: Bound,
-    query: impl Fn(&str, &mut App) -> Task<Result<Value>> + 'static,
+    query: impl Fn(ScopeId, &str, &mut App) -> Task<Result<Value>> + 'static,
     cx: &mut App,
 ) -> Result<()> {
     let (tabs, handle) = setup(bound.path().to_path_buf(), query, cx);
@@ -474,21 +474,12 @@ pub fn claim_or_handoff(data: &Path, headless: bool, paths: &[PathBuf]) -> Resul
     }
 }
 
-fn query_tab(
-    tab: u64,
-    q: &str,
-    fallback: &impl Fn(&str, &mut App) -> Task<Result<Value>>,
-    cx: &mut App,
-) -> Task<Result<Value>> {
-    match kernel::pty::Ptys::get(cx).tab_context(tab) {
-        Some((ws, _)) if !ws.is_empty() => kernel::host::query_in(
-            cx,
-            kernel::calls::ScopeId::local(ws),
-            &kernel::host::Identity::owner(),
-            q,
-        ),
-        _ => fallback(q, cx),
-    }
+fn query_scope(tab: Option<u64>, cx: &App) -> ScopeId {
+    tab.and_then(|tab| kernel::pty::Ptys::get(cx).tab_context(tab))
+        .map(|(ws, _)| ws)
+        .filter(|ws| !ws.is_empty())
+        .map(ScopeId::local)
+        .unwrap_or_else(|| kernel::workspace::Workspace::get(cx).local_id().clone())
 }
 
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {

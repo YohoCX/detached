@@ -4,8 +4,8 @@ use std::sync::{LazyLock, Mutex};
 
 use crate::env::Env;
 use crate::error::Result;
-use crate::git::git_dir;
 use crate::git::runner::{Kind, out};
+use crate::git::{git_common_dir, git_dir};
 use crate::types::{CommitSummary, FileChange, InProgress, RepoStatus};
 
 const CACHE_CAP: usize = 512;
@@ -91,9 +91,23 @@ fn read_status(env: &Env, repo: &Path, with_commit: bool) -> Result<RepoStatus> 
     let mut st = parse_status(&out(env, repo, &args, Kind::Read)?);
     if with_commit && let Some(head) = &st.head {
         st.last_commit = last_commit(env, repo, head)?;
+        if st.branch.is_some()
+            && (st.upstream.is_none() || st.upstream_gone)
+            && git_common_dir(env, repo).is_ok_and(|common| has_remote(&common))
+        {
+            let rev = ["rev-list", "-1", head.as_str(), "--not", "--remotes"];
+            st.unpushed = out(env, repo, &rev, Kind::Read)
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        }
     }
+    st.in_progress = in_progress(env, repo)?;
+    Ok(st)
+}
+
+pub(crate) fn in_progress(env: &Env, repo: &Path) -> Result<Option<InProgress>> {
     let dir = git_dir(env, repo)?;
-    st.in_progress = [
+    Ok([
         ("rebase-merge", InProgress::Rebase),
         ("rebase-apply", InProgress::Rebase),
         ("MERGE_HEAD", InProgress::Merge),
@@ -103,8 +117,33 @@ fn read_status(env: &Env, repo: &Path, with_commit: bool) -> Result<RepoStatus> 
     ]
     .into_iter()
     .find(|(f, _)| dir.join(f).exists())
-    .map(|(_, s)| s);
-    Ok(st)
+    .map(|(_, s)| s))
+}
+
+/// Whether git config under `common` defines a remote with a URL.
+fn has_remote(common: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(common.join("config")) else {
+        return false;
+    };
+    let mut in_remote = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let mut parts = section.trim().splitn(2, char::is_whitespace);
+            let kind = parts.next().unwrap_or("");
+            let name = parts.next().map(str::trim).unwrap_or("");
+            in_remote = kind.eq_ignore_ascii_case("remote")
+                && name.starts_with('"')
+                && name.ends_with('"')
+                && name.len() >= 2;
+        } else if in_remote
+            && let Some((key, val)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("url")
+            && !val.trim().is_empty()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl InProgress {
@@ -117,6 +156,17 @@ impl InProgress {
             Self::Bisect => "BISECTING",
         }
     }
+
+    /// A merge or a rebase left in the middle.
+    pub const fn unfinished(&self) -> &'static str {
+        match self {
+            Self::Merge => "a merge is not finished",
+            Self::Rebase => "a rebase is not finished",
+            Self::CherryPick => "a cherry-pick is not finished",
+            Self::Revert => "a revert is not finished",
+            Self::Bisect => "a bisect is not finished",
+        }
+    }
 }
 
 fn parse_status(text: &str) -> RepoStatus {
@@ -125,6 +175,7 @@ fn parse_status(text: &str) -> RepoStatus {
         head: None,
         upstream: None,
         upstream_gone: false,
+        unpushed: false,
         ahead: 0,
         behind: 0,
         changes: vec![],
@@ -338,5 +389,45 @@ mod tests {
             third.last_commit.as_ref().map(|c| c.subject.as_str()),
             Some("next commit")
         );
+    }
+
+    #[test]
+    fn unpushed_marks_untracked_branch_with_remote_commits_only() {
+        let sb = Sandbox::new();
+        let env = sb.state.env();
+
+        let local = sb.path("local");
+        std::fs::create_dir(&local).unwrap();
+        sb.git(&local, &["init", "-q"]);
+        sb.commit(&local, "a.txt", "a\n", "local only");
+        assert!(!status(&env, &local).unwrap().unpushed);
+
+        sb.git(
+            &local,
+            &["remote", "add", "origin", "https://example.invalid/r.git"],
+        );
+        assert!(status(&env, &local).unwrap().unpushed);
+
+        let work = sb.clone_pair("work");
+        assert!(!status(&env, &work).unwrap().unpushed);
+
+        sb.git(&work, &["switch", "-qc", "feat"]);
+        assert!(!status(&env, &work).unwrap().unpushed);
+
+        sb.commit(&work, "b.txt", "b\n", "feature commit");
+        assert!(status(&env, &work).unwrap().unpushed);
+
+        sb.git(&work, &["switch", "-q", "--detach"]);
+        assert!(!status(&env, &work).unwrap().unpushed);
+
+        sb.git(&work, &["switch", "-q", "feat"]);
+        sb.git(&work, &["push", "-q", "-u", "origin", "feat"]);
+        let pushed = status(&env, &work).unwrap();
+        assert!(!pushed.unpushed && pushed.ahead == 0);
+
+        sb.commit(&work, "c.txt", "c\n", "after gone");
+        sb.git(&work, &["update-ref", "-d", "refs/remotes/origin/feat"]);
+        let gone = status(&env, &work).unwrap();
+        assert!(gone.upstream_gone && gone.unpushed);
     }
 }

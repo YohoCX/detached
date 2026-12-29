@@ -415,6 +415,9 @@ impl FileView {
             Ok(Loaded::File(Content::Missing)) => {
                 return self.placeholder(format!("File not found: {}", self.loc.path), cx);
             }
+            Ok(Loaded::File(Content::Folder)) => {
+                return self.placeholder(format!("{} is a folder", self.loc.path), cx);
+            }
             Ok(Loaded::File(c)) => return self.placeholder(content::describe(&c), cx),
             Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
@@ -426,13 +429,17 @@ impl FileView {
         let restored = self.restored.take();
         let file = (editable || unsaved).then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());
-        self.code.update(cx, |c, cx| {
+        let gone = self.code.update(cx, |c, cx| {
             c.set_editable(editable, cx);
             c.set_file(file);
             if let Some(draft) = draft.filter(|_| editable && reveal && !c.unsaved()) {
                 c.set_draft(path, observed, draft, window, cx);
             } else if let Some(text) = observed {
                 c.set(path, text, !reveal, window, cx);
+            }
+            if matches!(observed, Some(None)) && !c.unsaved() {
+                c.leave(cx);
+                return true;
             }
             if let Some(at) = restored {
                 c.restore(at, cx);
@@ -445,7 +452,11 @@ impl FileView {
             } else {
                 c.detach_plugin(cx);
             }
+            false
         });
+        if gone {
+            return self.placeholder(format!("File not found: {}", self.loc.path), cx);
+        }
         let fixed = fixed.map(Into::into);
         self.body = Body::Text { conflicted, fixed };
         if !self.is_markdown() || reveal {
@@ -507,7 +518,7 @@ impl FileView {
 
     /// Shows the source and finds words there.
     fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(cx), cx);
+        reading::leave_preview(&self.code, self.can_edit(cx), &mut self.preview, cx);
         cx.notify();
         kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
     }
@@ -517,7 +528,7 @@ impl FileView {
             return;
         }
         // Go to Line shows the source without changing what a markdown file opens in.
-        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(cx), cx);
+        reading::leave_preview(&self.code, self.can_edit(cx), &mut self.preview, cx);
         let goto = cx.new(|cx| GotoLine::new(window, cx));
         let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
             this.goto = None;

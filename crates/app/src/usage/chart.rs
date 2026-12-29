@@ -79,6 +79,14 @@ pub(super) fn sums(t: &Totals, notes: &[MachineNote], cx: &App) -> AnyElement {
 /// The machines whose numbers are old or not there.
 pub(super) fn machines(notes: &[MachineNote]) -> Option<impl IntoElement + use<>> {
     let words = |note: &MachineNote| match note {
+        MachineNote::Counting {
+            name,
+            saved_at_ms: Some(saved_at_ms),
+        } => format!("{name}: counting (as of {})", at(saved_at_ms / 1000, now())),
+        MachineNote::Counting {
+            name,
+            saved_at_ms: None,
+        } => format!("{name}: counting"),
         MachineNote::AsOf { name, saved_at_ms } => {
             format!("{name}: as of {}", at(saved_at_ms / 1000, now()))
         }

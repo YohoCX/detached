@@ -830,6 +830,59 @@ everywhere!(
 );
 
 everywhere!(
+    deleting_many_missions_keeps_drafts_of_the_gone_when_one_fails,
+    |place| {
+        let mut of = vec![];
+        let me = &mut Person::at(place, |sb| {
+            of = ["api", "web"].map(|name| mission(sb, name)).into();
+        });
+        me.press("api work");
+        me.press_tab("Files");
+        me.press("notes.txt");
+        me.finds_written("As it was");
+        me.press("Edit");
+        me.types("Keep this. ");
+        me.finds_written("Keep this. ");
+        let next = me.closes();
+        match place {
+            Place::OtherMachine => me.over_there(|host| {
+                for name in ["api work", "web work"] {
+                    host.menu_of(name);
+                    host.press("Archive");
+                    host.sees(&format!("{name} is in History"));
+                }
+            }),
+            _ => {
+                for (id, _) in &of {
+                    sessions::archive(&me.sb.state, &workspace(&me.sb), id).unwrap();
+                }
+            }
+        }
+        me.opens(next);
+        me.goes_to("History");
+        me.sees("2 missions");
+        me.press_by("Repository", "More");
+        me.press("Delete archived");
+        me.press("All in the list…");
+        me.sees("Delete 2 archived missions?");
+        me.sees("notes.txt is not saved");
+        let all = me
+            .sb
+            .state
+            .data_dir
+            .join("workspaces")
+            .join(workspace(&me.sb));
+        fs::remove_dir_all(all.join("sessions").join(&of[1].0)).unwrap();
+        me.press("Delete");
+        me.sees("no longer exists");
+        me.sees("notes.txt is kept as a draft");
+        assert!(!of[0].1.exists());
+        me.press("Open");
+        me.finds_written("Keep this. ");
+    }
+);
+
+everywhere!(
     bringing_back_another_workspace_s_mission_tells_and_opens_it,
     |place| {
         let me = &mut Person::at(place, |sb| {
@@ -878,8 +931,10 @@ everywhere!(
                 }
             }
             common::wait_until(&mut me.cx, |cx| {
-                let w = Workspace::get(cx);
-                !w.switching() && w.scope().id() != &another_scope
+                cx.read(|cx| {
+                    let w = Workspace::get(cx);
+                    !w.switching() && w.scope().id() != &another_scope
+                })
             });
         };
         to_origin(me);

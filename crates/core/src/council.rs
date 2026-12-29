@@ -313,10 +313,19 @@ pub fn for_repo(core: &AppState, repo: &str) -> Result<Rounds> {
         let out = runner::out(&env, repo, &["rev-parse", "--show-toplevel"], Kind::Read)?;
         PathBuf::from(out.trim())
     };
-    let mut rounds = list(&root.join(".revmux/tasks"))?;
-    for run in &mut rounds.runs {
-        run.reviewed_range = reviewed_range(core, &root, &run.scope, run.started_at);
+    let mut rounds = Rounds::default();
+    for tree in crate::git::checkouts(&env, &root) {
+        let mut found = list(&tree.join(".revmux/tasks"))?;
+        for run in &mut found.runs {
+            run.reviewed_range = reviewed_range(core, &tree, &run.scope, run.started_at);
+        }
+        rounds.runs.extend(found.runs);
+        rounds.errors.extend(found.errors);
     }
+    rounds
+        .runs
+        .sort_by(|a, b| (&a.task, &a.round).cmp(&(&b.task, &b.round)));
+    rounds.errors.sort();
     Ok(rounds)
 }
 
@@ -708,11 +717,13 @@ mod tests {
         let bad = wt.join(".revmux/tasks/task/bad");
         fs::create_dir_all(&bad).unwrap();
         fs::write(bad.join("findings.json"), "broken").unwrap();
-        let r = for_repo(&sb.state, wt.to_str().unwrap()).unwrap();
-        assert_eq!(r.runs.len(), 1);
-        assert_eq!((&*r.runs[0].task, &*r.runs[0].round), ("task", "round"));
-        assert_eq!(r.errors.len(), 1);
-        assert!(r.errors[0].starts_with("task/bad:"));
+        for path in [&wt, &repo] {
+            let r = for_repo(&sb.state, path.to_str().unwrap()).unwrap();
+            assert_eq!(r.runs.len(), 1);
+            assert_eq!((&*r.runs[0].task, &*r.runs[0].round), ("task", "round"));
+            assert_eq!(r.errors.len(), 1);
+            assert!(r.errors[0].starts_with("task/bad:"));
+        }
         assert!(list(&sb.path("missing")).unwrap().runs.is_empty());
     }
 

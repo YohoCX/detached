@@ -495,9 +495,9 @@ fn no_tip_comes_over_the_menu_of_a_mission() {
         let mut texts = look.texts.iter();
         texts.any(|t| t.visible() && is_tip(t.text()))
     };
-    me.points_at("Retry payments");
+    me.points_at("Retry payments, unread");
     me.comes_to("its tip", has_tip);
-    me.menu_of("Retry payments");
+    me.menu_of("Retry payments, unread");
     me.sees("Archive");
     me.waits(1);
     assert!(!has_tip(&Look::of(&mut me.cx)));
@@ -630,6 +630,41 @@ everywhere!(
         me.goes_to("Home");
         me.sees("Ready to ship");
         me.sees("Checks passed, ready to merge");
+    }
+);
+
+everywhere!(
+    multi_repo_mission_with_different_targets_does_not_say_ready_while_held,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            for repo in &topic.repos {
+                detached_core::sessions::tasks::Goes::Main
+                    .set(&sb.state, repo.display().to_string())
+                    .unwrap();
+            }
+            sb.git(&topic.repos[1], &["branch", "-m", "main", "develop"]);
+            sb.git(&topic.repos[1], &["push", "-q", "-u", "origin", "develop"]);
+            sb.git(
+                &topic.repos[1],
+                &["remote", "set-head", "origin", "develop"],
+            );
+            fs::write(topic.repos[0].join("dirty.txt"), "wip\n").unwrap();
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.press_tab("Mission");
+        me.sees("Waits before merge");
+        assert_eq!(me.stands_still().times("Ready to merge"), 0);
+        fs::remove_file(topic.repos[0].join("dirty.txt")).unwrap();
+        match place {
+            Place::OtherMachine => me.over_there(Person::comes_back),
+            _ => me.comes_back(),
+        }
+        me.sees("Ready to merge");
     }
 );
 

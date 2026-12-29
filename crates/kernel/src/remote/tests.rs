@@ -2081,7 +2081,7 @@ fn a_slow_link_carries_a_big_snapshot_and_a_large_prompt(cx: &mut TestAppContext
     use crate::calls::ChatAction;
 
     let _client = crate::boot(cx);
-    let (mut host, _dir, local, chat) = boot_slow_host(cx);
+    let (host, _dir, local, chat) = boot_slow_host(cx);
     let foreground = cx.foreground_executor().clone();
     let chat_id = host.update(|cx| {
         let session = chat.read(cx).current().unwrap().clone();
@@ -2164,7 +2164,7 @@ fn a_slow_link_carries_a_big_snapshot_and_a_large_prompt(cx: &mut TestAppContext
 
     // An unpaired stranger still times out after OPEN_TIMEOUT.
     let (mut client, server_pipe) = slow_pair(80 * 1024, bg);
-    let mut served = host
+    let served = host
         .read(|cx| crate::calls::serve(cx, server_pipe, "stranger".into()))
         .fuse();
     foreground
@@ -2258,4 +2258,37 @@ fn unknown_invalidations_from_a_newer_host_do_not_drop_the_link(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(reads.get(), before + 1);
     cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+}
+
+#[gpui::test]
+fn disconnecting_clears_online_devices_while_keeping_paired_list(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let mut snap = snapshot("ok", 1, REPO);
+    snap.rest = Arc::new(Rest {
+        devices: Some(devices::Devices {
+            enabled: true,
+            revision: 1,
+            paired: [("peer-1".into(), "Laptop".into())].into(),
+            pending: vec![],
+            last_seen: [("peer-1".into(), 100)].into(),
+            online: ["peer-1".into()].into(),
+        }),
+        ..Rest::default()
+    });
+    foreground.block_test(welcome(&mut feed, &ticket("boot-a", 1), snap));
+    cx.read(|cx| {
+        let d = remote.read(cx).devices().unwrap();
+        assert!(d.online.contains("peer-1"));
+    });
+    drop(feed);
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Reconnecting);
+    cx.read(|cx| {
+        let d = remote.read(cx).devices().unwrap();
+        assert!(d.online.is_empty(), "stale online devices: {:?}", d.online);
+        assert_eq!(d.paired.get("peer-1").map(String::as_str), Some("Laptop"));
+        assert_eq!(d.last_seen.get("peer-1"), Some(&100));
+    });
 }

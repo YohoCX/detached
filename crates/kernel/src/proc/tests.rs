@@ -684,3 +684,66 @@ fn a_question_is_seen_before_its_line_ends(cx: &mut gpui::TestAppContext) {
     shows("Proceed? yes");
     done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
 }
+
+#[gpui::test]
+fn starting_check_records_gate_verdict_and_stopping_keeps_previous_one(
+    cx: &mut gpui::TestAppContext,
+) {
+    use detached_core::council::marks;
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::processes::gate::{self, Status};
+
+    let sb = Sandbox::new();
+    let checkout = sb.clone_pair("repo");
+    let repo = checkout.display().to_string();
+    let head = sb.git(&checkout, &["rev-parse", "HEAD"]);
+    marks::mark_repo(&sb.state, &repo).unwrap();
+    let pass = Definition {
+        name: gate::NAME.into(),
+        command: "echo ok-check".into(),
+        ..Default::default()
+    };
+    processes::save(&sb.state, &checkout, &pass).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.executor().allow_parking();
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+
+    let started = cx.update(|cx| start(cx, &repo, gate::NAME, false));
+    cx.foreground_executor().block_test(started).unwrap();
+    let proc = cx.read(|cx| get(cx, &repo, gate::NAME).unwrap());
+    crate::wait_until(cx, |cx| proc.read(cx).state == State::Exited(Some(0)));
+    cx.read(|cx| {
+        assert!(proc.read(cx).log.iter().any(|l| l.contains("ok-check")));
+        assert_eq!(
+            gate::status(crate::core(cx), &checkout, "main", &head),
+            Ok(Status::Passed)
+        );
+    });
+
+    let wait_cmd = if cfg!(windows) {
+        "echo waiting && ping -n 60 127.0.0.1 >NUL"
+    } else {
+        "echo waiting && sleep 60"
+    };
+    let slow_def = Definition {
+        name: gate::NAME.into(),
+        command: wait_cmd.into(),
+        ..Default::default()
+    };
+    cx.read(|cx| processes::save(crate::core(cx), &checkout, &slow_def).unwrap());
+    let started = cx.update(|cx| start(cx, &repo, gate::NAME, false));
+    cx.foreground_executor().block_test(started).unwrap();
+    crate::wait_until(cx, |cx| {
+        proc.read(cx).log.iter().any(|l| l.contains("waiting"))
+    });
+    let stopped = cx.update(|cx| stop(cx, &repo, gate::NAME, false));
+    cx.foreground_executor().block_test(stopped).unwrap();
+    cx.read(|cx| {
+        assert_eq!(proc.read(cx).state, State::Stopped);
+        processes::save(crate::core(cx), &checkout, &pass).unwrap();
+        assert_eq!(
+            gate::status(crate::core(cx), &checkout, "main", &head),
+            Ok(Status::Passed)
+        );
+    });
+}

@@ -17,7 +17,11 @@ impl Global for Handlers {}
 pub(crate) fn on<V: 'static>(f: fn(&mut V, bool, &mut Context<V>), cx: &mut App) {
     let run: Handler = Rc::new(move |view: &AnyView, seen: bool, cx: &mut App| {
         if let Ok(view) = view.clone().downcast::<V>() {
-            view.update(cx, |v, cx| f(v, seen, cx));
+            let view = view.downgrade();
+            // A view may ask to sync visibility while it is itself being updated.
+            cx.defer(move |cx| {
+                _ = view.update(cx, |v, cx| f(v, seen, cx));
+            });
         }
     });
     cx.default_global::<Handlers>()

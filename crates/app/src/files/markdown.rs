@@ -834,7 +834,7 @@ fn repo_path(url: &str, from: &str) -> Option<String> {
     if joined.has_host() || network_path(url.as_bytes()) {
         return None;
     }
-    let path = joined.path().strip_prefix('/')?;
+    let path = joined.path().strip_prefix('/')?.trim_end_matches('/');
     let path = String::from_utf8(percent_decode(path)).ok()?;
     let relative = Path::new(&path)
         .components()

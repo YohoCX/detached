@@ -245,6 +245,39 @@ everywhere!(a_page_of_words_is_read_with_its_links, |place| {
     me.finds_written("hello");
 });
 
+everywhere!(a_markdown_link_to_a_folder_says_it_is_a_folder, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = seed(sb);
+        common::write(
+            &api,
+            [(
+                "docs/links.md",
+                "[Dir](../src)\n\n[Trailing](../src/)\n\n[Gone](gone.md)\n",
+            )],
+        );
+        std::fs::create_dir(sb.path("sub")).unwrap();
+        std::fs::write(sb.path("outside.md"), "[Sub](sub)\n").unwrap();
+    });
+    opens(me);
+    me.press("docs");
+    me.press("links.md");
+    for label in ["Dir", "Trailing"] {
+        me.press_words(label);
+        me.sees("src is a folder");
+        assert_eq!(me.stands_still().times("File not found"), 0);
+        me.press("links.md");
+    }
+    me.press_words("Gone");
+    me.sees("File not found: docs/gone.md");
+
+    if place == Place::Here {
+        me.is_handed(&[me.sb.path("outside.md")]);
+        me.press_words("Sub");
+        me.sees("is a folder");
+        assert_eq!(me.stands_still().times("There is no file"), 0);
+    }
+});
+
 everywhere!(one_goes_to_a_line_and_back_to_where_one_was, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {

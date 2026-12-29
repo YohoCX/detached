@@ -120,6 +120,7 @@ mod tests {
             base: ComparisonBase::Unavailable(String::new()),
             commit: Err(String::new()),
             gate: Err(Unusable::NotAccepted),
+            gate_log: None,
             target: Ok("main".into()),
             behind: behind.map(|n| n.map_err(Into::into)),
             merge: Err(String::new()),

@@ -21,6 +21,7 @@ use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
+use kit::Tone;
 
 use super::super::changed::{Changed, ChangedFile};
 use super::super::pipeline::{self, Pipe};
@@ -37,14 +38,15 @@ pub(in crate::sessions) struct Facts {
     rows: Option<(Workset, Interest<Vec<Row>>)>,
     /// How many files the mission changed.
     changed: usize,
+    own_badge: Vec<(Tone, String)>,
     seen: bool,
     holders: HashSet<EntityId>,
     _subscriptions: [Subscription; 2],
 }
 
 struct Branch {
-    /// The branch, its upstream and its head.
-    key: (String, String),
+    /// The branch and its upstream.
+    key: String,
     mr: Interest<Option<MergeRequest>>,
 }
 
@@ -76,7 +78,7 @@ fn follow(this: &mut Facts, cx: &mut Context<Facts>) {
 }
 
 fn watch<T: Send + 'static>(resource: Entity<Resource<T>>, cx: &mut Context<Facts>) -> Interest<T> {
-    Interest::observe_view(resource, true, follow, cx)
+    Interest::observe_view(resource, false, follow, cx)
 }
 
 /// Whether its last load gave a value; None until one ended.
@@ -125,6 +127,7 @@ impl Facts {
                 repos: Vec::new(),
                 rows: None,
                 changed: 0,
+                own_badge: Vec::new(),
                 seen: true,
                 holders: HashSet::new(),
                 _subscriptions: [
@@ -191,7 +194,13 @@ impl Facts {
             if self.mission.is_none() && self.of.as_ref() == Some(&of) {
                 let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
                 let changed = self.repos.iter().map(files).sum();
-                if std::mem::replace(&mut self.changed, changed) != changed {
+                let own = super::super::checks::own_badges(cx);
+                let mut moved = std::mem::replace(&mut self.changed, changed) != changed;
+                if self.own_badge != own {
+                    self.own_badge = own;
+                    moved = true;
+                }
+                if moved {
                     cx.refresh_windows();
                 }
             }
@@ -224,6 +233,13 @@ impl Facts {
         let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
         let changed = self.repos.iter().map(files).sum();
         let mut moved = std::mem::replace(&mut self.changed, changed) != changed;
+        if self.mission.is_none() {
+            let own = super::super::checks::own_badges(cx);
+            if self.own_badge != own {
+                self.own_badge = own;
+                moved = true;
+            }
+        }
         for repo in &self.repos {
             if let Some(at) = repo.pipeline(cx) {
                 moved |= pipeline::keep(&repo.path, at, cx);
@@ -358,29 +374,43 @@ impl RepoFacts {
         self.changed.follow(&self.path, true, false, follow, cx);
         let scope = Workspace::get(cx).scope().clone();
         let status = Repo::get(cx, &self.path).and_then(Repo::status);
-        let key = status.filter(|_| self.hosted(cx)).and_then(|s| {
-            let of = format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?);
-            Some((of, s.head.clone().unwrap_or_default()))
-        });
+        let key = status
+            .filter(|_| self.hosted(cx))
+            .and_then(|s| Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?)));
         if self.branch.as_ref().map(|b| &b.key) != key.as_ref() {
             self.branch = key.map(|key| Branch {
-                mr: watch(
-                    kforge::current_mr(cx, scope.clone(), &self.path, &key.0),
-                    cx,
-                ),
+                mr: watch(kforge::current_mr(cx, scope.clone(), &self.path, &key), cx),
                 key,
             });
+            self.runs = None;
+            self.jobs.clear();
         }
         self.remember(mission, cx);
-        let mr = self.mr(cx).map(|mr| mr.number);
-        if self.branch.is_none() {
-            self.runs = None;
-        } else if self.runs.as_ref().is_none_or(|runs| runs.mr != mr) {
-            let list = kforge::pipelines(cx, scope.clone(), &self.path, mr, false);
-            self.runs = Some(Runs {
-                mr,
-                list: watch(list, cx),
-            });
+        match &self.branch {
+            None => {
+                self.runs = None;
+                self.jobs.clear();
+            }
+            Some(branch) => {
+                if let Some(mr) = branch.mr.loaded(cx) {
+                    if mr.error.is_some() {
+                        if mr.value.is_none() {
+                            self.runs = None;
+                            self.jobs.clear();
+                        }
+                    } else if let Some(mr) = mr.value.as_ref() {
+                        let open = mr.as_ref().filter(|mr| mr.state == MrState::Open);
+                        let of = open.map(|mr| mr.number);
+                        if self.runs.as_ref().is_none_or(|runs| runs.mr != of) {
+                            let list = kforge::pipelines(cx, scope.clone(), &self.path, of, false);
+                            self.runs = Some(Runs {
+                                mr: of,
+                                list: watch(list, cx),
+                            });
+                        }
+                    }
+                }
+            }
         }
         self.follow_jobs(cx);
     }
@@ -485,13 +515,19 @@ impl RepoFacts {
         {
             return Err(setup.clone());
         }
-        let (Some(branch), Some(runs)) = (&self.branch, &self.runs) else {
+        let Some(branch) = &self.branch else {
             let status = Repo::get(cx, &self.path).and_then(|r| r.status.as_ref());
             return Ok(match (hosts, status) {
                 (Known::Failed(why), _) => Known::Failed(why),
                 (_, Some(Err(why))) => Known::Failed(why),
                 (Known::Reading, _) | (_, None) => Known::Reading,
                 _ => Known::Is(&(), None),
+            });
+        };
+        let Some(runs) = &self.runs else {
+            return Ok(match branch.mr.known(cx) {
+                Known::Failed(why) => Known::Failed(why),
+                _ => Known::Reading,
             });
         };
         Ok(match (branch.mr.known(cx), runs.list.known(cx)) {

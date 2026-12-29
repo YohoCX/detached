@@ -19,6 +19,7 @@ fn status() -> RepoStatus {
         head: Some("0123456789".into()),
         upstream: Some("origin/main".into()),
         upstream_gone: false,
+        unpushed: false,
         ahead: 0,
         behind: 0,
         changes: vec![],
@@ -145,6 +146,8 @@ fn state_words_and_tones_follow_the_rules() {
     let wt_merged = desc(
         RepoStatus {
             branch: Some("try-forms".into()),
+            upstream: None,
+            unpushed: true,
             ..status()
         },
         true,
@@ -153,6 +156,19 @@ fn state_words_and_tones_follow_the_rules() {
     );
     assert_eq!(wt_merged.branch, None);
     assert_eq!(wt_merged.state.unwrap().text, "merged and clean");
+
+    let not_pushed = desc(
+        RepoStatus {
+            branch: Some("feat".into()),
+            upstream: None,
+            unpushed: true,
+            ..status()
+        },
+        false,
+        "api",
+        false,
+    );
+    assert_eq!(not_pushed.state.unwrap().text, "not pushed");
 
     let fetch_err = describe_status(
         Some(Ok(&status())),

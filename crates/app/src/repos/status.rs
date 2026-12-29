@@ -38,17 +38,33 @@ impl<'a> CheckoutStatus<'a> {
 
 /// A merge or a rebase left in the middle.
 pub(crate) fn unfinished(op: &InProgress) -> &'static str {
-    match op {
-        InProgress::Merge => "a merge is not finished",
-        InProgress::Rebase => "a rebase is not finished",
-        InProgress::CherryPick => "a cherry-pick is not finished",
-        InProgress::Revert => "a revert is not finished",
-        InProgress::Bisect => "a bisect is not finished",
-    }
+    op.unfinished()
 }
 
 pub(crate) fn not_committed(files: usize) -> String {
     format!("{} not committed", count(files, "file", "files"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemoteStand {
+    None,
+    NotPushed,
+    Tracked { ahead: u32, behind: u32 },
+}
+
+/// How a branch stands to its server: tracked counts, never pushed, or nothing to push.
+pub(crate) fn remote_stand(s: &RepoStatus) -> RemoteStand {
+    if s.head.is_none() || s.branch.is_none() {
+        return RemoteStand::None;
+    }
+    match (s.upstream.is_some() && !s.upstream_gone, s.unpushed) {
+        (true, _) => RemoteStand::Tracked {
+            ahead: s.ahead,
+            behind: s.behind,
+        },
+        (false, true) => RemoteStand::NotPushed,
+        (false, false) => RemoteStand::None,
+    }
 }
 
 /// How a checkout stands, what stops it first: `a rebase is not finished`, `1 to pull`, `2 files not committed`.
@@ -66,10 +82,16 @@ pub(crate) fn stands(s: &RepoStatus) -> (Tone, Vec<String>) {
         let files = count(conflicts, "file has", "files have");
         words.push(format!("{files} conflicts"));
     }
-    for (commits, what) in [(s.behind, "to pull"), (s.ahead, "to push")] {
-        if commits > 0 {
-            words.push(format!("{commits} {what}"));
+    match remote_stand(s) {
+        RemoteStand::Tracked { ahead, behind } => {
+            for (commits, what) in [(behind, "to pull"), (ahead, "to push")] {
+                if commits > 0 {
+                    words.push(format!("{commits} {what}"));
+                }
+            }
         }
+        RemoteStand::NotPushed => words.push("not pushed".into()),
+        RemoteStand::None => {}
     }
     if changes > 0 {
         words.push(not_committed(changes));

@@ -73,6 +73,14 @@ impl<'a> View<'a> {
             .is_some_and(|source| source.loaded)
     }
 
+    /// Known workspaces on `scope`'s machine.
+    pub fn scopes_on(self, scope: &ScopeId) -> impl Iterator<Item = &'a ScopeId> {
+        self.sources
+            .0
+            .keys()
+            .filter(move |id| id.machine == scope.machine)
+    }
+
     pub fn repos(self) -> &'a [RepoInfo] {
         &self.source().repos
     }
@@ -96,28 +104,15 @@ impl<'a> View<'a> {
             .map_or(&[], |source| &source.sessions)
     }
 
-    pub fn sessions_on(self, scope: &ScopeId) -> impl Iterator<Item = (&'a ScopeId, &'a Workset)> {
+    pub(crate) fn sessions_on(
+        self,
+        scope: &ScopeId,
+    ) -> impl Iterator<Item = (&'a ScopeId, &'a Workset)> {
         self.sources
             .0
             .iter()
             .filter(move |(id, _)| id.machine == scope.machine)
             .flat_map(|(id, source)| source.sessions.iter().map(move |set| (id, set)))
-    }
-
-    /// Repositories across every workspace on `scope`'s machine, each path once.
-    pub fn repos_on(self, scope: &ScopeId) -> impl Iterator<Item = &'a RepoInfo> {
-        let mut seen = HashSet::new();
-        self.sources
-            .0
-            .iter()
-            .filter(move |(id, _)| id.machine == scope.machine)
-            .flat_map(|(_, source)| {
-                source
-                    .repos
-                    .iter()
-                    .map(move |repo| (source.path_key(&repo.path), repo))
-            })
-            .filter_map(move |(key, repo)| seen.insert(key).then_some(repo))
     }
 
     pub fn session_id(self) -> &'a str {
