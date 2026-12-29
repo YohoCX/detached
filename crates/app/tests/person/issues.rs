@@ -1319,3 +1319,28 @@ fn a_wide_board_can_scroll_back_to_earlier_columns() {
     me.sees_no("Earlier columns");
     me.sees("DET-102");
 }
+
+everywhere!(
+    a_failed_transition_lookup_shows_its_error_instead_of_none_available,
+    |place| {
+        let (me, tracker) = &mut tracked(place, |_, tracker, _| tracker.fail("/transitions"));
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.sees("Raise timeout");
+        me.sees("Transitions could not be read");
+        me.sees("500");
+
+        me.press("Board");
+        me.sees("DET-101");
+        me.drags_to("DET-101", "DET-102");
+        me.sees("Could not move DET-101");
+        me.sees("500");
+        assert_eq!(me.stands_still().times("No available transition"), 0);
+
+        tracker.fail("");
+        me.press("List");
+        me.press("Refresh");
+        me.sees_no("Transitions could not be read");
+    }
+);

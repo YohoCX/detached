@@ -591,3 +591,29 @@ fn loading_and_failed_searches_never_claim_empty_or_offer_new_mission() {
     let look = me.stands_still();
     assert_eq!(look.times("New mission"), 0, "{}", look.describe());
 }
+
+everywhere!(
+    a_failed_repo_reports_its_branches_while_other_repos_show,
+    |place| {
+        let me = &mut Person::at(place, two);
+        let config = me.sb.path("repos/web/.git/config");
+        let saved = fs::read(&config).unwrap();
+        fs::write(&config, "[broken\n").unwrap();
+
+        me.taps_shift_twice();
+        me.types("api-next");
+        me.sees("api-next");
+        me.sees("Branches of web could not be read");
+        me.key("secondary-a");
+        me.types("web-next");
+        me.sees("Branches of web could not be read");
+        assert!(me.stands_still().called("web-next").is_empty());
+        me.key("escape");
+
+        fs::write(&config, saved).unwrap();
+        me.taps_shift_twice();
+        me.types("web-next");
+        me.sees("web-next");
+        me.sees_no("Branches of web could not be read");
+    }
+);
