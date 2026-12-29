@@ -279,7 +279,8 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     });
     cx.default_global::<SavedChats>().0.get_mut().remove(&key);
     let areas = &mut own::<Layouts>(cx).areas;
-    areas.insert(key.clone(), (scope, area.clone()));
+    areas.insert(key.clone(), (scope.clone(), area.clone()));
+    saved::show_drafts(scope, session, window, cx);
     let save = move |area: &Entity<DockArea>, cx: &mut App| {
         persist(&key, area, cx);
         panes::changed(area, cx);

@@ -83,7 +83,7 @@ pub struct Person {
     /// The disk the work is on.
     pub sb: Sandbox,
     /// The disk of the window, when the work is on another machine.
-    own: Option<Sandbox>,
+    pub own: Option<Sandbox>,
     host: Option<Host>,
     place: Place,
 }
@@ -533,8 +533,10 @@ impl Person {
         self.opens(next);
     }
 
-    /// The app falls over, and is started again over the same disk.
+    /// The app falls over with all written that it had begun to write, and is started again.
     pub fn falls_over(&mut self) {
+        let written = (self.cx).update(|_, cx| kernel::blocking::save(cx, || ()));
+        self.cx.foreground_executor().block_test(written);
         let next = self.ends(false);
         self.opens(next);
     }
@@ -1163,7 +1165,9 @@ impl Person {
     #[track_caller]
     pub fn press_item(&mut self, name: &str) {
         self.press_one(name, |look| {
-            look.called_among(name, |e| e.role() == Some(Role::MenuItem))
+            look.called_among(name, |e| {
+                matches!(e.role(), Some(Role::MenuItem | Role::MenuItemCheckBox))
+            })
         });
     }
 

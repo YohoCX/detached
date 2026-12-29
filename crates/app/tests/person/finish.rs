@@ -3,6 +3,7 @@
 use std::fs;
 
 use detached_core::api;
+use detached_core::sessions;
 use detached_forge_fake::Status;
 
 use crate::common::{self, mission::topic};
@@ -86,6 +87,32 @@ everywhere!(
         me.sees("notes.txt is not saved");
         me.press("Finish");
         me.sees("Finished: Retry payments");
+    }
+);
+
+everywhere!(
+    a_mission_finished_unseen_tells_what_was_not_saved,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            sb.commit(&topic.trees[0], "notes.txt", "As it was", "Notes");
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.press_tab("Files");
+        me.press("notes.txt");
+        me.finds_written("As it was");
+        me.press("Edit");
+        me.types("Wait longer. ");
+        me.finds_written("Wait longer. ");
+        me.goes_to("Home");
+        me.restarts();
+        let topic = of.as_ref().unwrap();
+        sessions::archive(&me.sb.state, &topic.ws, &topic.set.id).unwrap();
+        me.sees("notes.txt is kept as a draft");
+        me.press("Open");
+        me.finds_written("Wait longer. ");
     }
 );
 

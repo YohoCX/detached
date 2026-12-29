@@ -220,6 +220,9 @@ pub(in crate::dock) fn confirm_unsaved(
         Ok(false) => {
             let _ = cx.update(|w, cx| {
                 own::<Asking>(cx).0 = false;
+                for tab in tabs {
+                    tab.update(cx, |tab, _| tab.kept = false);
+                }
                 then(true, w, cx);
             });
         }

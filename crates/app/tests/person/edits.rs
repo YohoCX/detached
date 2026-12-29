@@ -431,3 +431,49 @@ everywhere!(what_is_not_saved_outlives_a_crash, |place| {
     me.finds_written("one");
     me.sees_no("not saved");
 });
+
+everywhere!(
+    a_file_not_looked_at_since_a_restart_is_asked_about,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        writes_into(me, "notes.txt", "My ");
+        me.press("other.txt");
+        me.finds_written("other");
+        me.restarts();
+        me.goes_to("Repositories");
+        me.press("api");
+        me.finds_written("other");
+        me.sees("notes.txt, not saved");
+        me.press("Close notes.txt");
+        me.sees("Save changes before closing?");
+        me.press_by("Cancel", "Save");
+        me.sees_no("not saved");
+        holds(me, "notes.txt", "My one\n");
+    }
+);
+
+everywhere!(
+    what_is_written_stays_when_its_repository_is_only_read,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        writes_into(me, "notes.txt", "My ");
+        me.press_tab("Settings");
+        me.press("Read only");
+        me.has_set("Read only", "on");
+        me.press_tab("Files");
+        me.press("Close notes.txt");
+        me.press_by("Cancel", "Save");
+        me.sees("notes.txt is not saved: its repository is read only.");
+        me.finds_written("My one");
+        me.press_tab("Settings");
+        me.press("Read only");
+        me.has_set("Read only", "off");
+        me.press_tab("Files");
+        me.press("Close notes.txt");
+        me.press_by("Cancel", "Save");
+        me.sees("Pick a file in the tree.");
+        holds(me, "notes.txt", "My one\n");
+    }
+);

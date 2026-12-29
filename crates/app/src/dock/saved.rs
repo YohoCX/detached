@@ -4,19 +4,20 @@ use std::path::PathBuf;
 
 use detached_core::drafts::Key;
 use gpui_kit::base::dock::{DockArea, DockAreaState, PanelInfo, PanelState};
-use gpui_kit::{App, Entity, Task};
+use gpui_kit::{App, Entity, Task, Window};
 use kernel::calls::{FileSource, ScopeId};
 use kernel::doc::Doc;
 use kernel::own::{every, owned};
 use kernel::ui_state;
+use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
 use super::held::{self, Held, Saved as SavedHeld};
 use super::place::Place;
 use super::terminals::{SavedStrip, Strip};
 use super::{
-    Layouts, SavedChats, VERSION, current_area, doc, file_tabs, layout_key, panes, session_key,
-    tabs_in,
+    DocTab, Layouts, SavedChats, VERSION, current_area, doc, file_tabs, layout_key, panes,
+    session_key, tabs_in,
 };
 use crate::util::base_name;
 
@@ -171,6 +172,30 @@ pub(crate) fn unseen(scope: &ScopeId, sessions: &[String], cx: &App) -> Task<Vec
         };
         drafts.map(unseen).collect()
     })
+}
+
+/// Builds the tabs that have a draft, so that they say it and ask before they close.
+pub(super) fn show_drafts(scope: ScopeId, session: String, window: &mut Window, cx: &mut App) {
+    let unseen = unseen(&scope, &[session], cx);
+    crate::spawn_window(window, cx, async move |cx| {
+        let unseen = unseen.await;
+        _ = cx.update(|window, cx| {
+            // A view works where the window is.
+            if Workspace::get(cx).scope().id() != &scope {
+                return;
+            }
+            for tab in tabs_in(&scope, cx) {
+                let has = |tab: &DocTab| {
+                    let mut drafts = unseen.iter();
+                    drafts.any(|d| tab.session.as_ref() == Some(&d.session) && tab.doc == d.doc)
+                };
+                if has(tab.read(cx)) {
+                    tab.update(cx, |tab, cx| _ = tab.mount(window, cx));
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 /// The document of a tab of this session that was saved open.
