@@ -121,7 +121,8 @@ fn ssh_host(cache: Option<&super::Cache>, env: &Env, host: &str) -> Option<Strin
     Some(resolved)
 }
 
-fn resolve_url_cached(cache: Option<&super::Cache>, env: &Env, url: &str) -> Option<RemoteUrl> {
+/// A remote URL as the forge sees it: ssh aliases resolved, `ssh.github.com` as `github.com`.
+pub fn resolve_url(cache: Option<&super::Cache>, env: &Env, url: &str) -> Option<RemoteUrl> {
     let mut u = accounts::parse_remote(url)?;
     if u.ssh
         && let Some(h) = ssh_host(cache, env, &u.host)
@@ -132,11 +133,6 @@ fn resolve_url_cached(cache: Option<&super::Cache>, env: &Env, url: &str) -> Opt
         u.host = "github.com".into();
     }
     Some(u)
-}
-
-/// A remote URL as the forge sees it: ssh aliases resolved, `ssh.github.com` as `github.com`.
-pub fn resolve_url(env: &Env, url: &str) -> Option<RemoteUrl> {
-    resolve_url_cached(None, env, url)
 }
 
 /// The repo's forge account for the host, else the only fitting one, else the repo's git
@@ -178,7 +174,7 @@ fn with_accounts(state: &AppState, repo: &Path, all: Vec<(String, String)>) -> R
             continue;
         }
         seen.push(name.clone());
-        if let Some(url) = resolve_url_cached(Some(&state.forge), &env, &url) {
+        if let Some(url) = resolve_url(Some(&state.forge), &env, &url) {
             let (account, ambiguous) = account(&settings, &accounts, key, &url);
             v.push(Remote {
                 name,
