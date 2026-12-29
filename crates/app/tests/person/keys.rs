@@ -257,14 +257,19 @@ fn a_file_that_is_only_read_takes_the_keyboard() {
         sb.commit(&tree, "plan.md", "# The plan\n", "Plan");
     });
     me.goes_to("api work");
-    for (file, words) in [("plan.md", "The plan"), ("notes.txt", "As it was")] {
+    let files = [("plan.md", "The plan"), ("notes.txt", "As it was")];
+    for (file, words) in files {
         me.key("secondary-p");
         me.types(file);
         me.press_line(file);
-        me.sees(&format!("Close {file}"));
         me.comes_to("the file was not read", |look| {
-            look.says(words) || look.holds(words)
+            look.says(&format!("Close {file}")) && (look.says(words) || look.holds(words))
         });
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    }
+    for (file, words) in files {
+        me.press_tab(file);
         me.key("secondary-a");
         me.key("secondary-c");
         me.has_copied(words);
