@@ -2505,7 +2505,7 @@ fn begin_worktrees_retries_failed_members_skips_dropped_and_returns_cancelled() 
 
     let sb = Sandbox::new();
     let ws = sb.state.save_workspace("Office".into(), None).unwrap();
-    let [api, web, ops] = ["api", "web", "ops"].map(|name| {
+    let [api, ..] = ["api", "web", "ops"].map(|name| {
         let repo = sb.clone_pair(name);
         sb.state
             .add_folder(Some(ws.clone()), repo.display().to_string())

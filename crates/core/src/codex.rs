@@ -378,7 +378,6 @@ fn start(
         note,
         unread: replay.as_ref().is_some_and(Result::is_err),
         images: settings.images(&models),
-        ..Opened::default()
     };
     let open = Open {
         send: client.send.clone(),
