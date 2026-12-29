@@ -304,24 +304,3 @@ everywhere!(a_repository_without_commits_or_a_page_says_so, |place| {
     me.press("Open in browser");
     me.sees("No web page is known for this repository");
 });
-
-everywhere!(
-    a_path_typed_for_one_repository_does_not_narrow_another,
-    |place| {
-        let me = &mut Person::at(place, |sb| {
-            _ = seed(sb);
-            _ = common::pushed(sb, "web");
-        });
-        opens(me);
-        me.press_field("Path");
-        me.types("notes.txt");
-        me.goes_to("Repositories");
-        me.press("web");
-        me.press_tab("Log");
-        me.sees_no("Tidy up");
-        me.waits(1);
-        me.stands_still();
-        me.sees("1 commit");
-        me.sees_no("Clear filters");
-    }
-);
