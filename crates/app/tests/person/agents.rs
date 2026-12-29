@@ -163,6 +163,22 @@ fn a_chat_goes_on_in_a_terminal_and_comes_back() {
     me.sees("In a terminal");
 }
 
+#[test]
+fn a_chat_whose_words_cannot_be_read_stays_out_of_the_terminal() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    let kept = me.sb.path("claude/projects");
+    std::fs::rename(&kept, kept.with_extension("away")).unwrap();
+    me.press_by("Search or run a command", "More");
+    me.press("Continue in a terminal");
+    me.sees("The transcript is unavailable");
+    me.sees_no("In a terminal");
+    std::fs::rename(kept.with_extension("away"), &kept).unwrap();
+    me.press_by("Search or run a command", "More");
+    me.press("Continue in a terminal");
+    me.sees("In a terminal");
+}
+
 /// Adds a turn to what the agent keeps of its only conversation.
 fn says_in_the_terminal(me: &Person, words: &str) {
     let only = |folder: &Path| {

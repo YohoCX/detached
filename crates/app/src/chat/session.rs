@@ -92,9 +92,9 @@ pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mu
                         provider, cwd.clone(), id.clone(), |rows| rows, cx,
                     )
                 })
-                .await;
+                .await
+                .map_err(|e| e.to_string())?;
             crate::terminal::run_command(command, cwd.clone(), window, cx).await?;
-            let before = before.map_err(|e| e.to_string())?;
             cx.update(|cx| {
                 kernel::session::transcript(
                     provider,
