@@ -292,3 +292,36 @@ fn custom_dates_hold_refresh_while_invalid() {
     me.sees("$0.40");
     me.press("Refresh");
 }
+
+#[test]
+fn a_slow_machine_does_not_hold_back_local_usage_or_double_count_cache() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "there", "claude", 0, Some(0.20));
+    });
+    let here = me.cx.update(|_, cx| kernel::core(cx).clone());
+    let local = seed_turn("here", "claude", now_ms() as i64, 1_000, 200, Some(0.05));
+    Store::open_global(&here)
+        .unwrap()
+        .save_turn(&local)
+        .unwrap();
+
+    let held = me.work_waits();
+    me.goes_to("Usage");
+    me.sees("$0.05");
+    me.sees("Home: counting");
+    drop(held);
+    me.sees("$0.25");
+    me.sees_no("Home: counting");
+
+    worked(&me.sb, "later", "claude", 0, Some(1.00));
+    let held = me.work_waits();
+    me.press("Refresh");
+    me.sees("Home: counting (as of ");
+    let look = me.stands_still();
+    assert!(look.says("$0.25"), "{}", look.describe());
+    assert!(!look.says("$0.45"), "{}", look.describe());
+    drop(held);
+    me.sees("$1.25");
+    me.sees_no("Home: counting");
+}

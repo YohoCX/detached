@@ -92,8 +92,13 @@ fn read_status(env: &Env, repo: &Path, with_commit: bool) -> Result<RepoStatus> 
     if with_commit && let Some(head) = &st.head {
         st.last_commit = last_commit(env, repo, head)?;
     }
+    st.in_progress = in_progress(env, repo)?;
+    Ok(st)
+}
+
+pub(crate) fn in_progress(env: &Env, repo: &Path) -> Result<Option<InProgress>> {
     let dir = git_dir(env, repo)?;
-    st.in_progress = [
+    Ok([
         ("rebase-merge", InProgress::Rebase),
         ("rebase-apply", InProgress::Rebase),
         ("MERGE_HEAD", InProgress::Merge),
@@ -103,8 +108,7 @@ fn read_status(env: &Env, repo: &Path, with_commit: bool) -> Result<RepoStatus> 
     ]
     .into_iter()
     .find(|(f, _)| dir.join(f).exists())
-    .map(|(_, s)| s);
-    Ok(st)
+    .map(|(_, s)| s))
 }
 
 impl InProgress {
@@ -115,6 +119,17 @@ impl InProgress {
             Self::CherryPick => "CHERRY-PICKING",
             Self::Revert => "REVERTING",
             Self::Bisect => "BISECTING",
+        }
+    }
+
+    /// A merge or a rebase left in the middle.
+    pub const fn unfinished(&self) -> &'static str {
+        match self {
+            Self::Merge => "a merge is not finished",
+            Self::Rebase => "a rebase is not finished",
+            Self::CherryPick => "a cherry-pick is not finished",
+            Self::Revert => "a revert is not finished",
+            Self::Bisect => "a bisect is not finished",
         }
     }
 }

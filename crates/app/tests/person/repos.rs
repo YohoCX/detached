@@ -874,3 +874,40 @@ everywhere!(
         me.sees("api");
     }
 );
+
+everywhere!(
+    pull_all_counts_only_updated_repositories_and_says_why_others_stayed,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::behind(sb, "api");
+            common::repo(sb, "local");
+
+            let gone = common::pushed(sb, "gone");
+            sb.git(&gone, &["checkout", "-qb", "old"]);
+            sb.commit(&gone, "old.txt", "old\n", "Old");
+            sb.git(&gone, &["push", "-qu", "origin", "old"]);
+            let gone_bare = sb.path("gone.git");
+            sb.git(&gone_bare, &["branch", "-D", "old"]);
+            sb.git(&gone, &["fetch", "-q", "--prune"]);
+
+            let detached = common::pushed(sb, "detached");
+            sb.git(&detached, &["checkout", "-q", "--detach"]);
+
+            let rebasing = common::pushed(sb, "rebasing");
+            sb.git(&rebasing, &["checkout", "-qb", "side"]);
+            sb.commit(&rebasing, "README.md", "side\n", "Side");
+            sb.git(&rebasing, &["checkout", "-q", "main"]);
+            sb.commit(&rebasing, "README.md", "main\n", "Main");
+            stops(sb, &rebasing, &["rebase", "side"]);
+        });
+        me.goes_to("Repositories");
+        for name in ["api", "local", "gone", "detached", "rebasing"] {
+            me.sees(name);
+        }
+        me.orders("Pull all repositories");
+        me.sees("Pulled 2 of 5 repositories");
+        me.sees("gone: its branch is gone from the server");
+        me.sees("detached: not on a branch");
+        me.sees("rebasing: a rebase is not finished");
+    }
+);
