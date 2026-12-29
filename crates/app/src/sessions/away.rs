@@ -7,7 +7,7 @@ use kernel::calls::{EditSession, Scope, ScopeId};
 use kernel::workset::{self, Except};
 use kernel::workspace::Workspace;
 
-use super::provision;
+use super::{forget_session, provision};
 
 /// Puts the current mission in History, or says what still works in it.
 pub fn archive(window: &mut Window, cx: &mut App) {
@@ -28,7 +28,7 @@ pub(crate) fn archive_now(set: Workset, window: &mut Window, cx: &mut App) {
         let done = task.await;
         _ = cx.update(|_, cx| match done {
             Ok(_) => {
-                crate::dock::forget_session(scope.id(), &set.id, cx);
+                forget_session(scope.id(), &set.id, cx);
                 archived(&scope, &set, cx);
             }
             Err(e) => kernel::activity::say(e.to_string(), true, cx),
