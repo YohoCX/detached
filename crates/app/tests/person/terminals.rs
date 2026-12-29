@@ -400,6 +400,9 @@ fn closing_a_remote_terminal_offline_says_so_and_keeps_the_tab() {
     me.types("server");
     me.key("enter");
     me.sees("server");
+    me.over_there(|me| {
+        common::wait_until(&mut me.cx, |cx| cx.read(kernel::blocking::idle));
+    });
 
     me.loses_the_line();
     me.waits(15);
