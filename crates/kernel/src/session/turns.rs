@@ -97,15 +97,22 @@ impl Session {
             })
     }
 
+    /// What a woken turn says does not answer the person's message.
+    pub(super) fn given_is_heard(&mut self) {
+        let given = self.given.take_if(|_| !self.woken);
+        self.heard.extend(given.and_then(|given| given.receipt));
+    }
+
     /// Drops what an agent of an earlier run has heard after all.
     pub(crate) fn forget_heard(&mut self) {
         let (heard, waits) = take(&mut self.queue)
             .into_iter()
             .partition::<VecDeque<_>, _>(|waits| waits.is_heard(&self.items));
         self.queue = waits;
-        let receipts = heard.into_iter().filter_map(|heard| heard.receipt);
-        self.prompt_states
-            .extend(receipts.map(|id| (id, PromptState::Sent)));
+        for receipt in heard.into_iter().filter_map(|heard| heard.receipt) {
+            self.heard.push(receipt.clone());
+            self.prompt_states.insert(receipt, PromptState::Sent);
+        }
     }
 
     fn record_prompt(&mut self, submission: &Submission, at: usize) {
@@ -194,6 +201,7 @@ impl Session {
                 self.record_prompt(&submission, pending.at.min(self.items.len()));
                 if let Some(id) = submission.receipt {
                     let state = if matches!(outcome, Accepted) {
+                        self.heard.push(id.clone());
                         PromptState::Sent
                     } else {
                         PromptState::Unconfirmed
@@ -391,8 +399,11 @@ impl Session {
             prompt.text.push_str(&words);
         }
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
-            // What the next agent is given is not given back as well.
-            if self.given.is_none() || submission.receipt.is_some() {
+            // After a crash the next agent is given it, and may have it by now.
+            let over =
+                self.cancelled || matches!(self.state, State::Ended(End::Closed | End::Trust));
+            // What the app says by itself was never counted in the chat.
+            if over && submission.given.is_some() {
                 self.retract(&submission);
                 self.give_back(submission);
             }

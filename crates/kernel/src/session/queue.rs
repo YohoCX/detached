@@ -1,6 +1,7 @@
 //! The messages that wait, and what the owner does with them.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cmp::Ordering;
+use std::sync::atomic::{self, AtomicU64};
 
 use detached_core::backend::{Chip, Prompt};
 use gpui::Context;
@@ -29,7 +30,7 @@ pub struct Submission {
 /// Greater than each one before it.
 pub(super) fn next_key() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    NEXT.fetch_add(1, atomic::Ordering::Relaxed)
 }
 
 impl Submission {
@@ -74,13 +75,19 @@ impl Submission {
         rows.into_iter().filter(same).count()
     }
 
-    /// Whether the agent that got it has it in its conversation, which begins anew when it is
-    /// made shorter.
+    /// Whether the agent that got it has it in its conversation. When that was made shorter, only
+    /// what came after the last turn counts.
     pub(super) fn is_heard(&self, rows: &[Item]) -> bool {
+        let Some(before) = self.given else {
+            return false;
+        };
         let ended = rows.iter().rposition(|i| matches!(i, Item::PastTurn(_)));
         let last = ended.map_or(&[][..], |i| &rows[i + 1..]);
-        let before = |before| self.times_in(rows) > before || self.times_in(last) > 0;
-        self.given.is_some_and(before)
+        match self.times_in(rows).cmp(&before) {
+            Ordering::Greater => true,
+            Ordering::Equal => false,
+            Ordering::Less => self.times_in(last) > 0,
+        }
     }
 }
 

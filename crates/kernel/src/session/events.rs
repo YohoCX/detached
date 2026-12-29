@@ -242,8 +242,8 @@ impl Session {
             | Update::Break
             | Update::PastTurn(_)
             | Update::Tool(_) => {
-                if self.state == State::Running && !self.woken {
-                    self.given = None;
+                if self.state == State::Running {
+                    self.given_is_heard();
                 }
                 if let Update::Tool(tool) = &u
                     && self.turn.is_some()
@@ -369,7 +369,7 @@ impl Session {
         config: TurnConfig,
         cx: &mut Context<Self>,
     ) {
-        self.given = self.given.take().filter(|_| self.woken);
+        self.given_is_heard();
         let went = matches!(&r, Ok(turn) if matches!(
             turn.stop,
             StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests

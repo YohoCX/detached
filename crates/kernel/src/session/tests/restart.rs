@@ -627,6 +627,19 @@ fn what_is_said_again_in_the_same_words_is_not_taken_for_heard(cx: &mut TestAppC
         s.items.push(Item::User("continue".into()));
         assert!(again.is_heard(&s.items));
 
+        // The first one stands there without an answer, as after an error.
+        let ended = Item::PastTurn(Default::default());
+        let unanswered = [ended.clone(), Item::User("continue".into())];
+        *s.items = unanswered.to_vec();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(!again.is_heard(&unanswered));
+
+        // The conversation was made shorter since.
+        *s.items = [&before[..], &before[..]].concat();
+        let again = s.to_give(Prompt::from("continue").into());
+        assert!(again.is_heard(&unanswered));
+        assert!(!again.is_heard(&[ended]));
+
         *s.items = before.to_vec();
         s.history = s.items.len();
         s.discard_replayed();
@@ -669,5 +682,43 @@ fn what_was_stopped_does_not_go_again_after_a_crash(cx: &mut TestAppContext) {
         s.cancel(cx);
         s.close(End::Crashed("gone".into()), cx);
         assert_eq!(s.unheard().count(), 0);
+    });
+}
+
+#[gpui::test]
+fn a_message_that_the_next_agent_got_after_a_crash_is_not_given_back(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    send(&chat, "say hello", cx);
+    done(&chat, cx);
+    let run = current(&chat, cx);
+    chat.update(cx, |c, cx| {
+        c.send("say Refunds go", cx);
+        // Before the snapshots of the turn are taken.
+        run.update(cx, |s, cx| s.close(End::Crashed("gone".into()), cx));
+        c.restart(cx);
+    });
+    wait_until(cx, |cx| said(&chat, "Refunds go", cx));
+    cx.run_until_parked();
+    chat.read_with(cx, |c, _| assert!(!c.has_returned()));
+}
+
+#[gpui::test]
+fn receipts_are_kept_until_the_chat_is_closed(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    let from_afar = |text: &str, receipt: &str| Submission::new(text.into(), Some(receipt.into()));
+    chat.update(cx, |c, cx| {
+        c.submit(from_afar("say hello", "one"), cx).ok().unwrap()
+    });
+    done(&chat, cx);
+    chat.read_with(cx, |c, cx| {
+        assert!(ui_state::has(&c.ui_key("chat.heard"), "one", cx));
+        assert!(ui_state::value(&c.ui_key("chat.queue"), cx).is_none());
+    });
+    cx.update(|cx| chat::close(&chat, cx));
+    chat.read_with(cx, |c, cx| {
+        assert!(ui_state::value(&c.ui_key("chat.heard"), cx).is_none());
     });
 }

@@ -24,6 +24,8 @@ const QUEUE: &str = "chat.queue";
 /// Where the box of a chat keeps its draft.
 pub const DRAFT: &str = "chat.kept";
 const SAID: &str = "chat.said";
+/// Receipts of the last messages that the agent of a chat has heard.
+const HEARD: &str = "chat.heard";
 
 /// A part of a message as it is kept: where to read it again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -167,13 +169,10 @@ struct Kept {
     conversation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     begun: Option<Begun>,
-    /// Receipts of the last messages that the agent has.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    heard: Vec<String>,
 }
 
 /// How many receipts are kept for a window that asks again after a lost answer.
-const HEARD: usize = 32;
+const RECEIPTS: usize = 32;
 
 /// A mission whose agent has yet to take its first message; no conversation leads to its chat.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -194,9 +193,6 @@ struct Begun {
 pub(super) struct Keeping {
     /// What came back unheard, until a box takes it.
     returned: Vec<Submission>,
-    /// Receipts of messages that the agent has, and of those that are read from the disk now.
-    heard: Vec<String>,
-    coming: Vec<String>,
     /// What the last run left was read, and is on its way into the queue.
     taken: bool,
     reading: bool,
@@ -257,17 +253,6 @@ fn sweep(dir: &Path, started: SystemTime, named: &HashSet<PathBuf>) {
     }
 }
 
-impl Keeping {
-    pub(super) fn prompt_state(&self, receipt: &str) -> Option<PromptState> {
-        let has = |all: &[String]| all.iter().any(|known| known == receipt);
-        match (has(&self.coming), has(&self.heard)) {
-            (true, _) => Some(PromptState::Queued),
-            (_, true) => Some(PromptState::Sent),
-            _ => None,
-        }
-    }
-}
-
 impl Chat {
     /// The key of what `prefix` keeps of this chat in the UI state.
     pub fn ui_key(&self, prefix: &str) -> String {
@@ -287,15 +272,13 @@ impl Chat {
         let key = self.ui_key(QUEUE);
         // What the last run left is not overwritten before it is read.
         self.kept.taken |= ui_state::value(&key, cx).is_none();
-        if self.is_mirror() || self.kept.reading || !self.kept.taken {
+        if self.is_mirror() {
             return;
         }
-        for run in &self.sessions {
-            let new = |receipt: &&String| !self.kept.heard.contains(receipt);
-            let new: Vec<_> = run.read(cx).heard().filter(new).cloned().collect();
-            self.kept.heard.extend(new);
+        self.keep_heard(cx);
+        if self.kept.reading || !self.kept.taken {
+            return;
         }
-        let last = self.kept.heard.len().saturating_sub(HEARD);
         let run = self.current().map(|s| s.read(cx));
         let held = self.start.iter().flat_map(|s| &s.held);
         let queued = run.into_iter().flat_map(Session::unheard);
@@ -325,12 +308,32 @@ impl Chat {
             queue: queue.into_iter().map(|(_, message)| message).collect(),
             returned: self.kept.returned.iter().map(Message::from).collect(),
             goes_on,
-            heard: self.kept.heard[last..].to_vec(),
         };
         match kept == Kept::default() {
             true => ui_state::remove(&key, cx),
             false => ui_state::set(&key, kept, cx),
         }
+    }
+
+    /// What the last run knew of the message `receipt`.
+    pub(super) fn kept_state(&self, receipt: &str, cx: &App) -> Option<PromptState> {
+        let kept =
+            ui_state::value(&self.ui_key(QUEUE), cx).and_then(|kept| kept["queue"].as_array());
+        let waits = kept.is_some_and(|all| all.iter().any(|m| m["receipt"] == receipt));
+        let heard = || ui_state::has(&self.ui_key(HEARD), receipt, cx);
+        (waits.then_some(PromptState::Queued)).or_else(|| heard().then_some(PromptState::Sent))
+    }
+
+    fn keep_heard(&self, cx: &mut App) {
+        let heard = |s: &Entity<Session>| s.update(cx, |s, _| std::mem::take(&mut s.heard));
+        let new: Vec<_> = self.sessions.iter().flat_map(heard).collect();
+        if new.is_empty() {
+            return;
+        }
+        let key = self.ui_key(HEARD);
+        let mut all: Vec<String> = ui_state::get(&key, cx).unwrap_or_default();
+        all.extend(new);
+        ui_state::set(&key, &all[all.len().saturating_sub(RECEIPTS)..], cx);
     }
 
     /// Takes over what came back in `s`. Without a box here it waits in the queue once the agent
@@ -385,6 +388,7 @@ impl Chat {
     pub(super) fn forget_kept(&self, cx: &mut App) {
         if !self.is_mirror() && !self.put_away(cx) {
             forget(&self.ui_key(QUEUE), cx);
+            ui_state::remove(&self.ui_key(HEARD), cx);
         }
     }
 
@@ -434,9 +438,6 @@ impl Chat {
             return;
         };
         self.kept.reading = true;
-        self.kept.heard = kept.heard;
-        let coming = kept.queue.iter().filter_map(|m| m.receipt.clone());
-        self.kept.coming = coming.collect();
         let same = (self.current().cloned())
             .filter(|s| kept.conversation.is_some() && s.read(cx).id == kept.conversation);
         let goes_on = kept.goes_on.filter(|_| same.is_some());
@@ -453,7 +454,6 @@ impl Chat {
             gone.extend(lost);
             this.update(cx, |chat, cx| {
                 chat.kept.reading = false;
-                chat.kept.coming.clear();
                 let gone = gone.concat();
                 if !gone.is_empty() {
                     let gone = format!("A message that waits lost its files: {}", gone.join(", "));
@@ -599,7 +599,7 @@ pub fn said(scope: &ScopeId, mission: &str, cx: &App) -> Option<String> {
 
 /// Removes what is kept of a mission's chats.
 pub(crate) fn forget_mission(scope: &ScopeId, id: &str, cx: &mut App) {
-    let under = [QUEUE, DRAFT, SAID].map(|prefix| scope.ui_key(prefix, &[id, ""]));
+    let under = [QUEUE, DRAFT, SAID, HEARD].map(|prefix| scope.ui_key(prefix, &[id, ""]));
     forget_all(|key| under.iter().any(|u| key.starts_with(u)), cx);
 }
 

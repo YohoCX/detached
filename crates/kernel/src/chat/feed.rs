@@ -37,7 +37,7 @@ impl Chat {
             .iter()
             .rev()
             .find_map(|s| s.read(cx).prompt_state(receipt))
-            .or_else(|| self.kept.prompt_state(receipt))
+            .or_else(|| self.kept_state(receipt, cx))
     }
 
     pub fn busy(&self, cx: &App) -> bool {

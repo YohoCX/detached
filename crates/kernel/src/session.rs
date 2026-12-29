@@ -325,6 +325,8 @@ pub struct Session {
     pub unsent: Option<Submission>,
     /// What the agent has not heard, for its chat to give back to the box.
     pub(crate) returned: Vec<Submission>,
+    /// Receipts of what the agent has heard, for its chat to keep.
+    pub(crate) heard: Vec<String>,
     /// What was said in the rows that `discard_replayed` took.
     replayed: Vec<Item>,
     /// Out of the queue while a person changes it.
@@ -540,12 +542,6 @@ impl Session {
 
     pub fn prompt_state(&self, receipt: &str) -> Option<PromptState> {
         self.prompt_states.get(receipt).copied()
-    }
-
-    /// Receipts of the messages that the agent has.
-    pub(crate) fn heard(&self) -> impl Iterator<Item = &String> {
-        let sent = |(_, state): &(_, &PromptState)| **state == PromptState::Sent;
-        self.prompt_states.iter().filter(sent).map(|(id, _)| id)
     }
 
     pub fn prompt_state_at(&self, item: usize) -> Option<PromptState> {
