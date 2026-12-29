@@ -494,40 +494,41 @@ impl Link {
                     .or_default()
                     .clone();
                 let mut conn = peer.lock().await;
-                if conn
-                    .as_ref()
-                    .is_none_or(|outbound| outbound.connection.close_reason().is_some())
+                if let Some(outbound) = conn.as_ref()
+                    && outbound.connection.close_reason().is_none()
+                    && let Ok((send, recv)) = outbound.connection.open_bi().await
                 {
-                    let host = addr.id;
-                    let stun = link.stun()
-                        && (!link.0.relays.is_empty() || addr.relay_urls().next().is_some());
-                    let prediction = &link.0.prediction;
-                    let (sample, connection) = prediction::sampled(
-                        stun.then(|| prediction.stun.mapping()),
-                        link.0.endpoint.connect(addr, ALPN),
-                    )
-                    .await;
-                    if let Sample::Before(fresh) = sample {
-                        prediction.sampled(host, fresh);
-                    }
-                    let connection = connection?;
-                    tell(&connection, "to");
-                    let prediction = link.0.prediction.clone();
-                    let observation = watch::Sender::new(Observation::default());
-                    let (conn_task, observed) = (connection.clone(), observation.clone());
-                    tokio::spawn(async move {
-                        _ = prediction.observe(&conn_task, &observed).await;
-                    });
-                    let outbound = Outbound {
-                        connection,
-                        observation,
-                        prediction: CancellationToken::new(),
-                    };
-                    link.predict(&outbound, sample, None);
-                    *conn = Some(outbound);
+                    return Ok(bridge(send, recv, link.0.max_frame));
                 }
-                let conn = &conn.as_ref().unwrap().connection;
-                let (send, recv) = conn.open_bi().await?;
+                *conn = None;
+                let host = addr.id;
+                let stun = link.stun()
+                    && (!link.0.relays.is_empty() || addr.relay_urls().next().is_some());
+                let prediction = &link.0.prediction;
+                let (sample, connection) = prediction::sampled(
+                    stun.then(|| prediction.stun.mapping()),
+                    link.0.endpoint.connect(addr, ALPN),
+                )
+                .await;
+                if let Sample::Before(fresh) = sample {
+                    prediction.sampled(host, fresh);
+                }
+                let connection = connection?;
+                tell(&connection, "to");
+                let prediction = link.0.prediction.clone();
+                let observation = watch::Sender::new(Observation::default());
+                let (conn_task, observed) = (connection.clone(), observation.clone());
+                tokio::spawn(async move {
+                    _ = prediction.observe(&conn_task, &observed).await;
+                });
+                let outbound = Outbound {
+                    connection,
+                    observation,
+                    prediction: CancellationToken::new(),
+                };
+                link.predict(&outbound, sample, None);
+                let (send, recv) = outbound.connection.open_bi().await?;
+                *conn = Some(outbound);
                 Ok(bridge(send, recv, link.0.max_frame))
             })
             .await?

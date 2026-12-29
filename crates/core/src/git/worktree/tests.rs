@@ -343,3 +343,137 @@ fn files_are_copied_beside_a_worktree_on_another_disk() {
     let here = |dir: &Path| Ok(dir.to_path_buf());
     assert_eq!(on_its_disk(git, tree, here).unwrap(), git);
 }
+
+#[test]
+fn worktree_add_and_remove_serialize_on_the_common_git_dir_across_checkouts() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let (sb, repo) = sandbox();
+    let wt = new(&sb, &repo, "first").unwrap();
+    let common = crate::git::common_lock(&sb.state.locks, &sb.state.env(), &repo).unwrap();
+
+    let held = common.lock().unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let second = std::thread::scope(|s| {
+        let done_t = done.clone();
+        let adding = s.spawn(|| {
+            let path = create(
+                &sb.state,
+                &wt,
+                &repo,
+                repo.parent().unwrap(),
+                "second",
+                None,
+                &Cancel::default(),
+                &|_| {},
+            )
+            .unwrap();
+            done_t.store(true, Ordering::SeqCst);
+            path
+        });
+        crate::testutil::eventually("add reached checkout lock", || {
+            sb.state.locks.get(&wt).try_lock().is_err() || done.load(Ordering::SeqCst)
+        });
+        assert!(!done.load(Ordering::SeqCst), "add bypassed common_lock");
+        assert!(sb.state.locks.get(&wt).try_lock().is_err());
+        drop(held);
+        adding.join().unwrap()
+    });
+    assert!(second.is_dir());
+
+    let held = common.lock().unwrap();
+    done.store(false, Ordering::SeqCst);
+    std::thread::scope(|s| {
+        let done_t = done.clone();
+        let removing = s.spawn(|| {
+            remove(
+                &sb.state,
+                &wt,
+                &second,
+                false,
+                None,
+                &Cancel::default(),
+                &|_| {},
+            )
+            .unwrap();
+            done_t.store(true, Ordering::SeqCst);
+        });
+        crate::testutil::eventually("remove reached checkout lock", || {
+            sb.state.locks.get(&wt).try_lock().is_err() || done.load(Ordering::SeqCst)
+        });
+        assert!(!done.load(Ordering::SeqCst), "remove bypassed common_lock");
+        assert!(sb.state.locks.get(&wt).try_lock().is_err());
+        drop(held);
+        removing.join().unwrap();
+    });
+    assert!(!second.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_worktree_add_and_remove_stops_git() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (sb, repo) = sandbox();
+    let victim = new(&sb, &repo, "victim").unwrap();
+    let started = sb.path("wt-started");
+    let finished = sb.path("wt-finished");
+    let wrapper = sb.path("slow-wt-git");
+    let real = sb.state.env().git;
+    let script = format!(
+        "#!/bin/sh\n\
+         case \" $* \" in\n\
+         *\" worktree add \"*|*\" worktree remove \"*)\n\
+           trap 'exit 143' TERM\n\
+           : > '{0}.tmp' && mv '{0}.tmp' '{0}'\n\
+           sleep 5 &\n\
+           wait $!\n\
+           : > '{1}'\n\
+           ;;\n\
+         esac\n\
+         exec '{2}' \"$@\"\n",
+        started.display(),
+        finished.display(),
+        real.display()
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    sb.state.env.write().unwrap().git = wrapper;
+
+    let cancel = Cancel::default();
+    let added = std::thread::scope(|s| {
+        let stopper = s.spawn(|| {
+            crate::testutil::eventually("worktree add started", || started.exists());
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let result = create(
+            &sb.state,
+            &repo,
+            &repo,
+            repo.parent().unwrap(),
+            "slow",
+            None,
+            &cancel,
+            &|_| {},
+        );
+        stopper.join().unwrap();
+        result
+    });
+    assert!(added.is_err(), "{added:?}");
+    assert!(!finished.exists(), "git worktree add ignored cancel");
+
+    fs::remove_file(&started).unwrap();
+    let cancel = Cancel::default();
+    let removed = std::thread::scope(|s| {
+        let stopper = s.spawn(|| {
+            crate::testutil::eventually("worktree remove started", || started.exists());
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let result = remove(&sb.state, &repo, &victim, false, None, &cancel, &|_| {});
+        stopper.join().unwrap();
+        result
+    });
+    assert!(removed.is_err(), "{removed:?}");
+    assert!(!finished.exists(), "git worktree remove ignored cancel");
+}

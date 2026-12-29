@@ -6,8 +6,8 @@ use std::sync::Arc;
 use detached_core::drafts::Draft;
 use detached_core::types::Content;
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement, ParentElement, Render,
-    RenderImage, SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, EntityId, IntoElement, ParentElement, Render, RenderImage,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 
 use super::api::Links;
@@ -50,8 +50,7 @@ pub(super) struct FileView {
     preview: Option<Entity<Markdown>>,
     /// Put the cursor on the location's line once loaded.
     reveal: bool,
-    /// Where the show left the keyboard.
-    keys: Option<Option<FocusHandle>>,
+    since: Option<crate::window::Since>,
     restored: Option<crate::dock::ViewPosition>,
     goto: Option<(Entity<GotoLine>, Subscription)>,
     _load: Option<(Interest<TabContent>, Subscription)>,
@@ -114,7 +113,7 @@ impl FileView {
             load_error: None,
             preview: None,
             reveal: true,
-            keys: None,
+            since: None,
             restored: None,
             goto: None,
             _load: None,
@@ -306,8 +305,8 @@ impl FileView {
         self.restored = Some(at);
     }
 
-    fn can_focus(&self, cx: &App) -> bool {
-        crate::dock::can_focus_doc_view(self.viewer, cx)
+    fn can_focus(&self, window: &Window, cx: &App) -> bool {
+        crate::dock::can_focus_doc_view(self.viewer, window, cx)
     }
 
     /// Where the person was reading this file before leaving it, when past line 1.
@@ -334,8 +333,10 @@ impl FileView {
             && !matches!(self.body, Body::Placeholder(_))
             && self.load_error.is_none()
         {
-            cx.defer_in(window, |this, window, cx| {
-                if this.can_focus(cx)
+            let since = crate::window::Since::now(window, cx);
+            cx.defer_in(window, move |this, window, cx| {
+                if since.quiet(window, cx)
+                    && this.can_focus(window, cx)
                     && let Some(focus) = this.input_focus(cx)
                 {
                     window.focus(&focus, cx);
@@ -366,6 +367,7 @@ impl FileView {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.since = Some(crate::window::Since::now(window, cx));
         let editable = self.editable(cx);
         let resource = content::tab(cx, self.scope.clone(), self.source(), editable);
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
@@ -377,10 +379,6 @@ impl FileView {
             }
         });
         self._load = Some((Interest::new(resource, cx), sub));
-        self.keys = None;
-        cx.defer_in(window, |this, window, cx| {
-            this.keys = Some(window.focused(cx))
-        });
     }
 
     fn loaded(
@@ -424,8 +422,8 @@ impl FileView {
         let editable = editable && fixed.is_none();
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
         // The person may have gone elsewhere while it was read.
-        let left = self.keys.take().is_some_and(|at| at != window.focused(cx));
-        let shown = reveal && !left && self.can_focus(cx);
+        let quiet = self.since.take().is_some_and(|s| s.quiet(window, cx));
+        let shown = reveal && quiet && self.can_focus(window, cx);
         let restored = self.restored.take();
         let file = (editable || unsaved).then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());

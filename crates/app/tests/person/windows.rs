@@ -1008,3 +1008,30 @@ fn local_chat_names_survive_when_active_window_is_on_another_machine() {
     me.sees("Default › Retry payments");
     host.quit();
 }
+
+#[test]
+fn switching_between_two_windows_does_not_fire_app_activation() {
+    let me = &mut two();
+    let count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let hits = count.clone();
+    let _sub = me.cx.update(|_, cx| {
+        kernel::invalidate::on_activated_app(cx, move |_| hits.set(hits.get() + 1))
+    });
+
+    me.goes_to_the_window_of("Default");
+    me.goes_to_the_window_of("Other");
+    me.goes_to_the_window_of("Default");
+    assert_eq!(
+        count.get(),
+        0,
+        "switching between two Detached windows triggered app activation"
+    );
+
+    me.looks_away();
+    me.goes_to_the_window_of("Other");
+    assert_eq!(
+        count.get(),
+        1,
+        "returning from another app did not trigger app activation"
+    );
+}

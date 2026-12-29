@@ -124,6 +124,8 @@ pub struct Cache {
     heard: Mutex<BTreeMap<String, Heard>>,
     /// GitHub GETs by account and URL: the ETag and the reply it came with.
     etags: Mutex<http::Etags>,
+    agents: http::Agents,
+    ssh: Mutex<project::SshCache>,
 }
 
 fn open(state: &AppState, r: &Remote) -> Result<(Box<dyn Forge>, Project)> {

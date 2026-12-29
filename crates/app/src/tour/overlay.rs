@@ -8,9 +8,9 @@ use std::time::Duration;
 use gpui_kit::base::{ElementExt, FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
     AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, Role, Size, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
-    WindowId, anchored, canvas, deferred, div, point, px, size,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, Role,
+    Size, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowId,
+    anchored, canvas, deferred, div, point, px, size,
 };
 
 use kit::basis::{give_back, heading, panel, row, small, tiny};
@@ -219,14 +219,17 @@ impl TourOverlay {
 
     fn skip_missing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = {
-            let Some(active) = &self.active else {
+            let Some(active) = &mut self.active else {
                 return;
             };
             if active.dir >= 0 {
                 (active.index + 1 < active.steps.len()).then_some((active.index + 1, 1))
             } else if active.index > 0 {
-                Some((active.index - 1, -1))
+                let index = active.index - 1;
+                active.history.retain(|&h| h < index);
+                Some((index, -1))
             } else {
+                active.history.clear();
                 (active.index + 1 < active.steps.len()).then_some((active.index + 1, 1))
             }
         };
@@ -497,9 +500,10 @@ impl TourOverlay {
 
 impl Render for TourOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(target) = self.target(window, cx) else {
+        if self.active.is_none() {
             return div().into_any_element();
-        };
+        }
+        let target = self.target(window, cx);
         let Some(active) = &self.active else {
             return div().into_any_element();
         };
@@ -507,55 +511,65 @@ impl Render for TourOverlay {
             let focus = self.focus.clone();
             window.defer(cx, move |w, cx| w.focus(&focus, cx));
         }
-        let step = active.steps[active.index];
         let vp = window.viewport_size();
-        let (hole, edge) = (hole(target, vp), space::MD);
-        let most = size(vp.width - edge * 2., vp.height - edge * 2.);
-        let wide = width::notice().min(most.width);
-        let card = size(wide, active.card_size.height.min(most.height));
-        let at = place_card(hole, card, vp, space::MD, edge);
-        let me = cx.weak_entity();
-        let measure = me.clone();
-        let card = div()
-            .absolute()
-            .left(at.x)
-            .top(at.y)
-            .w(wide)
-            .max_h(most.height)
-            .on_prepaint(move |bounds, window, cx| {
-                let me = measure.clone();
-                window.defer(cx, move |_, cx| {
-                    let _ = me.update(cx, |this, cx| this.measured(bounds.size, cx));
-                });
-            })
-            .child(self.card(step, active, cx));
-        let highlight = div()
-            .id("tour.highlight")
-            .test_support()
-            .absolute()
-            .left(hole.left())
-            .top(hole.top())
-            .w(hole.size.width)
-            .h(hole.size.height)
-            .rounded(radius::PANE)
-            .border(RING)
-            .border_color(kit::colors(cx).pri)
-            .occlude();
-        let overlay = div()
+        let mut overlay = div()
             .id("tour.overlay")
             .test_support()
             .key_context("Tour")
             .track_focus(&self.focus)
             .tab_group()
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if !this.focus.contains_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+                cx.stop_propagation();
+            }))
             .relative()
             .w(vp.width)
-            .h(vp.height)
-            .child(follow(step.target, target, me))
-            .child(veil(hole, vp, cx))
-            .child(highlight)
-            .child(card);
+            .h(vp.height);
+        if let Some(target) = target {
+            let step = active.steps[active.index];
+            let (hole, edge) = (hole(target, vp), space::MD);
+            let most = size(vp.width - edge * 2., vp.height - edge * 2.);
+            let wide = width::notice().min(most.width);
+            let card = size(wide, active.card_size.height.min(most.height));
+            let at = place_card(hole, card, vp, space::MD, edge);
+            let me = cx.weak_entity();
+            let measure = me.clone();
+            let card = div()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(wide)
+                .max_h(most.height)
+                .on_prepaint(move |bounds, window, cx| {
+                    let me = measure.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = me.update(cx, |this, cx| this.measured(bounds.size, cx));
+                    });
+                })
+                .child(self.card(step, active, cx));
+            let highlight = div()
+                .id("tour.highlight")
+                .test_support()
+                .absolute()
+                .left(hole.left())
+                .top(hole.top())
+                .w(hole.size.width)
+                .h(hole.size.height)
+                .rounded(radius::PANE)
+                .border(RING)
+                .border_color(kit::colors(cx).pri)
+                .occlude();
+            overlay = overlay
+                .child(follow(step.target, target, me))
+                .child(veil(hole, vp, cx))
+                .child(highlight)
+                .child(card);
+        } else {
+            overlay = overlay.bg(kit::colors(cx).veil()).occlude();
+        }
         let trapped = div().child(overlay).focus_trap("tour.trap", &self.focus);
         // Above a sheet, so that a tour can speak of what is open.
         deferred(anchored().position(point(px(0.), px(0.))).child(trapped))

@@ -195,3 +195,40 @@ fn the_log_file_tells_the_day_without_a_word_of_the_chat() {
     }
     assert!(!log.contains("tulips"), "{log}");
 }
+
+#[test]
+fn questions_print_choices_and_submit_answers_and_refused_answers_report_errors() {
+    let sb = sandbox();
+    let (out, code) = session(&sb, &["question two; say done"], "\n1\n2\n");
+    assert_eq!(code, 0, "{out}");
+    for part in [
+        "[ask] 1. [Pick] Which one?",
+        "  1) Left - l",
+        "  2) Right - r",
+        "[ask] 2. [Then] And then?",
+        "  1) Up",
+        "  2) Down",
+        "[refused] Enter an answer",
+        "[answer] Left; Down",
+        r#"answered {"And then?":"Down","Which one?":"Left"}"#,
+        "done",
+    ] {
+        assert!(out.contains(part), "{part:?} in {out}");
+    }
+
+    let (out, code) = session(&sb, &["question multi; say done"], "1,2\n");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(r#"answered {"Which one?":"Left, Right"}"#),
+        "{out}"
+    );
+
+    let (out, code) = session(&sb, &["bash gh auth token; say done"], "a\ny\n");
+    assert_eq!(code, 0, "{out}");
+    let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("{s:?} in {out}"));
+    assert!(at("[refused] This always asks: allow it once.") < at("[answer] Once"));
+    assert!(
+        out.contains("picked allow: The owner allowed it.\ndone"),
+        "{out}"
+    );
+}

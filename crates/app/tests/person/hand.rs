@@ -424,14 +424,13 @@ impl Person {
         match self.place {
             Place::Here => {}
             Place::OtherWorkspace => {
-                let id = |cx: &App| Workspace::get(cx).scope().id().clone();
-                let was = self.cx.read(id);
+                let was = self.cx.read(|cx| Workspace::get(cx).scope().id().clone());
                 self.key("secondary-o");
                 self.press("Work");
                 common::wait_until(&mut self.cx, |cx| {
                     cx.read(|cx| {
                         let w = Workspace::get(cx);
-                        w.scope().id() != &was
+                        *w.scope().id() != was
                             && w.loaded()
                             && w.repos()
                                 .iter()

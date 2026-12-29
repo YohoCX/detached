@@ -613,9 +613,9 @@ mod tests {
                 pane
             });
             let opts = WindowOptions::default();
-            cx.open_window(opts, |_, _| pane).unwrap()
+            gpui_kit::open_window(opts, cx, |_, _| pane).unwrap().0
         });
-        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        let mut vcx = VisualTestContext::from_window(window, cx);
         vcx.update(|w, cx| {
             w.activate_window();
             w.render_frame(cx);

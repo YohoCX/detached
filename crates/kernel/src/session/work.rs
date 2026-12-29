@@ -26,11 +26,14 @@ use crate::{blocking, inbox};
 pub const KIND: &str = "work";
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
 
-pub(super) fn settings_broken(cx: &App) -> bool {
-    let s = Settings::get(cx);
+pub(crate) fn settings_broken_in(s: &detached_core::settings::Settings) -> bool {
     s.file_problem().is_some()
         || s.invalid::<adapters::Config>(adapters::BLOCK)
         || s.invalid::<detached_core::council::marks::Council>(detached_core::council::marks::BLOCK)
+}
+
+pub(super) fn settings_broken(cx: &App) -> bool {
+    settings_broken_in(Settings::get(cx))
 }
 
 pub(super) fn policy(cx: &App) -> Result<CouncilStart, Stuck> {
@@ -61,13 +64,17 @@ fn most(cx: &App) -> usize {
 /// How many more workers and participants of Councils may start under the owner's limit, which
 /// counts them over the whole app.
 pub(crate) fn room(cx: &App) -> usize {
+    let most = most(cx);
+    if most == usize::MAX {
+        return usize::MAX;
+    }
     let working = super::all(cx).filter(|s| {
         let s = s.read(cx);
         let council = s.seat.as_ref().is_some_and(|s| s.who.council.is_some());
         (council || matches!(s.worker, Some(Worker::Brief)))
             && matches!(s.state, State::Starting | State::Running)
     });
-    most(cx).saturating_sub(working.count() + super::plan::places(cx))
+    most.saturating_sub(working.count().saturating_add(super::plan::places(cx)))
 }
 
 /// What a task says while there is no room for its worker.

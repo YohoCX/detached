@@ -1148,6 +1148,99 @@ fn a_commit_issue_chip_recovers_after_a_lost_line_without_spinning() {
 }
 
 #[test]
+fn a_late_board_transition_menu_does_not_pop_after_leaving_issues() {
+    let (me, tracker) = &mut issues(Place::Here, |seed| {
+        seed.boards[0].columns[1].status_ids = vec!["3".into(), "4".into()];
+    });
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.comes_to("DET-102 is not marked", |look| {
+        look.called("DET-102")
+            .into_iter()
+            .next()
+            .is_some_and(|card| card.selected() == Some(true))
+    });
+    tracker.holds(Some("/transitions"));
+    me.key("shift-right");
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    tracker.holds(None);
+    me.sees("DET-102 was not moved: its board was left too early");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("Move DET-102 to In Progress"),
+        0,
+        "late board transition menu popped over Home{}",
+        look.describe()
+    );
+}
+
+#[test]
+fn arrow_steps_in_the_issue_list_load_only_where_selection_rests() {
+    let (me, tracker) = &mut issues(Place::Here, |seed| {
+        for n in 1..=4 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Row {n}"));
+            more.updated = format!("2026-12-14T14:0{n}:00.000+0000");
+            more.description_adf = json!({
+                "version": 1,
+                "type": "doc",
+                "content": [{
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": format!("Body of row {n}") }]
+                }]
+            });
+            seed.issues.push(more);
+        }
+    });
+    me.sees("Raise timeout");
+    me.stands_still();
+    let issue_reads = |tracker: &Forge| {
+        tracker
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.contains("/issue/"))
+            .map(|r| r.path)
+            .collect::<Vec<_>>()
+    };
+    let before = issue_reads(tracker).len();
+
+    for _ in 0..4 {
+        me.key("down");
+        let _ = crate::hand::Look::of(&mut me.cx);
+    }
+    let look = crate::hand::Look::of(&mut me.cx);
+    assert!(
+        look.called("Row 3")
+            .into_iter()
+            .next()
+            .is_some_and(|row| row.selected() == Some(true)),
+        "selection should mark the target row immediately{}",
+        look.describe()
+    );
+    assert_eq!(
+        issue_reads(tracker).len(),
+        before,
+        "stepping rapidly with arrows must not load intermediate issues"
+    );
+
+    me.waits(1);
+    me.sees("Body of row 3");
+    let loaded = &issue_reads(tracker)[before..];
+    assert!(
+        loaded.iter().any(|p| p.contains("/issue/DET-203")),
+        "resting issue did not load: {loaded:?}"
+    );
+    for skipped in ["DET-102", "DET-201", "DET-202"] {
+        assert!(
+            !loaded.iter().any(|p| p.contains(skipped)),
+            "skipped issue {skipped} was fetched: {loaded:?}"
+        );
+    }
+}
+
+#[test]
 fn plugin_issues_without_web_url_hide_browser_actions_and_board_clear_and_scroll_work() {
     let me = &mut Person::at(Place::Here, |sb| {
         common::pushed(sb, "api");

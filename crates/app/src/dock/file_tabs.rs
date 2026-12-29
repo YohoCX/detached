@@ -148,7 +148,9 @@ pub(crate) fn select_file(tab: &Entity<DocTab>, window: &mut Window, cx: &mut Ap
 
 /// Moves the keyboard to the file in sight.
 fn focus_file(window: &mut Window, cx: &mut App) {
-    if let Some(tab) = file(cx) {
+    if !hooks::focus_blocked(cx)
+        && let Some(tab) = file(cx)
+    {
         window.focus(&tab.read(cx).focus_handle(cx), cx);
         tab.update(cx, |tab, cx| tab.take_focus(window, cx));
     }

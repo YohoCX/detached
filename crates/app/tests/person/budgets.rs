@@ -732,3 +732,70 @@ fn a_read_only_turn_does_not_recheck_unchanged_repos() {
     assert_eq!(count("git diff"), 0, "ran git diff:\n{all}");
     assert_eq!(merges, 0, "read-only turn ran merge-tree:\n{all}");
 }
+
+#[test]
+fn leaving_idle_home_stops_its_forge_and_plan_watchers_at_once() {
+    use std::collections::BTreeMap;
+
+    use detached_core::sessions::{Beginning, Planned};
+
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut t = topic(sb, &["api"]);
+        t.open_mr(sb, 0, 1, &[("test", Status::Running)]);
+        of = Some(t);
+    });
+    let topic = of.unwrap();
+    let (scope, repo) = me.cx.read(|cx| {
+        let w = Workspace::get(cx);
+        (w.scope().id().clone(), w.repos()[0].path.clone())
+    });
+    let plan_key = format!(
+        "plan\0{:?}",
+        Beginning {
+            repos: vec![repo.clone()],
+            branch: None,
+            name: String::new(),
+            bases: BTreeMap::new(),
+        }
+    );
+    let cx = me.cx.clone();
+    let plan_loads =
+        || cx.read(|cx| find_named::<Planned>(cx, &scope, &plan_key).map(|r| r.read(cx).loads()));
+    me.sees("New branch from main");
+    me.comes_to("Home plan did not load", |_| {
+        plan_loads().is_some_and(|n| n > 0)
+    });
+    me.comes_to("Home forge did not load", |_| {
+        !topic.forge.requests().is_empty()
+    });
+    me.stands_still();
+
+    me.goes_to("History");
+    me.stands_still();
+    let before_plan = plan_loads().unwrap();
+    let before_forge = topic.forge.requests().len();
+
+    // Within CALM (20 s): a commit and 10 s of polling must not wake hidden Home.
+    me.sb
+        .commit(&me.sb.path("repos/api"), "note.txt", "changed\n", "Change");
+    let task = me.cx.update(|_, cx| kernel::invalidate::status(cx, &repo));
+    me.cx.foreground_executor().block_test(task);
+    me.waits(10);
+    me.stands_still();
+    assert_eq!(
+        plan_loads().unwrap(),
+        before_plan,
+        "hidden Home reloaded its branch plan on a commit"
+    );
+    assert_eq!(
+        topic.forge.requests().len(),
+        before_forge,
+        "hidden Home kept polling the forge within 20 s of leaving"
+    );
+
+    me.goes_to("Home");
+    me.comes_to("Home did not refresh its plan on return", |_| {
+        plan_loads().is_some_and(|n| n > before_plan)
+    });
+}

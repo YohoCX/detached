@@ -210,7 +210,8 @@ impl JiraView {
                                                 this.page_offset = offset;
                                                 this.cursor = cur;
                                             }
-                                            (this.selected_key, this.detail) = (None, None);
+                                            (this.selected_key, this.detail, this.detail_wait) =
+                                                (None, None, None);
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),
@@ -223,7 +224,8 @@ impl JiraView {
                                                 .push((this.page_offset, this.cursor.clone()));
                                             this.page_offset += page_len.max(1);
                                             this.cursor = next_cursor.clone();
-                                            (this.selected_key, this.detail) = (None, None);
+                                            (this.selected_key, this.detail, this.detail_wait) =
+                                                (None, None, None);
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),

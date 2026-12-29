@@ -309,11 +309,7 @@ impl Session {
             }
             Update::Note(text) => self.note(text),
             Update::Config(c) => self.reconfigured(c, cx),
-            Update::Mode(m) => {
-                if let Some(c) = self.config.iter_mut().find(|c| c.id == "mode") {
-                    c.value = m;
-                }
-            }
+            Update::Mode(m) => self.mode_updated(m, cx),
         }
         if mode_update
             && self.woken

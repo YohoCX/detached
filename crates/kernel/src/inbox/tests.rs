@@ -2480,6 +2480,118 @@ fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut 
 }
 
 #[gpui::test]
+fn a_stuck_running_pipeline_watch_ends_after_its_limit(cx: &mut TestAppContext) {
+    let (_dir, forge, a, _) = crate::host::tests::boot(cx);
+    let sha = cx.read(|cx| crate::repo::Repo::get(cx, &a).unwrap().status.clone());
+    let sha = match sha {
+        Some(Ok(s)) => s.head.unwrap_or_default(),
+        _ => String::new(),
+    };
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Forge::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![],
+            pipelines: vec![Seeded {
+                id: 42,
+                r#ref: "main".into(),
+                sha,
+                status: Status::Running,
+                jobs: vec![],
+                source: None,
+            }],
+            issues: vec![],
+            git: None,
+        }],
+    });
+    let w = WatchAct {
+        repo: Some(a),
+        pipeline: Some("42".into()),
+        ..WatchAct::default()
+    };
+    cx.update(|cx| watch(cx, "stuck", &Identity::owner(), &w))
+        .unwrap();
+    wait_until(cx, |cx| {
+        !forge.requests().is_empty()
+            && Messages::get(cx).watches().any(|w| w.watcher == "stuck")
+            && crate::blocking::idle(cx)
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    wait_until(cx, crate::blocking::idle);
+    cx.run_until_parked();
+    assert!(inbox_of("stuck", cx).is_empty());
+
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(12 * 3600 + 1)));
+    cx.executor().advance_clock(Duration::from_secs(10));
+    wait_until(cx, |cx| !Messages::get(cx).inbox("stuck").is_empty());
+    assert!(
+        inbox_of("stuck", cx)[0]
+            .text
+            .contains("did not finish within 12 hours")
+    );
+    wait_until(cx, |cx| {
+        Messages::get(cx).watches().next().is_none() && crate::blocking::idle(cx)
+    });
+    let before = forge.requests().len();
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    wait_until(cx, crate::blocking::idle);
+    assert_eq!(forge.requests().len(), before);
+}
+
+#[gpui::test]
+fn save_report_stops_on_permanent_duplicate_error_without_looping(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let first = cx.update(|cx| report(cx, "w1", "lead", "first report".into()));
+    finish(cx, first).unwrap();
+
+    let duplicate = cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            save_report(
+                cx,
+                "w1",
+                "lead",
+                "other text".into(),
+                WorkerOutcome::Completed,
+            )
+            .await;
+        })
+    });
+    finish(cx, duplicate);
+
+    let msgs = inbox_of("lead", cx);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].text, "first report");
+}
+
+#[gpui::test]
+fn report_notices_match_the_message_kind(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let cases = [
+        ("ask:tool-1", "Worker asked the lead"),
+        ("report:worker-1", "Worker report received"),
+        ("council:run-1", "Council result received"),
+        ("council:run-1:paused:1", "Council paused"),
+    ];
+    for (id, want) in cases {
+        let sent = cx.read(|cx| report_as(cx, "worker-1", "lead-1", id.into(), "body".into()));
+        finish(cx, sent).unwrap();
+        let last = cx.read(|cx| {
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .last()
+                .map(|n| n.title.clone())
+        });
+        assert_eq!(last.as_deref(), Some(want), "for {id}");
+    }
+}
+
+#[gpui::test]
 fn awaited_and_mirror_councils_follow_the_sessions_scope(cx: &mut TestAppContext) {
     use detached_core::inbox::ActiveCouncil;
 

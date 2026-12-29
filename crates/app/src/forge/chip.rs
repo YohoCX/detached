@@ -145,13 +145,15 @@ impl MrChip {
 
     fn show(&mut self, form: &Entity<Form>, window: &mut Window, cx: &mut Context<Self>) {
         self.form = form.downgrade();
+        let since = window::Since::now(window, cx);
         let known = form.update(cx, |form, cx| form.known(cx));
         let form = form.clone();
         // A newer one takes its place.
         self.opening = Some(crate::spawn_entity_in(window, cx, async move |_, cx| {
             let known = known.await;
             _ = cx.update(|window, cx| match known {
-                Ok(()) => window::float(FORM, form, window, cx),
+                Ok(()) if since.here(window, cx) => window::float(FORM, form, window, cx),
+                Ok(()) => {}
                 Err((why, failed)) => activity::say(why, failed, cx),
             });
         }));
@@ -202,11 +204,15 @@ impl MrChip {
     }
 
     fn open_once_read(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
+        let since = window::Since::now(window, cx);
         let read = kernel::invalidate::status_in(cx, self.scope.id(), &repo);
         self.opening = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
             read.await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.sync(cx);
+                if !since.here(window, cx) {
+                    return;
+                }
                 match Repo::get(cx, &repo).is_some_and(|r| r.status.is_none()) {
                     true => activity::say("The repository's status did not load", true, cx),
                     false => this.open_form_for(Some(repo), window, cx),

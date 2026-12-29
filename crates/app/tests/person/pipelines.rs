@@ -1221,3 +1221,20 @@ everywhere!(
         me.sees_no("404");
     }
 );
+
+#[test]
+fn a_late_run_form_does_not_pop_after_leaving_pipelines() {
+    let (me, _forge) = &mut servers(Place::Here);
+    let held = me.work_waits();
+    me.press("Run…");
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    drop(held);
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("Run pipeline"),
+        0,
+        "late Run pipeline sheet popped over Home{}",
+        look.describe()
+    );
+}

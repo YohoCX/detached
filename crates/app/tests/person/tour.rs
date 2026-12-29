@@ -122,3 +122,41 @@ fn empty_folder_unusable_agent_and_read_only_repos_tell_the_truth() {
     let look = me.stands_still();
     assert_eq!(look.buttons("Add a repository"), 0, "{}", look.describe());
 }
+
+#[test]
+fn global_shortcuts_do_not_open_overlays_behind_the_tour() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.cx.update(detached_app::tour::start_welcome);
+    me.sees("1 of 5");
+    for key in [
+        "secondary-k",
+        "secondary-,",
+        "secondary-p",
+        "secondary-/",
+        "?",
+        "secondary-2",
+    ] {
+        me.key(key);
+    }
+    me.taps_shift_twice();
+    me.sees("1 of 5");
+    me.sees("Start a mission");
+
+    me.key("escape");
+    me.sees_no("1 of 5");
+    let look = me.stands_still();
+    for trapped in [
+        "Appearance",
+        "Keyboard shortcuts",
+        "No recent files",
+        "Find a mission",
+    ] {
+        assert_eq!(
+            look.times(trapped),
+            0,
+            "{trapped} opened behind the tour{}",
+            look.describe()
+        );
+    }
+    assert_eq!(look.buttons("Hide the menu"), 1, "{}", look.describe());
+}

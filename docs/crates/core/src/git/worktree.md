@@ -37,8 +37,9 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
    `root/branch`, must not exist, and no symlink may sit between it and the folder or data dir.
 2. Copies must be plain relative paths the repo ignores (`check-ignore`), else nothing is made.
 3. `add`: `pull::fetch` first; a failure is reported and the refs at hand are used.
-4. Under `git::locked`: a local branch is checked out, else `origin/<branch>` tracked, else a new
-   branch from `base`, the recipe's base (`origin/<base>` when it exists) or HEAD (`worktree.rs:402`).
+4. Under `git::locked_common` (checkout lock, then common git dir): a local branch is checked out, else
+   `origin/<branch>` tracked, else a new branch from `base`, the recipe's base (`origin/<base>` when it
+   exists) or HEAD (`worktree.rs:402`).
 5. A session puts what was left in the folder of a gone worktree aside as `<name>.left` (`put_aside`) and
    lets git forget the gone worktree that still holds the branch, unless another mission claims it. A
    session retry (`existing`) removes a prunable registration at the same path first; a locked
@@ -69,8 +70,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
 - Recipe copies are staged as `detached-copy-*` in the worktree's git dir, or beside the worktree
   when that is on another disk; a git dir inside the worktree refuses the copy.
 - A copy whose parent in the new branch is a file or symlink "leaves the worktree" and is refused.
-- Cancel, and the quit of the app (`AppState::stop_scripts`), kill a recipe script's process group; a
-  Write git call is never cut.
+- Cancel, and the quit of the app (`AppState::stop_scripts`), kill a recipe script's process group;
+  worktree git writes pass `cancel` through `hookless_cancel`/`hookless_checkout` for graceful stop.
 - `preview` refuses a branch checked out in another worktree that is there; `add` leaves that check to git.
 - `remove` runs git from the common dir: Windows cannot delete a folder that is git's cwd.
 

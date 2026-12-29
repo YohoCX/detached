@@ -72,6 +72,7 @@ pub(super) fn seed_draft(chat: &Entity<Chat>, text: String, cx: &mut App) {
 }
 
 pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mut App) {
+    let since = crate::window::Since::now(window, cx);
     let Some((session, id, ready)) = chat.update(cx, |chat, cx| chat.reserve_terminal(cx)) else {
         return;
     };
@@ -94,7 +95,7 @@ pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mu
                 })
                 .await
                 .map_err(|e| e.to_string())?;
-            crate::terminal::run_command(command, cwd.clone(), window, cx).await?;
+            crate::terminal::run_command(command, cwd.clone(), window, since, cx).await?;
             cx.update(|cx| {
                 kernel::session::transcript(
                     provider,
