@@ -211,13 +211,14 @@ impl Earlier {
     /// another agent's.
     fn read(&self, core: &AppState) -> Result<String> {
         let updates =
-            session::read_transcript(core, provider(&self.provider)?, &self.repo, &self.id)?;
+            session::read_whole_transcript(core, provider(&self.provider)?, &self.repo, &self.id)?;
         let mut text = format!("# {}\n\nIt was in {}.\n", self.title, self.repo);
         for item in session::messages(updates) {
             text += &match item {
                 Item::User(_) if item.own_line().is_some() => continue,
                 Item::User(words) => format!("\n## The person\n\n{words}\n"),
                 Item::Text(words) => format!("\n## The agent\n\n{words}\n"),
+                Item::Note(line) => format!("\n---\n\n{line}\n"),
                 Item::Tool(tool) => {
                     format!("\n- {}\n", tool.title.or(tool.kind).unwrap_or_default())
                 }

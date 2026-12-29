@@ -459,7 +459,16 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             let provider = provider(&p)?;
             let index = detached_core::chat_index::index(core);
             let mut homes = BTreeMap::new();
+            let mut preceded = std::collections::HashSet::new();
             for (id, entry) in &index {
+                if let Some(home) = &entry.home
+                    && home.workspace == workspace
+                    && let Some(after) = &home.after
+                    && let Some(owner) = home.provider.as_deref().or(entry.owner.as_deref())
+                    && !entry.deleted_by.iter().any(|d| d == owner)
+                {
+                    preceded.insert(after.as_str());
+                }
                 let Some(cwd) = &entry.cwd else { continue };
                 if let Some(home) = &entry.home
                     && home
@@ -485,6 +494,9 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             let mut scratch = BTreeMap::new();
             let mut owners = BTreeMap::new();
             history.chats.retain(|p| {
+                if preceded.contains(p.id.as_str()) {
+                    return false;
+                }
                 let Some(cwd) = &p.cwd else { return false };
                 if let Some(home) = homes.get(p.id.as_str()) {
                     if home.workspace != workspace {
@@ -513,7 +525,8 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             provider: p,
             repo,
             id,
-        } => session::read_transcript(core, provider(&p)?, &repo, &id).map(Reply::ChatTranscript),
+        } => session::read_whole_transcript(core, provider(&p)?, &repo, &id)
+            .map(Reply::ChatTranscript),
         ChatQuery::Attachments { paths, repos } => Ok(Reply::ChatAttachments(
             paths
                 .iter()

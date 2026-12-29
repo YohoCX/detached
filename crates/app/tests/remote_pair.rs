@@ -75,7 +75,7 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
     host.update(|cx| {
         devices::serve_invite_routes(
             |_, _, _| {
-                Some(devices::InviteRoutes {
+                Task::ready(Some(devices::InviteRoutes {
                     relays: vec!["https://relay.example.dev/".into()],
                     addrs: vec!["127.0.0.1:443".into()],
                     grants: vec![devices::AdmissionGrant {
@@ -83,7 +83,7 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
                         id: "relay-key".into(),
                         grant: serde_json::json!({"payload":"opaque relay grant"}),
                     }],
-                })
+                }))
             },
             cx,
         );

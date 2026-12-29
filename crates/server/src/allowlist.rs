@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use detached_server::{
-    AllowlistRequest, EndpointId, Enroll, GRANT_DOMAIN, Grant, INVITE_SECONDS, Message, SecretKey,
-    Signed, Snapshot,
+    AllowlistRequest, CLOCK_SKEW_SECONDS, EndpointId, Enroll, GRANT_DOMAIN, Grant, INVITE_SECONDS,
+    Message, SecretKey, Signed, Snapshot,
 };
 use hyper::StatusCode;
 use iroh_relay::server::{Access, AccessControl, ClientRequest, ConnectionId, clients::Clients};
@@ -191,13 +191,14 @@ impl Allowlist {
             .as_ref()
             .filter(|snapshot| snapshot.enabled)
             .ok_or(StatusCode::FORBIDDEN)?;
-        let grant = grant.body;
+        let mut grant = grant.body;
         if grant.expires_at <= now {
             return Err(StatusCode::GONE);
         }
-        if grant.expires_at - now > INVITE_SECONDS {
+        if grant.expires_at - now > INVITE_SECONDS + CLOCK_SKEW_SECONDS {
             return Err(StatusCode::BAD_REQUEST);
         }
+        grant.expires_at = grant.expires_at.min(now.saturating_add(INVITE_SECONDS));
         if grant.revision < state.saved.invite_floor || grant.revision > snapshot.revision {
             return Err(StatusCode::CONFLICT);
         }
@@ -487,5 +488,41 @@ mod tests {
             .update(message(&relay, host.public(), snapshot(3, true, &[])), 99)
             .unwrap();
         assert_eq!(reserve(&relay, joined, 3, 99), Err(StatusCode::CONFLICT));
+    }
+
+    #[test]
+    fn admissions_tolerate_clock_skew_and_cap_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, code) = Allowlist::open(&dir.path().join("relay")).unwrap();
+        let host = SecretKey::generate();
+        let guest = SecretKey::generate().public();
+        let too_far = SecretKey::generate().public();
+        enroll(&relay, code.unwrap(), host.public());
+        let now = 1_000;
+        relay
+            .update(message(&relay, host.public(), snapshot(1, true, &[])), now)
+            .unwrap();
+
+        let reserve = |endpoint, nonce, expires_at| {
+            let grant = Grant {
+                nonce: [nonce; 32],
+                revision: 1,
+                expires_at,
+            };
+            let grant = Signed::sign(&host, relay.relay, GRANT_DOMAIN, grant).unwrap();
+            relay.reserve(message(&relay, endpoint, grant), now)
+        };
+        assert_eq!(
+            reserve(too_far, 1, now + INVITE_SECONDS + 61),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        reserve(guest, 2, now + INVITE_SECONDS + 60).unwrap();
+        let conn = connection(guest);
+        relay.admit(guest, conn, now).unwrap();
+        relay.disconnect_revoked(&Clients::default(), now + INVITE_SECONDS);
+        assert!(matches!(
+            relay.state.lock().unwrap().connections[&conn].1,
+            Permission::Revoked
+        ));
     }
 }

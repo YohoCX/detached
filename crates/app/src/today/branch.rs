@@ -153,6 +153,10 @@ impl Field {
         }
     }
 
+    pub(super) fn branch_unused(&self) -> bool {
+        self.picked.is_empty() && self.plan.own.branch.is_some()
+    }
+
     pub(super) fn branch_line(&self, off: bool, cx: &Context<Self>) -> Button {
         let line = |words: String| {
             let line = button("today.branch", words).quiet().icon(Icon::Branch);

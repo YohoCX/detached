@@ -164,18 +164,22 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
                 _ => out.push(Item::Text(text)),
             },
             Update::Attached(chips) => out.push(Item::Attached(chips)),
+            Update::Note(text) => {
+                tools.clear();
+                out.push(Item::Note(text));
+            }
             _ => {
                 split = true;
                 continue;
             }
         }
-        split = matches!(out.last(), Some(Item::Tool(_)));
+        split = matches!(out.last(), Some(Item::Tool(_) | Item::Note(_)));
     }
     out
 }
 
 /// What was said, without the values an agent set.
-pub(crate) fn read_transcript(
+fn read_transcript(
     core: &AppState,
     provider: &'static Provider,
     repo: &str,
@@ -189,6 +193,46 @@ pub(crate) fn read_transcript(
         }
     }
     Ok(updates)
+}
+
+/// The conversation of `id` joined with every earlier one its chat had, with handover lines.
+pub(crate) fn read_whole_transcript(
+    core: &AppState,
+    provider: &'static Provider,
+    repo: &str,
+    id: &str,
+) -> Result<Vec<Update>> {
+    let index = chat_index::index(core);
+    let chain = crate::chat::earlier_in(&index, id);
+    if chain.is_empty() {
+        return read_transcript(core, provider, repo, id);
+    }
+    let mut all = Vec::new();
+    let mut last: Option<&'static Provider> = None;
+    for (p, cid, cwd) in chain {
+        let Ok(part) = read_transcript(core, p, cwd.as_deref().unwrap_or(repo), &cid) else {
+            continue;
+        };
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(prev) = last {
+            all.push(Update::Note(super::renew::divider(prev.id != p.id, p)));
+        }
+        all.extend(part);
+        last = Some(p);
+    }
+    let head = read_transcript(core, provider, repo, id)?;
+    if !head.is_empty() {
+        if let Some(prev) = last {
+            all.push(Update::Note(super::renew::divider(
+                prev.id != provider.id,
+                provider,
+            )));
+        }
+        all.extend(head);
+    }
+    Ok(all)
 }
 
 pub fn transcript<T: Send + 'static>(

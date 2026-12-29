@@ -609,10 +609,18 @@ impl Render for Field {
             .children(self.machine_button(cx))
             .child(div().flex_1())
             .children(self.issue_button(cx));
+        let unused = (!none && wrong.is_none() && self.branch_unused()).then(|| {
+            said(
+                "today.branch.unused",
+                "The branch is used when a repository is picked",
+                Tone::Dim,
+            )
+        });
         let place = column()
             .gap(space::XS)
             .child(place)
-            .children(wrong.clone().map(|why| said("today.wrong", why, Tone::Bad)));
+            .children(wrong.clone().map(|why| said("today.wrong", why, Tone::Bad)))
+            .children(unused);
         let why = match bare {
             true => Some("It starts once an agent is set up".into()),
             false => wrong,

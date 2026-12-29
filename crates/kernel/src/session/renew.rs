@@ -1,6 +1,6 @@
 //! A new process under the same conversation, on the agent's version installed since.
 
-use detached_core::adapters::{BLOCK, Config, Version};
+use detached_core::adapters::{BLOCK, Config, Provider, Version};
 use detached_core::backend::Kind;
 use gpui::Context;
 use serde::{Deserialize, Serialize};
@@ -137,10 +137,7 @@ impl Session {
     pub(super) fn renewed(&mut self) {
         if std::mem::take(&mut self.renewal.replaces) {
             if let Some(fresh) = &self.renewal.fresh {
-                return self.note(match fresh.handed {
-                    true => format!("Went on with {}", self.spec.provider.short_name),
-                    false => "Fresh start".into(),
-                });
+                return self.note(divider(fresh.handed, self.spec.provider));
             }
             let version = self.version.as_deref().unwrap_or_default();
             self.note(format!(
@@ -148,5 +145,12 @@ impl Session {
                 self.spec.provider.short_name
             ));
         }
+    }
+}
+
+pub(super) fn divider(handed: bool, provider: &Provider) -> String {
+    match handed {
+        true => format!("Went on with {}", provider.short_name),
+        false => "Fresh start".into(),
     }
 }
