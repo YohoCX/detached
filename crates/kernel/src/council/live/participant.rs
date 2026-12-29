@@ -194,13 +194,8 @@ impl Council {
                         cx,
                     );
                     let text = last_sentence(text.as_deref().unwrap_or_default());
-                    if !text.is_empty()
-                        && self
-                            .state
-                            .participants
-                            .iter()
-                            .any(|p| p.name == name && p.activity != text)
-                    {
+                    let mut all = self.state.participants.iter();
+                    if !text.is_empty() && all.any(|p| p.name == name && p.activity != text) {
                         self.emit(
                             Event::Activity {
                                 participant: name.into(),
