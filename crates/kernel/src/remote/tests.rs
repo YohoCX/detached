@@ -1720,3 +1720,56 @@ fn missing_workspace_refuses_new_clients_with_gone_and_keeps_older_behavior(
         }
     );
 }
+
+#[gpui::test]
+fn an_incompatible_host_is_tried_again_after_ten_minutes(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor().clone();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let older = Version {
+        protocol: Version::current().protocol - 1,
+        ..Version::current()
+    };
+    foreground.block_test(async {
+        assert!(matches!(
+            feed.recv().await.unwrap(),
+            Request::Subscribe { .. }
+        ));
+        feed.send(&Welcome::Version(older.clone())).await.unwrap();
+        assert!(feed.recv::<u64>().await.is_err());
+    });
+    crate::wait_until(cx, |cx| {
+        matches!(remote.read(cx).state(), LinkState::Incompatible { .. })
+    });
+    assert!(pipes.try_recv().is_err());
+
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10 * 60));
+    cx.run_until_parked();
+    let mut retry = pipes
+        .try_recv()
+        .expect("incompatible host should retry periodically");
+    foreground.block_test(async {
+        assert!(matches!(
+            retry.recv().await.unwrap(),
+            Request::Subscribe { .. }
+        ));
+        retry
+            .send(&Welcome::Version(Version::current()))
+            .await
+            .unwrap();
+        retry
+            .send(&Frame {
+                ticket: ticket("updated", 1),
+                seq: 0,
+                body: Body::Snapshot(Box::new(snapshot("updated", 1, REPO))),
+                invalidations: BTreeSet::new(),
+                device_changes: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(retry.recv::<u64>().await.unwrap(), 0);
+    });
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+}

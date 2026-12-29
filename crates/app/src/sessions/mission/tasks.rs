@@ -2,13 +2,15 @@
 
 use std::rc::Rc;
 
-use detached_core::sessions::tasks::{Edit, List, State, Task};
+use detached_core::sessions::tasks::{Edit, List, State, Stuck, Task};
+use detached_core::settings::WorkLimit;
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
     Pixels, ScrollHandle, Styled, Subscription, Window, div, px,
 };
 use kernel::calls::ScopeId;
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
@@ -46,6 +48,7 @@ pub(super) struct Tasks {
     of: ScopeId,
     mission: String,
     all: Interest<All>,
+    _settings: Option<Subscription>,
     field: Option<(Writes, Entity<FieldState>, Subscription)>,
     /// The field has just opened and is to be brought into view.
     opened: bool,
@@ -68,10 +71,13 @@ fn edit(edit: Edit, cx: &mut App) {
 impl Tasks {
     pub fn new(cx: &mut Context<Mission>) -> Self {
         let w = Workspace::get(cx);
+        let (of, mission) = (w.scope().id().clone(), w.session_id().to_owned());
+        let settings = Settings::entity_in(cx, &of).map(|s| cx.observe(&s, |_, _, cx| cx.notify()));
         Self {
-            of: w.scope().id().clone(),
-            mission: w.session_id().to_owned(),
+            of,
+            mission,
             all: watch(cx),
+            _settings: settings,
             field: None,
             opened: false,
             expanded: false,
@@ -80,13 +86,19 @@ impl Tasks {
 
     pub fn follow(&mut self, cx: &mut Context<Mission>) {
         let w = Workspace::get(cx);
-        let of = w.scope().id().clone();
+        let (of, mission) = (w.scope().id().clone(), w.session_id().to_owned());
         if self.of != of {
             *self = Self::new(cx);
-        } else if self.mission != w.session_id() {
-            self.mission = w.session_id().to_owned();
-            self.expanded = false;
-            self.field = None;
+        } else {
+            if self._settings.is_none() {
+                self._settings =
+                    Settings::entity_in(cx, &of).map(|s| cx.observe(&s, |_, _, cx| cx.notify()));
+            }
+            if self.mission != mission {
+                self.mission = mission;
+                self.expanded = false;
+                self.field = None;
+            }
         }
     }
 
@@ -326,14 +338,23 @@ impl Tasks {
             }
             (None, None) => row,
         };
-        let refused = (task.state == State::Stuck).then(|| allow(task, cx));
-        let row = match refused.flatten() {
+        let forbidden = workers_forbidden(cx);
+        let offer = match task.state {
+            State::Next | State::Stuck if forbidden => Some(
+                button(("mission.task.limits", id as usize), "Limits and prices")
+                    .on_click(|_, _, cx| settings::open(cx, "usage")),
+            ),
+            State::Stuck => allow(task, cx),
+            _ => None,
+        };
+        let row = match offer {
             Some(button) => row.offers(button),
             None => row,
         };
         let row = match task.state {
             State::Later | State::Next => row.action(
                 icon_button("start", Icon::Next, "Start now")
+                    .grey(forbidden.then(|| Stuck::Forbidden.to_person()))
                     .on_click(move |_, _, cx| edit(Edit::start_now(id), cx)),
             ),
             State::Waiting | State::Stuck => row.action(
@@ -520,6 +541,11 @@ fn line(task: &Task, list: &List, wait: Option<&Entry>, cx: &App) -> ListRow {
         Some(why) if task.state != State::Done => row.under(why),
         _ => row,
     }
+}
+
+fn workers_forbidden(cx: &App) -> bool {
+    let scope = Workspace::get(cx).scope().id();
+    Settings::in_scope(cx, scope).is_some_and(|s| WorkLimit::read(s) == WorkLimit::None)
 }
 
 /// The button that lets agents work where the task is, and starts it.

@@ -115,6 +115,31 @@ fn a_workspace_of_a_machine_that_is_away_opens_once_it_answers() {
 }
 
 #[test]
+fn a_workspace_of_an_incompatible_machine_opens_once_it_is_updated() {
+    let me = &mut at_home();
+    me.speaks_another_protocol_there(true, true);
+    common::wait_until(&mut me.cx, |cx| {
+        cx.update(|_, cx| {
+            let all = kernel::remote::Remote::all(cx);
+            let mismatch = |r: &gpui_kit::Entity<kernel::remote::Remote>| {
+                matches!(
+                    r.read(cx).state(),
+                    kernel::remote::LinkState::Incompatible { .. }
+                )
+            };
+            !all.is_empty() && all.iter().all(mismatch)
+        })
+    });
+    // The other machine updated meanwhile without a manual Retry here.
+    me.speaks_another_protocol_there(false, false);
+    me.key("secondary-o");
+    me.types("Bank");
+    me.press_line("Bank");
+    me.sees("Round prices");
+    assert_eq!(me.stands_still().times("Couldn't connect to Home."), 0);
+}
+
+#[test]
 fn a_deleted_remote_workspace_moves_to_another_instead_of_looking_offline() {
     let me = &mut Person::at(Place::OtherMachine, |sb| {
         common::pushed(sb, "api");

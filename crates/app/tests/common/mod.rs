@@ -72,6 +72,8 @@ pub struct Line {
     up: Rc<Cell<bool>>,
     /// The level of its version that the host names, when it is not its own.
     pub older: Rc<Cell<Option<u32>>>,
+    /// The host names an incompatible protocol version.
+    pub incompatible: Rc<Cell<bool>>,
     /// The host does not answer who asks for a shell's screen.
     pub mute: Rc<Cell<bool>>,
     served: Rc<RefCell<Vec<Task<detached_core::error::Result<()>>>>>,
@@ -84,6 +86,7 @@ impl Line {
         let mut line = Self {
             up: Rc::new(Cell::new(true)),
             older: Rc::default(),
+            incompatible: Rc::default(),
             mute: Rc::default(),
             served: Rc::default(),
             tx: Rc::new(RefCell::new(futures::channel::mpsc::unbounded().0)),
@@ -97,7 +100,12 @@ impl Line {
     pub fn leads_to(&mut self, host: &mut TestAppContext) {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
         *self.tx.borrow_mut() = tx;
-        let (all, old, silent) = (self.served.clone(), self.older.clone(), self.mute.clone());
+        let (all, old, mismatch, silent) = (
+            self.served.clone(),
+            self.older.clone(),
+            self.incompatible.clone(),
+            self.mute.clone(),
+        );
         self.accept = host.update(|cx| {
             kernel::spawn(cx, async move |cx| {
                 while let Some(mut pipe) = rx.next().await {
@@ -117,7 +125,9 @@ impl Line {
                         })
                         .detach();
                     }
-                    if let Some(level) = old.get() {
+                    if old.get().is_some() || mismatch.get() {
+                        let level = old.get();
+                        let incompatible = mismatch.get();
                         let (tx, mut said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
                         let mut out = std::mem::replace(&mut pipe.tx, tx);
                         cx.spawn(async move |_| {
@@ -125,11 +135,25 @@ impl Line {
                                 return;
                             };
                             // The first frame of a feed is the host's version, of a call its answer.
-                            if let Ok(welcome) = str::from_utf8(&first) {
-                                let own = kernel::remote::Version::current().level;
-                                let level = format!(r#""level":{level}"#);
-                                first =
-                                    welcome.replace(&format!(r#""level":{own}"#), &level).into();
+                            if let Ok(welcome) = str::from_utf8(&first[4..]) {
+                                let mut body = welcome.to_owned();
+                                if let Some(level) = level {
+                                    let own = kernel::remote::Version::current().level;
+                                    body = body.replace(
+                                        &format!(r#""level":{own}"#),
+                                        &format!(r#""level":{level}"#),
+                                    );
+                                }
+                                if incompatible {
+                                    let own = kernel::remote::Version::current().protocol;
+                                    body = body.replace(
+                                        &format!(r#""protocol":{own}"#),
+                                        &format!(r#""protocol":{}"#, own - 1),
+                                    );
+                                }
+                                let mut framed = first[..4].to_vec();
+                                framed.extend_from_slice(body.as_bytes());
+                                first = framed;
                             }
                             _ = out.send(first).await;
                             _ = said.map(Ok).forward(out).await;

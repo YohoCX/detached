@@ -71,23 +71,25 @@ Rejected: probing admission inside Check now (still silent until checked manuall
 To look at: on a remote machine's Network page, `relay_errors` is loaded on open, reconnect, settings change, and
 Check now rather than pushed live, so a refusal starting while the page is open appears on Check now or reopen.
 
-## Delete plugin secrets before removing the plugin
+## Delete secrets before removing a plugin or workspace
 
 Removing a plugin ignored errors from `secrets::remove_plugin` at the end, leaving old tokens in the credential store
 even though removal said secrets were deleted too.
 
 - `core::plugins::remove` checks that the plugin directory exists, deletes its scoped secrets first for valid plugin
   ids, and stops with that error before stopping processes or deleting files.
+- `AppState::remove_workspace` calls `secrets::remove_workspace` (`ws:`, `own:`, `plugin:ws:`) before editing
+  `settings.json` (`removing_a_workspace_fails_and_keeps_it_when_its_secrets_cannot_be_deleted`).
 - Why: keeps plugin and secrets consistent so a failed secret delete leaves the plugin visible to retry once the
   store is unlocked.
-- Rule: `core::plugins::remove`.
+- Rule: `core::plugins::remove`, `core::settings::AppState::remove_workspace`.
 - Test: `core::plugins::tests::remove_stops_when_secrets_cannot_be_deleted`.
 
 Rejected: removing the plugin first and returning a partial-failure warning (orphans secrets with no installed plugin
 left to retry from).
 
-To look at: a plugin cannot be removed while the credential store is locked. Manually created folders with invalid
-ids skip secret deletion so broken directories can still be removed.
+To look at: neither can be removed while the store is locked; invalid plugin ids skip secret deletion.
+`repo_defaults::edit_exception` still edits settings before `secrets::prune`, though it returns the error.
 
 ## Report errors when opening a mission's past chat
 
@@ -106,6 +108,21 @@ Rejected: keeping the `config.shows` filter or mapping `find` errors to a new ch
 To look at: if an indexed transcript file is removed outside the app, opening that mission now returns "The
 conversation is no longer available" instead of silently starting a fresh chat.
 
+## Report failed task stops as chat notes
+
+- Refused task stops were silent; `claude::Client::stop` (when not closing, beside `lost`) and `codex::session::Live`
+  (`Request::Terminate`) emit `Update::Note("Could not stop the background command: …")`. Rejected `Update::Refused`
+  (says kept setting and sets `Session::refused`). Tests: `a_refused_stop_task_is_a_note_and_the_session_goes_on`,
+  `a_refused_stop_task_reports_a_note_and_only_unsupported_drops_the_piece`.
+To look at: `claude::Client::stop` also runs on turn cancel, so cancel-time stop refusals post a note as in Codex.
+
+## Word forbidden workers per audience and link the setting
+
+- `WorkLimit::None` showed agent wording and left `Start now` dead. `work::policy` returns `Err(Stuck::Forbidden)`
+  (`to_agent`/`to_person`); `mission::tasks` observes settings, greys `Start now`, offers `Limits and prices`
+  (rejected bypass or 1-click toggle: 3 choices; `forbidden_workers_speak_to_the_person_and_offer_the_setting`).
+To look at: turning `None` off updates the row at once; the task runs on `Start now` or the 20s `plan` pass.
+
 ## Small ones
 
 - Refuse unarchiving a chat whose folder is gone: `kernel::calls::chat::history::history_edit` checks
@@ -114,3 +131,10 @@ conversation is no longer available" instead of silently starting a fresh chat.
 - Record unreadable finder trees when closing an interrupted Council: `core::council::tree::finish_finder` is shared
   between `run::teardown` and `kernel::council::live::ops::close_locked` so `tree::finish` errors record
   `Event::Kept` before `RunEnded(Interrupted)` (`closing_an_interrupted_run_records_an_unreadable_finder_tree_as_kept`).
+- Usage `MachineNote::Missing` carries the error; "could not be reached" is only for `Error::Link` or a disconnected
+  host (`usage/{view,chart}.rs`; `a_local_usage_error_says_why_instead_of_unreachable`).
+- Incompatible hosts retry every 10m (`client::wait_retry`, `an_incompatible_host_is_tried_again_after_ten_minutes`)
+  and from Places (`places::open_target`, `a_workspace_of_an_incompatible_machine_opens_once_it_is_updated`).
+- Add repositories hides stale repos while `!is_read(cx)` and greys Add with "Look in this folder first"
+  (`repos/list/add.rs`; `editing_the_folder_in_add_hides_stale_repositories`).
+To look at: Places host `Open` buttons (`places/rows.rs`) still open the machine page without calling `retry()`.

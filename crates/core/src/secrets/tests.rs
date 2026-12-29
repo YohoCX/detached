@@ -482,3 +482,81 @@ fn plugin_secrets_are_scoped_isolated_from_profiles_and_removable() {
         vars(&[("API_KEY", "profile-secret")])
     );
 }
+
+#[test]
+fn removing_a_workspace_fails_and_keeps_it_when_its_secrets_cannot_be_deleted() {
+    use crate::plugins::Scope as PluginScope;
+
+    let mut sb = Sandbox::new();
+    let (repo, [own1, own2]) = in_two(&sb);
+    let ws1 = workspace(&own1).to_owned();
+    let ws2 = workspace(&own2).to_owned();
+    save_in(
+        &sb.state,
+        &Place::Workspace(ws1.clone()),
+        "shared",
+        &vars(&[("WS_TOKEN", "ws1-secret")]),
+        true,
+    )
+    .unwrap();
+    save_in(&sb.state, &own1, "dev", &vars(&[("PORT", "1")]), true).unwrap();
+    save_in(&sb.state, &own2, "dev", &vars(&[("PORT", "2")]), true).unwrap();
+    let plugin_scope = PluginScope::Workspace(ws1.clone());
+    save_plugin(
+        &sb.state,
+        &plugin_scope,
+        "demo",
+        &[("API_KEY".into(), Some("plug-secret".into()))],
+    )
+    .unwrap();
+
+    let keys = sb.state.tokens.clone();
+    sb.state.tokens = Arc::new(Shut { refuses: true });
+    let err = sb.state.remove_workspace(ws1.clone()).unwrap_err();
+    assert!(err.to_string().contains("locked"), "{err}");
+    assert!(
+        sb.state
+            .get_settings()
+            .workspaces
+            .iter()
+            .any(|w| w.id == ws1)
+    );
+
+    sb.state.tokens = keys;
+    assert_eq!(
+        values_for(&sb.state, "shared", (&*ws1, &repo)).unwrap(),
+        vars(&[("WS_TOKEN", "ws1-secret")])
+    );
+    assert_eq!(
+        values_for(&sb.state, "dev", (&*ws1, &repo)).unwrap(),
+        vars(&[("PORT", "1")])
+    );
+    assert_eq!(
+        plugin_values(&sb.state, &plugin_scope, "demo")
+            .unwrap()
+            .get("API_KEY")
+            .map(String::as_str),
+        Some("plug-secret")
+    );
+
+    sb.state.remove_workspace(ws1.clone()).unwrap();
+    assert!(
+        sb.state
+            .get_settings()
+            .workspaces
+            .iter()
+            .all(|w| w.id != ws1)
+    );
+    assert!(
+        plugin_names(&sb.state, &plugin_scope, "demo")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        values_for(&sb.state, "dev", (&*ws2, &repo)).unwrap(),
+        vars(&[("PORT", "2")])
+    );
+    let left = read(&sb.state).unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left.contains_key(&own2.key("dev")));
+}

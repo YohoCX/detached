@@ -155,6 +155,21 @@ pub fn set_open_to_agents(state: &AppState, open: bool) -> Result<()> {
     (state.change_block(CLOSED, |closed: &mut bool| *closed = !open)).map(drop)
 }
 
+/// Drops all values belonging to `workspace`, including its repositories and plugins.
+pub(crate) fn remove_workspace(state: &AppState, workspace: &str) -> Result<()> {
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let mut all = read_to_change(state)?;
+    let had = all.len();
+    let of = workspace_keys(workspace);
+    let plugin = format!("plugin:ws:{workspace}:");
+    all.retain(|key, _| !key.starts_with(&plugin) && !of.iter().any(|of| key.starts_with(of)));
+    match all.len() == had {
+        true => Ok(()),
+        false => write(state, &all),
+    }
+}
+
 /// Drops the values of `workspace` that Settings no longer name.
 pub(crate) fn prune(state: &AppState, workspace: &str) -> Result<()> {
     let _settings = crate::settings::lock(state)?;

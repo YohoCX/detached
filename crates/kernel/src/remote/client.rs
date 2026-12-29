@@ -33,6 +33,7 @@ use super::{
 pub(super) const DOWN_AFTER: Duration = Duration::from_secs(30);
 pub(super) const RETRY: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
+const INCOMPATIBLE_RETRY: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 struct Remotes(HashMap<ScopeId, WeakEntity<Remote>>);
@@ -385,7 +386,7 @@ async fn follow(
                 {
                     return;
                 }
-                if retries.next().await.is_none() {
+                if !wait_retry(INCOMPATIBLE_RETRY, &mut retries, cx).await {
                     return;
                 }
                 (down_base, retry, backoff) = (Some(cx.background_executor().now()), false, RETRY);
@@ -434,6 +435,14 @@ fn record_error(this: &WeakEntity<Remote>, story: &mut Story, error: &Error, cx:
     story.failed(error, cx);
     let msg = error.to_string();
     let _ = this.update(cx, |remote, cx| remote.set_error(Some(msg), cx));
+}
+
+/// Waits for `delay` or a manual retry; returns false when the remote is dropped.
+async fn wait_retry(delay: Duration, retries: &mut mpsc::Receiver<()>, cx: &AsyncApp) -> bool {
+    let timer = cx.background_executor().timer(delay);
+    let wake = retries.next();
+    pin_mut!(timer, wake);
+    !matches!(select(timer, wake).await, Either::Right((None, _)))
 }
 
 /// Applies `access` and parks until manual retry for terminal refusals.

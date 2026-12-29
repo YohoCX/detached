@@ -271,6 +271,38 @@ everywhere!(repositories_come_from_a_folder_or_a_link, |place| {
     me.sees("Pick a file");
 });
 
+everywhere!(
+    editing_the_folder_in_add_hides_stale_repositories,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            for path in ["first/docs", "first/notes", "second/tools"] {
+                let at = sb.path(path);
+                std::fs::create_dir_all(&at).unwrap();
+                sb.git(&at, &["init", "-q"]);
+            }
+        });
+        let first = me.sb.path("first").display().to_string();
+        let second = me.sb.path("second").display().to_string();
+        me.goes_to("Repositories");
+        me.press("Add");
+        me.types(&first);
+        me.key("enter");
+        me.sees("docs");
+        me.sees("Add 2");
+
+        me.key("secondary-a");
+        me.types(&second);
+        me.sees_no("docs");
+        me.sees_no("notes");
+        me.cannot_as("Add", "Look in this folder first");
+
+        me.press("Look here");
+        me.sees("tools");
+        me.sees("Add 1");
+    }
+);
+
 everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");

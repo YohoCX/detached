@@ -321,7 +321,8 @@ impl Add {
                         .on_click(cx.listener(|this, _, _, cx| this.look(cx))),
                 },
             );
-        let found = self.in_sight(cx);
+        let read = self.is_read(cx);
+        let found = if read { self.in_sight(cx) } else { Vec::new() };
         let none = found.is_empty();
         let found = found.into_iter().map(|(n, name)| {
             let path = self.found[n].path.clone();
@@ -337,9 +338,9 @@ impl Add {
         });
         let found = column().gap(space::SM).children(found);
         let found = (!none).then_some(found);
-        let many = self.found.len() > MANY || !Self::written(&self.find, cx).is_empty();
+        let many = read && (self.found.len() > MANY || !Self::written(&self.find, cx).is_empty());
         let find = many.then(|| search("add.find", &self.find, FIND, cx));
-        let said = match (self.looking.is_some(), self.looked.is_empty()) {
+        let said = match (self.looking.is_some(), !read || self.looked.is_empty()) {
             (true, _) => Some("Looking for repositories…"),
             (_, true) => None,
             _ if self.found.is_empty() => Some("No repositories in this folder yet."),
@@ -407,29 +408,46 @@ impl Add {
     }
 
     fn main_act(&self, cx: &mut Context<Self>) -> Button {
+        let read = self.is_read(cx);
         let ready = match self.by_link {
             true => [&self.link, &self.parent]
                 .into_iter()
                 .all(|s| !Self::written(s, cx).is_empty()),
             false => {
                 let all_left = !self.found.is_empty() && self.left.len() == self.found.len();
-                self.is_read(cx) && !self.looked.is_empty() && !all_left
+                read && !self.looked.is_empty() && !all_left
             }
         };
-        let ticked = self.found.len() - self.left.len();
-        let seen = self.in_sight(cx).into_iter();
-        let seen = seen.filter(|(n, _)| !self.left.contains(&self.found[*n].path));
-        let label = match (self.by_link, ticked, ticked - seen.count()) {
+        let ticked = if read {
+            self.found.len() - self.left.len()
+        } else {
+            0
+        };
+        let seen = if read {
+            self.in_sight(cx)
+                .into_iter()
+                .filter(|(n, _)| !self.left.contains(&self.found[*n].path))
+                .count()
+        } else {
+            0
+        };
+        let label = match (self.by_link, ticked, ticked - seen) {
             (true, ..) => "Clone".into(),
             (_, 0, _) => "Add".into(),
             (_, n, 0) => format!("Add {n}"),
             (_, n, hidden) => format!("Add {n}, {hidden} not in sight"),
         };
+        let unread = !self.by_link && !read && !Self::written(&self.folder, cx).is_empty();
+        let why = (!ready).then_some(if unread {
+            "Look in this folder first"
+        } else {
+            "Pick what to add first"
+        });
         button("add.go", label)
             .main()
             .busy(self.busy)
             .disabled(self.busy)
-            .grey((!ready).then_some("Pick what to add first"))
+            .grey(why)
             .on_click(cx.listener(|this, _, w, cx| match this.by_link {
                 true => this.clone_link(w, cx),
                 false => this.add(w, cx),

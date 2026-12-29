@@ -125,17 +125,17 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         }
         return;
     }
-    if matches!(
-        next.read(cx).state(),
-        LinkState::Refused(_) | LinkState::Incompatible { .. }
-    ) {
+    if matches!(next.read(cx).state(), LinkState::Refused(_)) {
         kernel::activity::say(format!("Couldn't connect to {}.", host.name), true, cx);
         return;
     }
-    let mut attempted = next.read(cx).state() != &LinkState::Down;
+    let mut attempted = !matches!(
+        next.read(cx).state(),
+        LinkState::Down | LinkState::Incompatible { .. }
+    );
     if matches!(
         next.read(cx).state(),
-        LinkState::Down | LinkState::Reconnecting
+        LinkState::Down | LinkState::Reconnecting | LinkState::Incompatible { .. }
     ) {
         next.read(cx).retry();
     }
@@ -158,15 +158,15 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         LinkState::Connecting | LinkState::Reconnecting => {
             attempted = true;
         }
-        LinkState::Down if attempted => {
+        LinkState::Down | LinkState::Incompatible { .. } if attempted => {
             own::<Selection>(cx).0.clear();
             kernel::activity::say(format!("Couldn't connect to {host_name}."), true, cx);
         }
-        LinkState::Refused(_) | LinkState::Incompatible { .. } => {
+        LinkState::Refused(_) => {
             own::<Selection>(cx).0.clear();
             kernel::activity::say(format!("Couldn't connect to {host_name}."), true, cx);
         }
-        LinkState::Down => {}
+        LinkState::Down | LinkState::Incompatible { .. } => {}
     });
     let ws_sub = cx.observe(&Workspace::global(cx), move |w, cx| {
         let cur = w.read(cx).view(cx).scope().id();

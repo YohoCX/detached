@@ -310,6 +310,7 @@ fn main() {
                     s = shared.lock().unwrap();
                 }
                 let mut then = vec![];
+                let mut custom_err: Option<String> = None;
                 let ok = match subtype {
                     _ if s.lacks.iter().any(|l| l == subtype) => None,
                     "initialize" => {
@@ -326,14 +327,19 @@ fn main() {
                         Some(json!({"still_queued": []}))
                     }
                     "stop_task" => {
-                        let id = r["task_id"].as_str().unwrap_or_default();
-                        if s.tasks.iter().any(|(t, _)| t == id) {
-                            s.tasks.retain(|(t, _)| t != id);
-                            then.push(json!({"type": "system", "subtype": "task_notification",
-                                "task_id": id, "status": "stopped"}));
-                            then.push(tasks(&s));
+                        if let Some(why) = s.fake["refuse_stop"].as_str() {
+                            custom_err = Some(why.to_owned());
+                            None
+                        } else {
+                            let id = r["task_id"].as_str().unwrap_or_default();
+                            if s.tasks.iter().any(|(t, _)| t == id) {
+                                s.tasks.retain(|(t, _)| t != id);
+                                then.push(json!({"type": "system", "subtype": "task_notification",
+                                    "task_id": id, "status": "stopped"}));
+                                then.push(tasks(&s));
+                            }
+                            Some(json!({}))
                         }
-                        Some(json!({}))
                     }
                     "apply_flag_settings" => {
                         let e = r["settings"]["effortLevel"].as_str();
@@ -396,8 +402,11 @@ fn main() {
                 let id = &v["request_id"];
                 let response = match ok {
                     Some(r) => json!({"subtype": "success", "request_id": id, "response": r}),
-                    None => json!({"subtype": "error", "request_id": id,
-                        "error": format!("unsupported_request: {subtype}")}),
+                    None => {
+                        let error =
+                            custom_err.unwrap_or_else(|| format!("unsupported_request: {subtype}"));
+                        json!({"subtype": "error", "request_id": id, "error": error})
+                    }
                 };
                 let ack = json!({"type": "control_response", "response": response});
                 if effort_ack_after_prompt && subtype == "apply_flag_settings" {

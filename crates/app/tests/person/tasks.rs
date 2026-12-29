@@ -70,3 +70,30 @@ everywhere!(a_waiting_next_task_names_the_task_it_waits_for, |place| {
     );
     assert_eq!(look.times("After 1"), 0, "{}", look.describe());
 });
+
+everywhere!(
+    forbidden_workers_speak_to_the_person_and_offer_the_setting,
+    |place| {
+        let words = r#"Ship it
+fake: act {"action": "track", "args": {"items": [{"title": "Look around", "brief": "fake: write done.txt ok\u003b commit done\u003b report-step Looked"}]}}; say Tracked"#;
+        let me = &mut begins_over(place, words, "{}", |sb, api| {
+            common::mark_trusted(sb, api);
+            detached_core::settings::WorkLimit::None
+                .save(&sb.state)
+                .unwrap();
+        });
+        me.sees("Look around");
+        me.sees("You do not let agents start workers");
+        me.sees_no("The user does not let agents start workers");
+        me.cannot_as("Start now", "You do not let agents start workers");
+        me.press("Limits and prices");
+        me.sees("Workers and Councils");
+        me.press("No limit");
+        me.has_set("Workers and Councils", "No limit");
+        me.key("escape");
+        me.sees_no("Limits and prices");
+        me.press("Start now");
+        me.sees("1 of 1");
+        me.sees("done.txt");
+    }
+);

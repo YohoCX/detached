@@ -253,7 +253,7 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
     let claiming = claims.lock().await;
     let seen = cx.update(|cx| {
         let core = crate::core(cx).clone();
-        let policy = work::policy(cx).err();
+        let policy = work::policy(cx).err().map(|why| why.to_person());
         let (free, full) = (Cell::new(work::room(cx)), work::waits(cx));
         // The machine a test runs on may be short of memory.
         let machine = !cx.is_test();

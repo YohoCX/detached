@@ -1050,18 +1050,18 @@ impl Client {
             && !self.closing.load(Ordering::SeqCst)
         {
             st.reconnect_pending = false;
-            self.request(
-                json!({"subtype": "mcp_reconnect", "serverName": SERVER}),
-                |_, _| {},
-            );
+            let body = json!({"subtype": "mcp_reconnect", "serverName": SERVER});
+            self.request(body, |_, _| {});
         }
     }
 
     fn stop(&self, task: &str) {
-        let body = json!({"subtype": "stop_task", "task_id": task});
-        self.request(body, |c, r| {
-            if let Err(e) = r {
-                c.lost(&e, Piece::StopTask);
+        self.request(json!({"subtype": "stop_task", "task_id": task}), |c, r| {
+            let Err(e) = r else { return };
+            c.lost(&e, Piece::StopTask);
+            if !c.closing.load(Ordering::SeqCst) {
+                let note = format!("Could not stop the background command: {e}");
+                c.update(Update::Note(note));
             }
         });
     }

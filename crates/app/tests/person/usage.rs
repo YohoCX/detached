@@ -133,6 +133,42 @@ fn usage_of_all_machines_is_one_sum() {
 }
 
 #[test]
+fn a_local_usage_error_says_why_instead_of_unreachable() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "there", "claude", 0, Some(0.20));
+    });
+    let here = me.cx.update(|_, cx| kernel::core(cx).clone());
+    let blocked = here.data_dir.join("runs").join("usage");
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, "").unwrap();
+
+    let local_name = detached_app::util::LOCAL_NAME;
+    me.goes_to("Usage");
+    me.sees("$0.20");
+    me.sees(&format!("{local_name}: "));
+    let look = me.stands_still();
+    assert_eq!(
+        look.times(&format!("{local_name} could not be reached")),
+        0,
+        "{}",
+        look.describe()
+    );
+
+    fs::remove_file(&blocked).unwrap();
+    let local = seed_turn("here", "claude", now_ms() as i64, 1_000, 200, Some(0.05));
+    Store::open_global(&here)
+        .unwrap()
+        .save_turn(&local)
+        .unwrap();
+    me.loses_the_line();
+    me.waits(15);
+    me.press("All");
+    me.sees("$0.05");
+    me.sees("Home could not be reached");
+}
+
+#[test]
 fn a_mission_of_another_machine_is_read_from_what_it_used() {
     let me = &mut Person::at(Place::OtherMachine, |sb| drop(common::pushed(sb, "api")));
     let here = me.cx.update(|_, cx| kernel::core(cx).clone());
