@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use detached_core::error::Result;
+use detached_core::error::{Error, Result};
 use gpui_kit::{App, Entity, EntityId, Global, Subscription, Task, Window};
 use kernel::calls::{AskAnswer, ChatAction, Scope, ScopeId, WriteOutcome};
 use kernel::chat::Chat;
@@ -37,27 +37,39 @@ pub(crate) fn command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) {
 
 /// `command`, with whether it was done.
 pub(crate) fn try_command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) -> Task<bool> {
+    let done = ask_command(chat, action, cx);
+    cx.spawn(async move |_| matches!(done.await, WriteOutcome::Confirmed(())))
+}
+
+/// `try_command`, which tells a refusal from an answer that did not come.
+pub(crate) fn ask_command(
+    chat: &Entity<Chat>,
+    action: ChatAction,
+    cx: &mut App,
+) -> Task<WriteOutcome<()>> {
     let chat = chat.read(cx);
     let Some(scope) = route(chat.scope(), cx) else {
-        kernel::activity::say("Host workspace is unavailable", true, cx);
-        return Task::ready(false);
+        let away = "Host workspace is unavailable";
+        kernel::activity::say(away, true, cx);
+        return Task::ready(WriteOutcome::Refused(Error::Other(away.into())));
     };
     let save_defaults = matches!(action, ChatAction::SaveDefaults);
     let done = scope.chat_action(cx, chat.id().into(), action);
     kernel::spawn_or(
         cx,
-        || false,
+        || WriteOutcome::Unknown,
         async move |cx| {
-            let (words, failed) = match done.await {
+            let done = done.await;
+            let (words, failed) = match &done {
                 WriteOutcome::Confirmed(()) if save_defaults => {
                     ("Chat defaults saved".into(), false)
                 }
-                WriteOutcome::Confirmed(()) => return true,
+                WriteOutcome::Confirmed(()) => return done,
                 WriteOutcome::Refused(e) => (e.to_string(), true),
                 WriteOutcome::Unknown => ("The host did not confirm the outcome".into(), true),
             };
             cx.update(|cx| kernel::activity::say(words, failed, cx));
-            !failed
+            done
         },
     )
 }

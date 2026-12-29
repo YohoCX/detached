@@ -479,7 +479,7 @@ fn an_agent_asks_once_for_each_new_place_and_the_person_opens_places() {
 
     let (refused, asked) = as_agent(&request, Some(false));
     assert!(refused.unwrap_err().contains("refused to send TOKEN"));
-    assert_eq!(asked, [format!("TOKEN {}", server.url)]);
+    assert_eq!(asked, [format!("TOKEN of dev {}", server.url)]);
     assert_eq!(server.count(), 0);
 
     let (answer, asked) = as_agent(&request, Some(true));
@@ -516,6 +516,123 @@ fn an_agent_asks_once_for_each_new_place_and_the_person_opens_places() {
     let request = get(&second.url, json!([["X-Auth", "{{TOKEN}}"]]));
     person.handle("host/send", request.clone()).unwrap();
     assert!(as_agent(&request, None).0.is_ok());
+}
+
+#[test]
+fn a_yes_is_for_one_environment_and_a_secret_asks_however_it_is_written() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let prod = "prod/secret 9\"";
+    let dev = [
+        ("TOKEN", "dev-secret-1"),
+        ("STAGE", "production"),
+        ("DEBUG", "true"),
+        ("BASE", &server.url),
+        ("SITE", "https://shop.example.com"),
+    ];
+    save(&sb, "dev", &dev);
+    save(&sb, "prod", &[("TOKEN", prod)]);
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let post = |environment: &str, url: &str, body: &str| {
+        json!({"environment": environment, "method": "POST", "url": url, "body": body,
+            "headers": [["Referer", "https://shop.example.com/"]]})
+    };
+    let as_agent = |request: Value, says: bool| {
+        let mut asked = Vec::new();
+        let mut ask = |name: &str, _: &str| {
+            asked.push(name.to_owned());
+            Ok(says)
+        };
+        let mut host = Host::agent(&sb.state, &plugin, &repo, None, &cancel, &mut ask);
+        let answer = host.handle("host/send", request);
+        drop(host);
+        (answer.map_err(|e| e.to_string()), asked)
+    };
+
+    let named = |environment| post(environment, &server.url, "{{TOKEN}}");
+    assert_eq!(as_agent(named("dev"), true).1, ["TOKEN of dev"]);
+    assert!(as_agent(named("dev"), false).0.is_ok());
+    let written = [
+        prod.to_owned(),
+        json!({ "token": prod }).to_string(),
+        "a=1&token=prod%2Fsecret%209%22".into(),
+        base64::encode(format!("user:{prod}").as_bytes()),
+    ];
+    for body in &written {
+        let (refused, asked) = as_agent(post("dev", &server.url, body), false);
+        assert_eq!(asked, ["TOKEN of prod"], "{body}");
+        assert!(
+            refused
+                .unwrap_err()
+                .contains("refused to send TOKEN of prod")
+        );
+    }
+    let inside = post("dev", "http://dev-secret-1.evil.test", "");
+    let (refused, asked) = as_agent(inside, true);
+    assert!(refused.unwrap_err().contains("TOKEN") && asked.is_empty());
+    assert_eq!(server.count(), 2);
+
+    let ordinary = r#"{"stage": "production", "debug": true, "back": "https://shop.example.com"}"#;
+    let (answer, asked) = as_agent(post("dev", &server.url, ordinary), false);
+    assert!(answer.is_ok() && asked.is_empty(), "{asked:?}");
+
+    assert_eq!(as_agent(named("prod"), true).1, ["TOKEN of prod"]);
+    assert!(
+        as_agent(post("dev", &server.url, &written[1]), false)
+            .0
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_answer_stays_json_and_a_value_is_hidden_without_its_line_end() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    save(
+        &sb,
+        "dev",
+        &[("ID", "12345678"), ("KEY", "from-a-file-1\n")],
+    );
+    let server = Server::start(|_| {
+        let body = r#"{"id":12345678,"in":[ 9123456780, true],"s":"12345678","k":"from-a-file-1"}"#;
+        reply("200 OK", "", body)
+    });
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut host = Host::person(&sb.state, &plugin, &repo, &cancel);
+    let answer = host.handle("host/send", get(&server.url, json!([])));
+    let body = answer.unwrap()["body"].as_str().unwrap().to_owned();
+    let body: Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}"));
+    assert_eq!(
+        body,
+        json!({"id": "⟦ID⟧", "in": ["9⟦ID⟧0", true], "s": "⟦ID⟧", "k": "⟦KEY⟧"})
+    );
+}
+
+#[test]
+fn a_secret_in_a_form_arrives_as_it_is() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    save(&sb, "dev", &[("PASS", "a&b+c% é"), ("MORE", "x=1&y=2")]);
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut host = Host::person(&sb.state, &plugin, &repo, &cancel);
+    for (kind, sent) in [
+        (
+            "application/x-www-form-urlencoded; charset=utf-8",
+            "q=1+2%20&p=a%26b%2Bc%25%20%C3%A9&x=1&y=2",
+        ),
+        ("text/plain", "q=1+2%20&p=a&b+c% é&x=1&y=2"),
+    ] {
+        let mut request = get(&server.url, json!([["Content-Type", kind]]));
+        request["method"] = json!("POST");
+        request["body"] = json!("q=1+2%20&p={{PASS}}&{{MORE}}");
+        host.handle("host/send", request).unwrap();
+        assert_eq!(server.seen.lock().unwrap().last().unwrap().body, sent);
+    }
 }
 
 #[test]
@@ -564,7 +681,7 @@ fn an_address_made_of_a_secret_is_named_nowhere_and_opened_by_the_person_alone()
     assert!(!store.contains("127.0.0.1"), "{store}");
     let (answer, asked) = as_agent(request);
     assert_eq!(answer.unwrap()["url"], "⟦BASE⟧/x");
-    assert_eq!(asked, ["TOKEN the address in BASE"]);
+    assert_eq!(asked, ["TOKEN of dev the address in BASE"]);
 
     for url in ["{{KEY}}://x.test", "{{KEY}}", "http://{{KEY}} /"] {
         let error = person.handle("host/send", get(url, json!([])));
@@ -725,7 +842,7 @@ fn the_http_plugin_sends_a_secret_that_neither_it_nor_an_agent_gets() {
     // An agent first: the owner is asked, and a refusal sends nothing.
     let args = json!({"text": text, "name": "Ping", "path": repo, "environment": "dev"});
     let mut refuse = |name: &str, to: &str| {
-        assert_eq!((name, to), ("API_TOKEN", server.url.as_str()));
+        assert_eq!((name, to), ("API_TOKEN of dev", server.url.as_str()));
         Ok(false)
     };
     let mut agent = Host::agent(&sb.state, &plugin, &repo, None, &cancel, &mut refuse);

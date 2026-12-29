@@ -30,6 +30,8 @@ pub(super) struct Kept {
 pub(super) struct Sent {
     /// None for a draft that made room for a returned message.
     pub(super) receipt: Option<String>,
+    #[serde(default)]
+    pub(super) now: bool,
     pub(super) text: String,
     pub(super) pasted: Vec<String>,
     pub(super) files: Vec<KeptPart>,

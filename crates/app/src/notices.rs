@@ -129,7 +129,7 @@ impl Render for Notices {
             more_notices(more, dismiss, cx).into_any_element()
         });
         let items: Vec<_> = line.into_iter().chain(cards).collect();
-        let spare = ["chat.foot", "mission.foot"];
+        let spare = ["chat.foot", "mission.foot", "files.foot"];
         let spare = spare.map(|of| kit::basis::anchors::bounds(of, window, cx));
         notices("notices", items, spare.into_iter().flatten(), window).into_any_element()
     }

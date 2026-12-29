@@ -107,6 +107,12 @@ everywhere!(files_are_found_in_their_tree, |place| {
     me.menu_of(".cache");
     me.press("Hide .cache in every repository");
     me.sees_no("big.log");
+    me.writes("api", ".my notes", "mine\n");
+    me.menu_of(".my notes");
+    me.press("Hide .my notes in every repository");
+    me.comes_to("hidden", |look| look.called(".my notes").is_empty());
+    me.press_by(".my notes hidden in every repository", "Undo");
+    me.comes_to("shown", |look| look.called(".my notes").len() == 1);
     me.restarts();
     me.goes_to("Repositories");
     me.press("api");

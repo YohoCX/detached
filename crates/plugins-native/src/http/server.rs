@@ -66,17 +66,25 @@ impl<R: BufRead, W: Write> Host for Pipe<R, W> {
     }
 }
 
+/// What an answer to a person kept is not for agents.
+#[derive(Default)]
+struct States {
+    person: State,
+    agents: State,
+}
+
 fn dispatch(
-    state: &mut State,
+    states: &mut States,
     host: &mut dyn Host,
     method: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
+    let state = &mut states.person;
     match method {
         "initialize" => Ok(mcp_init("detached-http", params)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools::list()})),
-        "tools/call" => Ok(tools::call(state, host, params)),
+        "tools/call" => Ok(tools::call(&mut states.agents, host, params)),
         "files/read" => read::read(state, host, params).map_err(RpcError::internal),
         "files/run" => run::run(state, host, params).map_err(RpcError::internal),
         "files/complete" => read::complete(state, host, params).map_err(RpcError::internal),
@@ -85,7 +93,7 @@ fn dispatch(
 }
 
 pub fn serve(reader: impl BufRead, writer: impl Write) {
-    let mut state = State::default();
+    let mut states = States::default();
     let mut pipe = Pipe {
         reader,
         writer,
@@ -104,7 +112,7 @@ pub fn serve(reader: impl BufRead, writer: impl Write) {
         let (Some(id), Some(method)) = (msg.get("id"), msg["method"].as_str()) else {
             continue;
         };
-        let result = dispatch(&mut state, &mut pipe, method, &msg["params"]);
+        let result = dispatch(&mut states, &mut pipe, method, &msg["params"]);
         if pipe.write(&rpc_reply(id.clone(), result)).is_err() {
             return;
         }

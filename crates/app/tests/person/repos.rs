@@ -562,3 +562,52 @@ fn the_keyboard_walks_the_requests() {
     me.key("enter");
     me.sees("Adds the feature.");
 }
+
+everywhere!(
+    a_repository_that_could_not_be_read_is_tried_again,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        me.goes_to("Repositories");
+        me.press("api");
+        me.sees("Pick a file");
+        let (api, none) = (me.sb.path("repos/api"), me.sb.path("no-git"));
+        let there = |me: &mut Person, does: &mut dyn FnMut(&mut Person)| match place {
+            Place::OtherMachine => me.over_there(does),
+            _ => does(me),
+        };
+        let mut git = none;
+        let mut swap = |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                let env = &mut kernel::core(cx).env.write().unwrap().git;
+                std::mem::swap(env, &mut git);
+            });
+        };
+        there(me, &mut |me| {
+            swap(me);
+            let api = api.display().to_string();
+            me.cx
+                .update(|_, cx| kernel::invalidate::status(cx, &api).detach());
+            common::settle(&me.cx);
+        });
+        me.sees("Try again");
+        there(me, &mut swap);
+        me.press("Try again");
+        me.sees("Pick a file");
+    }
+);
+
+everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.press_item("Open in");
+    me.press_item("Terminal");
+    me.sees("Close web");
+    me.types("echo ok > from-menu.txt");
+    me.key("enter");
+    let made = me.sb.path("repos/web/from-menu.txt");
+    me.comes_to("the shell did not run in web", |_| made.exists());
+});

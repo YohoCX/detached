@@ -118,7 +118,7 @@ impl Session {
             State::Starting => Some("session starting"),
             State::Running => Some("turn running"),
             State::Idle if self.restores() => Some("files are being put back"),
-            State::Idle if self.pending_prompts().next().is_some() => Some("queued prompts"),
+            State::Idle if self.steering.is_some() => Some("queued prompts"),
             State::Idle if self.resume_at.is_some() => Some("waiting for limit reset"),
             State::Idle if self.retry_at.is_some() => Some("waiting for transient retry"),
             State::Idle => None,
@@ -250,6 +250,13 @@ impl Session {
             if let Err(e) = self.set(setting) {
                 self.fail(format!("Not set after the woken turns: {e}"));
             }
+        }
+    }
+
+    /// A wake that came to nothing does not count.
+    pub(super) fn refund_wake(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.wake_counted) {
+            inbox::refund(cx, self.id.as_deref().unwrap_or_default());
         }
     }
 

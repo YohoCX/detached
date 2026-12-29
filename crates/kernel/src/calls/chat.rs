@@ -21,8 +21,8 @@ use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
 
 pub(super) use history::history_edit;
-pub use open::EARLIER;
 pub(super) use open::open;
+pub use open::{EARLIER, GONE};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ChatQuery {
@@ -109,7 +109,18 @@ pub enum OpenChat {
         workset: String,
         repo: String,
         n: u32,
+        /// Who asks can read `Reply::ChatGone`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
     },
+}
+
+/// What stands in a tab that was asked for.
+pub enum TabChat {
+    Open(ChatRef),
+    /// Its folder is no more, and it can only be read.
+    Gone(Earlier),
+    Ended,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -190,7 +201,7 @@ pub struct Attachment {
 }
 
 pub const IMAGE_MAX: usize = 5 << 20;
-const TEXT_MAX: usize = 100_000;
+pub const TEXT_MAX: usize = 100_000;
 
 impl Attachment {
     pub fn load(path: &Path, repos: &[String]) -> Result<Self> {
@@ -270,14 +281,14 @@ impl Scope {
         })
     }
 
-    /// The chat of tab `n` on `repo`, opened again if need be; none when it has ended.
+    /// The chat of tab `n` on `repo`, opened again if need be.
     pub fn open_tab(
         &self,
         cx: &App,
         workset: String,
         repo: String,
         n: u32,
-    ) -> Task<Result<Option<ChatRef>>> {
+    ) -> Task<Result<TabChat>> {
         // An older host knows only the one chat of a mission.
         let open = match self.is_older() && workset != MAIN {
             true => OpenChat::New {
@@ -285,11 +296,17 @@ impl Scope {
                 repo: None,
                 prompt: None,
             },
-            false => OpenChat::Tab { workset, repo, n },
+            false => OpenChat::Tab {
+                workset,
+                repo,
+                n,
+                gone: true,
+            },
         };
         self.edit(cx, Call::OpenChat(open), |r| match r {
-            Reply::ChatOpened(chat) => Ok(Some(chat)),
-            Reply::Written => Ok(None),
+            Reply::ChatOpened(chat) => Ok(TabChat::Open(chat)),
+            Reply::ChatGone(past) => Ok(TabChat::Gone(past)),
+            Reply::Written => Ok(TabChat::Ended),
             _ => Err(invalid()),
         })
     }
@@ -661,11 +678,7 @@ fn check(chat: &Chat, prompt: &Prompt, cx: &App) -> Result<()> {
     }) {
         return Err(error("Images must be between 1 byte and 5 MB"));
     }
-    if chat.current().is_some_and(|s| {
-        let s = s.read(cx);
-        s.version.is_some() && !s.images
-    }) && prompt.parts.iter().any(|p| matches!(p, Part::Image { .. }))
-    {
+    if chat.takes_no_images(cx) && prompt.parts.iter().any(|p| matches!(p, Part::Image { .. })) {
         return Err(error("This agent takes no images"));
     }
     Ok(())
@@ -676,8 +689,7 @@ fn send(chat: &mut Chat, mut submission: Submission, cx: &mut gpui::Context<Chat
     submission.prompt.chips.clear();
     check(chat, &submission.prompt, cx)?;
     chat.submit(submission, cx)
-        .then_some(())
-        .ok_or_else(|| error("The chat cannot accept a prompt"))
+        .map_err(|_| error("The chat cannot accept a prompt"))
 }
 
 pub(super) fn answer(

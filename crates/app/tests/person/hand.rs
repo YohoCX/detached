@@ -136,6 +136,12 @@ pub struct Look {
 }
 
 impl Look {
+    /// Whether `words` are written in a field.
+    pub fn holds(&self, words: &str) -> bool {
+        let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
+        self.things.iter().any(holds)
+    }
+
     pub fn of(cx: &mut VisualTestContext) -> Self {
         cx.update(Self::drawn)
     }
@@ -502,6 +508,32 @@ impl Person {
         self.host.as_ref().unwrap().line.mute.set(silent);
     }
 
+    /// The other machine answers, and tells nothing of itself until `news_comes`.
+    pub fn news_is_late(&mut self) {
+        self.links_again(true);
+    }
+
+    pub fn news_comes(&mut self) {
+        self.links_again(false);
+    }
+
+    fn links_again(&mut self, late: bool) {
+        self.loses_the_line();
+        self.host.as_ref().unwrap().line.late.set(late);
+        self.has_the_line_again();
+        self.sees_no("Home is unreachable");
+    }
+
+    /// Whether the other machine gets nothing of what it is asked.
+    pub fn calls_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.deaf.set(lost);
+    }
+
+    /// Whether what the other machine answers is lost, though it does what it is asked.
+    pub fn answers_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.one_way.set(lost);
+    }
+
     /// Quits the app of the window and starts it again over the same disk.
     pub fn restarts(&mut self) {
         let next = self.closes();
@@ -605,8 +637,7 @@ impl Person {
     #[track_caller]
     pub fn finds_written(&mut self, words: &str) {
         self.until(&format!("no field holds {words:?}"), |l| {
-            let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
-            l.things.iter().any(holds).then_some(())
+            l.holds(words).then_some(())
         });
     }
 
@@ -943,7 +974,14 @@ impl Person {
     #[track_caller]
     pub fn sees_over(&mut self, first: &str, second: &str) {
         self.comes_to(&format!("{first:?} is not over {second:?}"), |look| {
-            let top = |name| Some(look.called(name).first()?.bounds().top());
+            let said = |name| {
+                let mut things = look.things.iter();
+                things.find(|e| e.visible() && e.label() == Some(name))
+            };
+            let top = |name| {
+                let found = look.called(name).first().copied().or_else(|| said(name));
+                Some(found?.bounds().top())
+            };
             top(first).zip(top(second)).is_some_and(|(a, b)| a < b)
         });
     }
@@ -1295,9 +1333,27 @@ impl Person {
 
     /// The app of the other machine quits and starts again.
     pub fn starts_anew_there(&mut self) {
+        self.begins_again_there(|_| true);
+    }
+
+    /// The app of the other machine crashes before it has written `key` on the disk.
+    pub fn crashes_there_without(&mut self, key: &str) {
+        self.begins_again_there(|kept| !kept.starts_with(key));
+    }
+
+    fn begins_again_there(&mut self, keeps: impl Fn(&str) -> bool) {
         self.loses_the_line();
-        self.over_there(Self::restarts);
+        self.over_there(|me| {
+            let next = me.closes();
+            let file = me.sb.state.config_dir.join("ui.json");
+            let kept = std::fs::read_to_string(&file).unwrap_or("{}".into());
+            let mut kept: serde_json::Map<_, _> = serde_json::from_str(&kept).unwrap();
+            kept.retain(|key, _| keeps(key));
+            std::fs::write(&file, serde_json::Value::from(kept).to_string()).unwrap();
+            me.opens(next);
+        });
         let host = self.host.as_mut().unwrap();
+        host.line.late.set(false);
         host.line.leads_to(&mut host.app);
         self.has_the_line_again();
     }

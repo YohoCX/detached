@@ -505,3 +505,21 @@ fn work_that_waits_for_the_agents_is_given_back() {
     drop(busy);
     me.hears("Refunds wait, then stop");
 }
+
+everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
+    let words = "Mend it\nfake: say Working; wait gate";
+    let me = &mut begins_to(place, words, "{}");
+    me.hears("Working");
+    me.goes_to("Home");
+    me.sees("Working now");
+    let edge = me.line("menu.edge").at.left();
+    me.comes_to("its time is not told", |look| {
+        let rows = look.called("Mend it").into_iter();
+        let mut on_home = rows.filter(|e| e.bounds().left() > edge);
+        on_home.any(|e| {
+            let words = look.words(e);
+            let mut last = words.split_whitespace().filter_map(|w| w.strip_suffix('s'));
+            last.any(|n| n.parse::<u32>().is_ok())
+        })
+    });
+});

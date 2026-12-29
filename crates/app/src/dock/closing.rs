@@ -2,7 +2,7 @@
 
 use gpui_kit::base::dock::{Panel, PanelState, PanelView};
 use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Task, Window};
-use kernel::calls::Machine;
+use kernel::calls::{Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::own::{every, owned};
 use kernel::ui_state;
@@ -11,6 +11,7 @@ use kernel::workspace::Workspace;
 use super::chats::{self, all_tabs};
 use super::drafts::{confirm_and_discard, discard_tabs, unsaved, unsaved_tabs};
 use super::saved::{saved_doc, session_layout};
+use super::tabs::tabs_in;
 use super::{
     DocTab, Layouts, SavedChats, areas, current_area, docs, file_tabs, hooks, panes, session_key,
 };
@@ -229,6 +230,22 @@ pub(crate) fn close_chat(
         cx.default_global::<SavedChats>().0.get_mut().remove(&key);
         ui_state::set(&key, layout, cx);
         cx.refresh_windows();
+    }
+}
+
+/// Closes the tab of a chat of another machine.
+pub(crate) fn close_chat_there(
+    scope: &ScopeId,
+    session: &str,
+    doc: &Doc,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let of = |tab: &DocTab| tab.doc == *doc && tab.session.as_deref() == Some(session);
+    for tab in tabs_in(scope, cx) {
+        if of(tab.read(cx)) {
+            remove_doc(tab, window, cx);
+        }
     }
 }
 

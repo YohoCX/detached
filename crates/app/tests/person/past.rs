@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::common;
 use crate::common::mission::{topic, workspace};
 use crate::hand::{Person, Place, everywhere};
+use crate::work::begins_to;
 
 /// A mission `<name> work` with a commit in a worktree of the repository `name`.
 pub(crate) fn mission(sb: &Sandbox, name: &str) -> (String, PathBuf) {
@@ -452,3 +453,20 @@ fn alerts_an_older_version_had_turned_off_stay_off() {
     me.opens_settings("General", "Alerts");
     me.has_set("Tell me", "When I am needed");
 }
+
+everywhere!(a_past_chat_is_told_with_its_mission, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_to(place, words, "{}");
+    me.hears("Payments wait");
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Retry payments is in History");
+    if place == Place::OtherWorkspace {
+        me.key("secondary-o");
+        me.press("Default");
+        me.comes_to("the other workspace", |l| l.buttons("Default") > 0);
+    }
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.sees("Claude Agent · Retry payments");
+});

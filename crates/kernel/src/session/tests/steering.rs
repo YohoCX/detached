@@ -163,7 +163,8 @@ fn claude_steering_sends_one_message_at_a_time_and_skips_edited_and_removed_ones
         assert!(!s.edit_queue(keys[1], QueueEdit::Send, cx), "it is gone");
         assert_eq!(s.take_removed(keys[1]).unwrap().prompt.text, "say b");
         assert!(s.take_removed(keys[1]).is_none());
-        let mut edited = s.take_queued(keys[2], cx).unwrap();
+        assert!(s.take_queued(keys[2], cx));
+        let mut edited = s.editing.take().unwrap();
         edited.prompt.text = "say edited".into();
         s.reinsert_queued(edited, cx);
         assert_eq!(s.queued_text(), ["say a", "say edited"]);
@@ -240,7 +241,7 @@ fn claude_steering_leaves_an_unconfirmed_message_unsent_after_the_cli_exits(
     chat.read_with(cx, |s, _| {
         assert_eq!(s.prompt_state("lost"), Some(PromptState::Unconfirmed));
         assert_eq!(users(s), ["queued die", "say lost"]);
-        assert!(s.queue.is_empty() && s.returned.is_none());
+        assert!(s.queue.is_empty() && s.returned.is_empty());
     });
     assert_eq!(claude_reads(&f), 2);
 }
@@ -272,7 +273,7 @@ fn codex_steering_keeps_uncertain_delivery_in_history_without_replaying_it(
             .unwrap();
         assert_eq!(s.prompt_state_at(at), Some(PromptState::Unconfirmed));
         assert!(s.queue.is_empty());
-        assert!(s.returned.is_none());
+        assert!(s.returned.is_empty());
     });
     let log = std::fs::read_to_string(f.core.data_dir.join("codex-home/frames.jsonl")).unwrap();
     assert_eq!(log.matches(r#""turn/start""#).count(), 1);
@@ -477,7 +478,8 @@ fn a_queued_message_waits_for_the_next_turn_until_it_is_given_now(cx: &mut TestA
         s.move_queued(c, 0, cx);
         assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
         let a = s.queue[1].queue_key;
-        let edited = s.take_queued(a, cx).unwrap();
+        assert!(s.take_queued(a, cx));
+        let edited = s.editing.take().unwrap();
         s.reinsert_queued(edited, cx);
         assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
         assert!(!s.is_steering());

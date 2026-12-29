@@ -1,6 +1,6 @@
 //! The Hidden files page of Settings: names the file tree hides in every repository.
 
-use detached_core::git::files::{self, TreeSettings};
+use detached_core::git::files::{self, TreeSettings, literal_name};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Window, div,
@@ -69,7 +69,7 @@ pub(crate) fn restore_hidden(scope: &ScopeId, name: String, cx: &mut App) {
     let done = scope.edit_file_settings(
         cx,
         FileSettingsEdit::Hidden {
-            pattern: name,
+            pattern: literal_name(&name),
             add: false,
         },
     );

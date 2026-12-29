@@ -8,6 +8,7 @@ use gpui_kit::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
+use kernel::calls::Machine;
 use kernel::proc::{self as procs, Proc, State};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, raised, row, small, tiny};
@@ -45,11 +46,8 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
 }
 
 /// Opens what listens on `port`: in the browser here, through a forward from a host.
-fn reach(port: u16, local: bool, window: &mut Window, cx: &mut App) {
-    match local {
-        true => crate::util::open_link(&format!("http://localhost:{port}"), cx),
-        false => crate::actions::dispatch(window, cx, "ports.open"),
-    }
+fn reach(port: u16, machine: &Machine, cx: &mut App) {
+    crate::util::open_link_of(machine, &format!("http://localhost:{port}"), cx);
 }
 
 /// A button on a row: a press on it is not one on the row.
@@ -132,10 +130,11 @@ impl Processes {
         };
         let local = self.scope.id().is_local();
         let port_id = SharedString::from(format!("processes.port.{}", e.name));
+        let machine = self.scope.id().machine.clone();
         let listens = port.map(|port| {
             let open = button(port_id, format!(":{port}")).quiet();
             let open = open.tip(reach_label(port, local));
-            on_row(open.on_click(move |_, w, cx| reach(port, local, w, cx)))
+            on_row(open.on_click(move |_, _, cx| reach(port, &machine, cx)))
         });
         let facts = row()
             .flex_none()
@@ -203,7 +202,7 @@ impl Processes {
         let name = e.name.clone();
         let def = e.def.as_ref().ok().cloned();
         let busy = self.busy.contains(&name);
-        let local = self.scope.id().is_local();
+        let machine = self.scope.id().machine.clone();
         move |_| {
             let mut m = menu();
             let op_item = |id: &'static str, label: &'static str, icon: Icon, op: Op, off: bool| {
@@ -230,10 +229,11 @@ impl Processes {
                 m = m.item(op_item("start", "Start", Icon::Chevron, Op::Start, busy));
             }
             if let Some(port) = port {
+                let machine = machine.clone();
                 m = m.item(
-                    item("open-browser", reach_label(port, local))
+                    item("open-browser", reach_label(port, machine.is_local()))
                         .icon(Icon::External)
-                        .on_click(move |w, cx| reach(port, local, w, cx)),
+                        .on_click(move |_, cx| reach(port, &machine, cx)),
                 );
             }
             if let Some(def) = def.clone() {

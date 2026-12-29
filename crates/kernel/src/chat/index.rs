@@ -35,6 +35,7 @@ type Then = Box<dyn FnOnce(&mut App)>;
 
 pub(crate) fn init(cx: &mut App) {
     super::renew::init(cx);
+    super::settings::init(cx);
     load_index(cx);
     let started = std::time::SystemTime::now();
     when_indexed(cx, move |cx| super::kept::init(started, cx));

@@ -22,7 +22,7 @@ pub(super) fn files(repo: &str, cx: &App) -> Vec<ChangedFile> {
         }
         let turn = chat.feed(cx).rev().map(|(_, item)| item);
         let turn = turn.skip_while(|item| !matches!(item, Item::Changes { .. }));
-        for item in turn.take_while(|item| !matches!(item, Item::User(_) | Item::Woken)) {
+        for item in turn.take_while(|item| !(item.is_user_turn() || matches!(item, Item::Woken))) {
             if let Item::Changes {
                 repo: of,
                 start,

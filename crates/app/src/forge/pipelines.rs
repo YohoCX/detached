@@ -220,7 +220,7 @@ impl Pipelines {
 
         if scope_changed {
             self.subjects.clear();
-            self.run = None;
+            (self.run, self.left) = (None, None);
             self.run_seq += 1;
         }
         if scope_changed || repos_changed {
@@ -445,6 +445,8 @@ impl Pipelines {
                     this.busy = false;
                     if start {
                         this.run = None;
+                        // The form may have been closed meanwhile.
+                        this.left.take_if(|left| left.repo == repo);
                     }
                     if let Some(pid) = refresh_pipeline
                         && let Some((_, _, jobs)) = this.jobs.get(&(repo, pid))

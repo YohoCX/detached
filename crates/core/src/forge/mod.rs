@@ -447,6 +447,11 @@ pub fn mr_remote(state: &AppState, repo: &Path) -> Result<String> {
     Ok(project::mr(state, repo)?.name)
 }
 
+/// The project of the remote that holds the repo's MRs.
+pub fn mr_project(state: &AppState, repo: &Path) -> Result<Project> {
+    project::mr(state, repo)?.project()
+}
+
 pub fn mr_action(state: &AppState, repo: &Path, number: u64, action: &MrAction) -> Result<()> {
     mr_action_on(state, repo, None, number, action)
 }

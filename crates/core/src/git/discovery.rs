@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -197,21 +197,14 @@ pub(crate) fn worktree_of(dir: &Path, dot_git: &Path) -> Option<String> {
         .parent()?;
     let main = common.parent().filter(|_| common.ends_with(".git"))?;
     // Lexically, since `gitdir` may be relative (`git worktree add --relative-paths`).
-    let mut norm = PathBuf::new();
-    for c in main.components() {
-        match c {
-            Component::ParentDir => drop(norm.pop()),
-            Component::CurDir => {}
-            c => norm.push(c),
-        }
-    }
-    Some(norm.to_string_lossy().into())
+    Some(crate::os::lexical(main).to_string_lossy().into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
 
     #[test]
     fn walks_three_levels_and_skips_what_it_should() {
