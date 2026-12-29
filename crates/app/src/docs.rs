@@ -137,7 +137,8 @@ impl DocsApp {
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let workspace = Workspace::get(cx);
-        let scope = workspace.scope().id().clone();
+        let route = workspace.scope().clone();
+        let scope = route.id().clone();
         if self.scope.as_ref() != Some(&scope) && !self.fixed {
             self.repo_scope = RepoScope::Follow;
         }
@@ -145,7 +146,7 @@ impl DocsApp {
         if self.scope.as_ref() != Some(&scope) || self.repo != repo {
             self.docs = repo
                 .as_ref()
-                .map(|r| Interest::view(kernel::docs::get(cx, r), cx));
+                .map(|r| Interest::view(kernel::docs::get(cx, route.clone(), r), cx));
             (self.scope, self.repo, self.open) = (Some(scope), repo, HashSet::new());
         }
     }
@@ -385,9 +386,17 @@ impl DocsApp {
         };
         if !docs.index {
             items.push(self.no_index(&repo, docs.all.is_empty(), cx));
+        } else if docs.unread > 0 {
+            let one = "line of docs/INDEX.md was";
+            let lines = kit::fmt::count(docs.unread, one, "lines of docs/INDEX.md were");
+            items.push(
+                banner("docs.unread", format!("{lines} not understood."))
+                    .tone(Tone::Waits)
+                    .into_any_element(),
+            );
         }
         if docs.all.is_empty() {
-            if docs.index {
+            if docs.index && docs.unread == 0 {
                 items.push(empty("No docs yet.").id("docs.empty").into_any_element());
             }
             return column().gap(space::LG).children(items);

@@ -971,7 +971,25 @@ fn a_codex_chat_turns_off_each_server_of_the_user_s_config_and_the_project_layer
     let (acp, sb) = (Acp::default(), codex());
     let user = "model = \"x\"\n[mcp_servers.mine]\ncommand = \"srv\"\n\
         [mcp_servers.mine.env]\nTOKEN = \"secret\"\n[mcp_servers.both]\nurl = \"https://x.test\"\n";
-    std::fs::write(sb.path("codex-home/config.toml"), user).unwrap();
+    let home = sb.path("person");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(home.join(".codex/config.toml"), user).unwrap();
+    let mut env = sb.state.env.write().unwrap();
+    let homes = ["CODEX_HOME", "HOME", "USERPROFILE"];
+    env.vars.retain(|(k, _)| !homes.contains(&k.as_str()));
+    // Windows sets no HOME.
+    let (set, unset) = match cfg!(windows) {
+        true => ("USERPROFILE", "HOME"),
+        false => ("HOME", "USERPROFILE"),
+    };
+    for (key, value) in [
+        ("CODEX_HOME", ""),
+        (unset, ""),
+        (set, home.to_str().unwrap()),
+    ] {
+        env.vars.push((key.into(), value.into()));
+    }
+    drop(env);
     let layer = sb.dir.path().join(".codex");
     std::fs::create_dir_all(&layer).unwrap();
     let project = "[mcp_servers.repo]\ncommand = \"r\"\n[mcp_servers.both]\nenabled = true\n";
@@ -1464,6 +1482,14 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
             .any(|u| matches!(u, Update::Text(s) if s == "All fixed."))
     );
 
+    for path in [
+        format!("../brain/{id}"),
+        format!("./{id}"),
+        logs.display().to_string(),
+    ] {
+        assert!(acp.transcript(&sb.state, &spec, &path).is_err(), "{path}");
+    }
+
     acp.delete(&sb.state, &spec, id).unwrap();
     assert!(acp.adapters.lock().unwrap().is_empty());
 }
@@ -1604,6 +1630,20 @@ fn a_hung_start_fails_at_its_deadline_and_frees_the_slot_for_the_next() {
 }
 
 #[test]
+fn an_agent_that_dies_at_its_start_is_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec(dir.path());
+    spec.env.push(("FAKE_ACP_DIE".into(), "1".into()));
+    let e = Acp::default().live(&CODEX, spec, wait()).err().unwrap();
+    let e = e.to_string();
+    assert!(
+        e.contains("code 3") && e.contains("no key in the keychain"),
+        "{e}"
+    );
+    assert!(!e.contains("did not answer"), "{e}");
+}
+
+#[test]
 fn a_request_the_agent_never_answers_fails_with_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let (adapter, _rx, id) = start(dir.path());
@@ -1633,6 +1673,36 @@ fn a_setting_the_agent_never_acknowledges_fails_and_the_prompt_goes_on() {
     open.prompt(&"say go".into()).unwrap();
     assert!(refused.recv_timeout(wait()).unwrap().is_err());
     assert_eq!(said(&rx), "go");
+}
+
+#[test]
+fn a_prompt_goes_on_once_a_setting_is_given_up() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    open.live.set_ms.store(u64::MAX, Ordering::SeqCst);
+    std::fs::write(sb.path("hold-config"), "").unwrap();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(|_| ()))).unwrap();
+    open.prompt(&"say go".into()).unwrap();
+    open.abandon_setting_ack();
+    assert_eq!(said(&rx), "go");
+}
+
+#[test]
+fn a_setting_for_an_agent_that_is_gone_answers_who_asked() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    let demux = || open.live.demux.lock().unwrap();
+    // The setting comes before the end of the agent is known.
+    let state = demux().configs.remove(&open.id).unwrap();
+    open.kill();
+    closed(&rx);
+    demux().configs.insert(open.id.clone(), state);
+    let (tx, refused) = mpsc::channel();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(move |r| _ = tx.send(r))))
+        .unwrap();
+    assert!(refused.recv_timeout(wait()).unwrap().is_err());
 }
 
 #[test]

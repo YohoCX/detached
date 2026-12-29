@@ -5,6 +5,7 @@ mod connect;
 mod invite;
 mod qr;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,6 +18,7 @@ use gpui_kit::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill,
     point, px, size,
 };
+use kernel::activity::{Activity, Level, Notice, ToastAction};
 use kernel::calls::{Pipe, WriteOutcome};
 use kernel::remote::Remote;
 use kernel::remote::devices::{self, AdmissionGrant, Command, Invite, InviteRoutes, Knock, Reply};
@@ -40,6 +42,8 @@ use kit::tokens::{radius, space};
 pub const CONNECT_ID: &str = "remote.connect";
 pub const INVITE_ID: &str = "remote.invite";
 pub const CONFIRM_ID: &str = "remote.confirm";
+/// Its name among what notices open.
+const KNOCK: &str = "knock";
 pub use detached_core::remote::{INVITE_PREFIX, Invitation};
 pub use qr::QrMatrix;
 
@@ -119,11 +123,7 @@ pub fn open_invite(window: &mut Window, cx: &mut App) {
             workspace: host.scope.workspace,
             remote: host.remote,
         },
-        None => InviteTarget::Local {
-            name: own_name(),
-            host_id: None,
-            workspace: Workspace::get(cx).local_id().workspace.clone(),
-        },
+        None => own(cx),
     };
     open_invite_for(target, window, cx);
 }
@@ -136,6 +136,66 @@ pub fn open_invite_for(target: InviteTarget, window: &mut Window, cx: &mut App) 
 pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ConfirmSheet::new(target, knock, window, cx));
     window::float(CONFIRM_ID, view, window, cx);
+}
+
+/// Compares the words with the device that wants in here.
+fn compare(knock: &str, window: &mut Window, cx: &mut App) {
+    let pending = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
+    // Told again when it is closed without an answer.
+    cx.default_global::<Told>().0.remove(knock);
+    if let Some(knock) = pending.into_iter().find(|k| k.id == knock) {
+        open_confirm(own(cx), knock, window, cx);
+    }
+}
+
+fn own(cx: &App) -> InviteTarget {
+    InviteTarget::Local {
+        name: own_name(),
+        host_id: None,
+        workspace: Workspace::get(cx).local_id().workspace.clone(),
+    }
+}
+
+/// The notices of devices that wait for an answer.
+#[derive(Default)]
+struct Told(HashMap<String, u64>);
+
+impl Global for Told {}
+
+pub(super) fn watch_knocks(cx: &mut App) {
+    crate::notices::opens(KNOCK, compare, cx);
+    devices::observe(cx, tell_of_knocks).detach();
+}
+
+/// Tells of a device that waits for an answer while no sheet asks it.
+fn tell_of_knocks(cx: &mut App) {
+    let waits = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
+    let mut told = std::mem::take(&mut cx.default_global::<Told>().0);
+    told.retain(|id, notice| {
+        let on = waits.iter().any(|knock| knock.id == *id);
+        if !on {
+            Activity::global(cx).update(cx, |a, cx| a.dismiss(*notice, cx));
+        }
+        on
+    });
+    if !window::is_afloat(INVITE_ID, cx) && !window::is_afloat(CONFIRM_ID, cx) {
+        for knock in waits {
+            told.entry(knock.id.clone()).or_insert_with(|| {
+                let open = ToastAction::Open {
+                    what: KNOCK,
+                    of: knock.id,
+                };
+                let notice = Notice {
+                    level: Level::Warn,
+                    title: format!("{} wants in", knock.name),
+                    action: Some(("Compare".into(), open)),
+                    ..Notice::default()
+                };
+                kernel::activity::notify(notice, cx)
+            });
+        }
+    }
+    cx.default_global::<Told>().0 = told;
 }
 
 fn relay_urls(relays: &Relays) -> Vec<String> {

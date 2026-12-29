@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use detached_core::os;
+use detached_core::owner::DisplayEnv;
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE};
 use gpui_kit::base::RadioGroup;
 use gpui_kit::{
@@ -51,9 +52,9 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
 
 fn open_folder(cx: &mut App) {
     let dir = kernel::core(cx).config_dir.join("themes");
-    let open = |dir: &Path| {
+    let open = |dir: &Path, on: Option<&DisplayEnv>| {
         appearance::seed(dir)?;
-        os::open_path(dir)
+        os::open_path(dir, on)
     };
     notice_failure(outside(dir, open, cx), cx);
 }

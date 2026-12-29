@@ -6,6 +6,7 @@ mod data;
 mod git;
 mod guard;
 mod made;
+mod only_read;
 mod process;
 mod shell;
 

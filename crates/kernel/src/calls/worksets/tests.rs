@@ -258,7 +258,7 @@ fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
         let pty = executor.block_test(launch).unwrap();
         let tree = assembled.members[0].path.as_str();
         detached_core::testutil::eventually("the command runs", || {
-            ptys.at_work_in(&[tree]).as_deref() == Some("sleep")
+            ptys.at_work_in(&[tree], None).as_deref() == Some("sleep")
         });
         assert!(
             executor

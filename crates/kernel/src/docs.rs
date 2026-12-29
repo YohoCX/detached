@@ -1,26 +1,22 @@
-use std::path::Path;
 use std::time::Duration;
 
 use detached_core::docs::{Docs, Need};
 use gpui::{App, Entity};
 
+use crate::calls::Scope;
 use crate::resource::{self, On, Policy, Resource};
 
 /// `repo`'s docs, reloaded when its status does.
-pub fn get(cx: &mut App, repo: &str) -> Entity<Resource<Docs>> {
+pub fn get(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Docs>> {
     let repo = repo.to_string();
-    resource::get_for_view(cx, format!("docs:{repo}"), || {
-        let policy = Policy {
-            fresh_for: Some(Duration::ZERO),
-            poll: None,
-        };
-        let on = On::Status(repo.clone());
-        Resource::new(policy, move |cx| {
-            let core = crate::core(cx).clone();
-            let repo = repo.clone();
-            move || Ok(Docs::load(&core.env(), Path::new(&repo)))
-        })
-        .on(on)
+    let key = format!("docs:{repo}");
+    let policy = Policy {
+        fresh_for: Some(Duration::ZERO),
+        poll: None,
+    };
+    let on = vec![On::Status(repo.clone())];
+    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
+        scope.docs(cx, repo.clone())
     })
 }
 

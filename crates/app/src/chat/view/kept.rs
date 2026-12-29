@@ -30,6 +30,8 @@ pub(super) struct Kept {
 pub(super) struct Sent {
     /// None for a draft that made room for a returned message.
     pub(super) receipt: Option<String>,
+    #[serde(default)]
+    pub(super) now: bool,
     pub(super) text: String,
     pub(super) pasted: Vec<String>,
     pub(super) files: Vec<KeptPart>,
@@ -179,7 +181,12 @@ impl ChatView {
         }
     }
 
-    fn read_again(&mut self, ids: Vec<usize>, files: Vec<KeptPart>, cx: &mut Context<Self>) {
+    pub(super) fn read_again(
+        &mut self,
+        ids: Vec<usize>,
+        files: Vec<KeptPart>,
+        cx: &mut Context<Self>,
+    ) {
         let read = blocking::run(cx, move || {
             let gone = |_| "Its copy is gone. Attach it again.".to_string();
             let files = files.into_iter();

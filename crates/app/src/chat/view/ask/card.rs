@@ -7,8 +7,8 @@ use detached_core::backend::{Question, Tool};
 use detached_core::sessions::MAIN;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item, Session};
@@ -178,8 +178,10 @@ impl AskPicks {
         if session.read(cx).is_mirror() {
             return crate::chat::answer(&session, id.clone(), AskAnswer::Questions(answers), cx);
         }
-        let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
-        report(result, cx);
+        let (run, ask) = (session.clone(), id.clone());
+        crate::chat::answer_once(&session, id.clone(), cx, move |cx| {
+            Task::ready(run.update(cx, |s, cx| s.answer_questions(&ask, answers, cx)))
+        });
     }
 }
 
@@ -228,17 +230,14 @@ fn answer_entry(entry: &Entry, answer: Answer, cx: &mut App) {
         return crate::chat::answer(&session, id.clone(), AskAnswer::Permission(answer), cx);
     }
     let council = tool.kind.as_deref() == Some(kernel::council::launch::KIND);
-    let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
-    if result.is_ok() && council && answer == Answer::Always {
-        kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
-    }
-    report(result, cx);
-}
-
-fn report(result: detached_core::error::Result<()>, cx: &mut App) {
-    if let Err(e) = result {
-        kernel::activity::say(e.to_string(), true, cx);
-    }
+    let (run, ask) = (session.clone(), id.clone());
+    crate::chat::answer_once(&session, id.clone(), cx, move |cx| {
+        let result = run.update(cx, |s, cx| s.answer(&ask, answer, cx));
+        if result.is_ok() && council && answer == Answer::Always {
+            kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
+        }
+        Task::ready(result)
+    });
 }
 
 /// The second click of a double one would fall on the ask that comes next: it does nothing.
@@ -338,9 +337,10 @@ pub(crate) fn ask_card<V: 'static>(
         return Some(card.why("Its machine cannot be reached"));
     }
     let (prefix, i) = slot;
+    let given = crate::chat::is_answered(session.entity_id(), id, cx);
     let act = |name: &str, label: &'static str, answer| {
         let id = SharedString::from(format!("{prefix}.{name}.{i}"));
-        answers(button(id, label), entry, answer)
+        answers(button(id, label).busy(given), entry, answer)
     };
     let yes = said
         .yes
@@ -382,15 +382,22 @@ fn question_card<V: 'static>(
         return card.why("Its machine cannot be reached");
     }
     let ready = picks.answers(ask_id, questions, cx).is_some();
+    let given = match &entry.kind {
+        Waits::Ask { session, .. } => crate::chat::is_answered(session.entity_id(), ask_id, cx),
+        _ => false,
+    };
     let answered = entry.clone();
     let send = button(
         SharedString::from(format!("{prefix}.answer.{i}")),
         "Send answer",
     )
     .main()
+    .busy(given)
     .grey((!ready).then_some("Answer every question first"))
     .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
-    let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip").quiet();
+    let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip")
+        .quiet()
+        .busy(given);
     card.answer(send)
         .answer(answers(skip, entry, Answer::Rejected))
 }

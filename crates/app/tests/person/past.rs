@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::common;
 use crate::common::mission::{topic, workspace};
 use crate::hand::{Person, Place, everywhere};
+use crate::work::begins_to;
 
 /// A mission `<name> work` with a commit in a worktree of the repository `name`.
 pub(crate) fn mission(sb: &Sandbox, name: &str) -> (String, PathBuf) {
@@ -286,6 +287,38 @@ everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     me.sees("What should we work on in How do we ship it?");
     me.finds_written("conversation");
 });
+
+#[test]
+fn old_chats_go_for_good_though_another_workspace_is_opened() {
+    let me = &mut Person::at(Place::OtherWorkspace, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let api = common::pushed(sb, "api");
+        for (n, words) in [(1, "How do we ship it?"), (2, "What did we ship?")] {
+            let id = said(sb, n, &api, words);
+            chat_index::created(&sb.state, &id, "codex").unwrap();
+            chat_index::archive(&sb.state, &id, true).unwrap();
+        }
+    });
+    let opens = |me: &mut Person| {
+        me.goes_to("History");
+        me.press_by("Search or run a command", "More");
+        me.press("Chats without a mission");
+    };
+    opens(me);
+    me.press("Clear…");
+    me.sees("Delete 2 chats?");
+    let busy = me.has_no_free_thread();
+    me.press("Delete");
+    me.key("secondary-o");
+    me.press("Default");
+    me.sees_no("Chats without a mission");
+    drop(busy);
+    me.key("secondary-o");
+    me.press("Work");
+    opens(me);
+    me.sees("Every chat belongs to a mission.");
+}
 
 everywhere!(every_chat_of_a_past_mission_is_read, |place| {
     let me = &mut Person::at(place, |sb| {
@@ -563,3 +596,20 @@ everywhere!(
         me.sees_no("Running");
     }
 );
+
+everywhere!(a_past_chat_is_told_with_its_mission, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_to(place, words, "{}");
+    me.hears("Payments wait");
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Retry payments is in History");
+    if place == Place::OtherWorkspace {
+        me.key("secondary-o");
+        me.press("Default");
+        me.comes_to("the other workspace", |l| l.buttons("Default") > 0);
+    }
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.sees("Claude Agent · Retry payments");
+});

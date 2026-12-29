@@ -1,10 +1,10 @@
 //! The messages of another machine as they come over the link.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use detached_core::error::Result;
-use detached_core::inbox::{Inbox, Saved};
+use detached_core::inbox::{Dispatch, Inbox, Saved};
 use gpui::{App, Context, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,7 @@ impl View {
         let (new, old) = (&self.saved, &before.saved);
         let rest = self.watches != before.watches
             || self.workers != before.workers
+            || new.dispatches != old.dispatches
             || new.groups != old.groups
             || new.wake != old.wake;
         let mut words = BTreeMap::new();
@@ -49,6 +50,7 @@ impl View {
         Patch {
             rest: rest.then(|| View {
                 saved: Saved {
+                    dispatches: new.dispatches.clone(),
                     groups: new.groups.clone(),
                     wake: new.wake.clone(),
                     ..Saved::default()
@@ -141,4 +143,23 @@ fn project_workers(
         }
     }
     Ok(())
+}
+
+/// The work given out by or to who `shown` is, for a mirror. What a worker does now goes with its
+/// session: here it would send everything again at each step.
+pub(super) fn dispatches(
+    saved: &Saved,
+    shown: impl Fn(&String) -> bool,
+) -> HashMap<String, Dispatch> {
+    let ours = (saved.dispatches.iter()).filter(|(id, d)| shown(id) || shown(&d.conductor));
+    ours.map(|(id, d)| {
+        let told = Dispatch {
+            baseline: None,
+            activity: None,
+            stop: None,
+            ..d.clone()
+        };
+        (id.clone(), told)
+    })
+    .collect()
 }

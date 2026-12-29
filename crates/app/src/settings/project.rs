@@ -486,6 +486,11 @@ impl Render for Page {
             .unwrap_or_default();
         let defaults = repo_defaults::defaults_of(&saved, &self.scope.id().workspace);
         let host = on_host("settings.repositories.host", self.scope.id(), cx);
+        let inside = self.exception_views.values();
+        let inside = inside.flat_map(|v| [&v.skills, &v.env]);
+        let inside = inside.chain([&self.default_skills, &self.default_env]);
+        let inside = inside.flatten().map(AnyView::entity_id).collect();
+        crate::window::shows(cx.entity_id(), inside, cx);
         settings_page("settings.repositories", "Repositories", [])
             .children(host)
             .child(self.defaults_section(&defaults, window, cx))

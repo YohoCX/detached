@@ -3,9 +3,10 @@ use std::fs::{self, File};
 use std::path::Path;
 
 use semver::Version;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{CATALOG_KEY, Catalog, Installed};
+use super::Installed;
 use crate::error::{Error, Result};
 use crate::update;
 
@@ -37,34 +38,33 @@ mod test_keys {
     }
 }
 
-pub(super) fn save_catalog(data: &Path, key: &str, json: &[u8], signature: &[u8]) -> Result<()> {
-    let dir = data.join("adapters");
-    fs::create_dir_all(&dir)?;
+/// Keeps a catalog and its signature in `dir`.
+pub(crate) fn save(dir: &Path, key: &str, json: &[u8], signature: &[u8]) -> Result<()> {
+    fs::create_dir_all(dir)?;
     let _lock = crate::store::file_lock(&dir.join(".catalog.lock"))?;
     crate::store::atomic(&dir.join("catalog.json.minisig"), signature)?;
     crate::store::atomic(&dir.join("catalog.json"), json)?;
     #[cfg(any(test, feature = "testutil"))]
-    test_keys::remember(&dir, key);
+    test_keys::remember(dir, key);
     #[cfg(not(any(test, feature = "testutil")))]
     let _ = key;
     Ok(())
 }
 
-pub(super) fn stored(data: &Path) -> Option<Catalog> {
+pub(crate) fn stored<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
     #[cfg(any(test, feature = "testutil"))]
     {
-        let key = test_keys::get(&data.join("adapters")).unwrap_or_else(|| CATALOG_KEY.to_owned());
-        stored_with_key(data, &key)
+        let key = test_keys::get(dir).unwrap_or_else(|| key.to_owned());
+        stored_with_key(dir, &key)
     }
     #[cfg(not(any(test, feature = "testutil")))]
-    stored_with_key(data, CATALOG_KEY)
+    stored_with_key(dir, key)
 }
 
-pub(super) fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
+pub(crate) fn stored_with_key<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
     if key.is_empty() {
         return None;
     }
-    let dir = data.join("adapters");
     let _lock = File::open(dir.join(".catalog.lock")).ok().and_then(|f| {
         f.lock_shared().ok()?;
         Some(f)
@@ -150,11 +150,13 @@ pub(super) fn verify_rollback(
     record: &InstalledRecord,
     version: &Version,
 ) -> Result<()> {
-    let Some(recorded) = record.hashes.get(&version.to_string()) else {
-        return Ok(());
-    };
     let folder = dir.join(version.to_string());
-    if !tree_hash(&folder).is_ok_and(|h| h == recorded.tree_sha256) {
+    let whole = match record.hashes.get(&version.to_string()) {
+        Some(recorded) => tree_hash(&folder).is_ok_and(|h| h == recorded.tree_sha256),
+        // Installed before hashes were kept.
+        None => folder.is_dir(),
+    };
+    if !whole {
         return Err(Error::Other(format!(
             "{name} {version} failed integrity verification; reinstall it"
         )));
@@ -352,5 +354,19 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("symlinks"), "{err}");
+    }
+
+    #[test]
+    fn a_version_without_a_hash_and_folder_is_not_rolled_back_to() {
+        let d = tempfile::tempdir().unwrap();
+        let name = CODEX.adapter().unwrap();
+        let dir = d.path().join("adapters").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let record = r#"{"current":"0.2.0","previous":"0.1.0"}"#;
+        fs::write(dir.join("installed.json"), record).unwrap();
+        let err = rollback(d.path(), name).unwrap_err().to_string();
+        assert!(err.contains("reinstall it"), "{err}");
+        fs::create_dir(dir.join("0.1.0")).unwrap();
+        assert_eq!(rollback(d.path(), name).unwrap().current, Some(v("0.1.0")));
     }
 }

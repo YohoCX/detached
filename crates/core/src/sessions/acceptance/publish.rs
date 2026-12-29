@@ -362,4 +362,26 @@ mod tests {
         assert!(matches!(went, Outcome::Failed(_)), "{went:?}");
         assert_eq!(sb.git(&server, &["rev-parse", "main"]), main);
     }
+
+    #[test]
+    fn a_fork_branch_may_share_the_targets_name() {
+        let (sb, _ws, repo, _forge) = on_a_server();
+        assert!(forge::push_source(&sb.state, &repo, "main", "main").is_err());
+
+        sb.git(&repo, &["config", "branch.main.pushRemote", "fork"]);
+        let (remote, branch, _) = forge::push_source(&sb.state, &repo, "main", "main").unwrap();
+        assert_eq!((remote.as_str(), branch.as_str()), ("fork", "main"));
+
+        sb.git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "elsewhere",
+                "https://other.example/me/api.git",
+            ],
+        );
+        sb.git(&repo, &["config", "branch.main.pushRemote", "elsewhere"]);
+        assert!(forge::push_source(&sb.state, &repo, "main", "main").is_err());
+    }
 }

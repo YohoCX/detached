@@ -62,7 +62,7 @@ pub fn codex() -> &'static dyn Backend {
 }
 
 pub mod codex_isolation {
-    pub use crate::codex::isolation::{codex_home, isolate};
+    pub use crate::codex::{history::home, isolation::codex_home, isolation::isolate};
 }
 
 pub fn probe_dir() -> Result<tempfile::TempDir> {

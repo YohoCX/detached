@@ -14,7 +14,7 @@ use kit::patterns::{said, sheet};
 use kit::tokens::space;
 
 use super::plugin_title;
-use crate::window::{float, sink};
+use crate::window::{float, in_sight, sink, sink_it};
 
 struct Consent {
     scope: Route,
@@ -86,14 +86,15 @@ impl Consent {
         let list = kernel::plugins::list(cx, self.scope.clone());
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                list.update(cx, |list, cx| list.refresh(cx));
-                match done {
-                    Ok(_) => sink(window, cx),
-                    Err(e) => (this.busy, this.fault) = (false, Some(e.to_string())),
-                }
-                cx.notify();
-            });
+            list.update(cx, |list, cx| list.refresh(cx));
+            match done {
+                Ok(_) => _ = this.update_in(cx, |_, w, cx| sink_it(cx.entity_id(), w, cx)),
+                Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                    (this.busy, this.fault) = (false, Some(why.to_owned()));
+                    cx.notify();
+                    in_sight(cx.entity_id(), cx)
+                }),
+            }
         })
         .detach();
         cx.notify();
@@ -135,7 +136,11 @@ impl Render for Consent {
             .child(small(says).dim().wraps())
             .children(parts)
             .children(fault.map(|e| said("plugins.consent.fault", e, Tone::Bad)))
-            .act(button("plugins.consent.cancel", "Not now").on_click(|_, w, cx| sink(w, cx)))
+            .act(
+                button("plugins.consent.cancel", "Not now")
+                    .disabled(self.busy)
+                    .on_click(|_, w, cx| sink(w, cx)),
+            )
             .act(
                 button("plugins.consent.allow", "Allow")
                     .main()

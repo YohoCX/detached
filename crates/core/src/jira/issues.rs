@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::forge;
 use crate::said::{Denied, NO_TOKEN};
 use crate::state::AppState;
+use crate::tracker::TrackerSource;
 use crate::types::VerifyResult;
 
 const FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,project,description,comment,updated,parent";
@@ -198,6 +199,24 @@ pub fn transition_issue(
         |client| client.call("POST", &path, Some(&body)),
         |_, _| Ok(()),
     )
+}
+
+impl TrackerSource {
+    pub fn account_id(&self) -> Option<&str> {
+        match self {
+            Self::Jira { account_id } => Some(account_id),
+            Self::Plugin { .. } => None,
+        }
+    }
+
+    /// What names `tr` to the tracker: its id for Jira, the status for a plugin.
+    pub fn target_of(&self, tr: &JiraTransition) -> String {
+        if self.is_jira() {
+            tr.id.clone()
+        } else {
+            tr.leads_to().to_owned()
+        }
+    }
 }
 
 /// Matches a transition by id, transition name, or target status name (case-insensitive).

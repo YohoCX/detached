@@ -7,7 +7,7 @@ use detached_core::processes::{self, Agents, Definition, gate};
 use detached_core::sessions::{self, tasks::State};
 use detached_core::store::{self, RepoStore, Scope};
 use detached_forge_fake::{Kind, Status};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common;
 use crate::common::mission::{Topic, topic};
@@ -198,6 +198,7 @@ fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
     me.sees_no("Send 1 note");
 
     me.press_tab("Files");
+    me.press("src");
     me.press("retry.rs");
     me.press_field("Ask to change this file");
     me.types("Wait longer");
@@ -207,7 +208,9 @@ fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
     me.finds_written("Wait longer");
     me.press("Send to the chat");
     me.sees("Wait longer");
-    me.comes_to("the field is empty", |look| look.times("Wait longer") == 1);
+    me.comes_to("the words are still in the field", |look| {
+        !look.holds("Wait longer")
+    });
 }
 
 everywhere!(what_was_looked_at_is_marked_until_it_changes, |place| {
@@ -270,6 +273,33 @@ everywhere!(checks_run_where_agents_may_work, |place| {
     me.press("Run all");
     me.sees("2 passed");
     me.sees_no("Run all");
+});
+
+everywhere!(a_check_that_may_not_run_says_why, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        let check = Definition {
+            name: gate::NAME.into(),
+            command: "true".into(),
+            agents: Agents::Start,
+            ..Definition::default()
+        };
+        let tree = &topic.trees[0];
+        processes::save(&sb.state, tree, &check).unwrap();
+        common::mark_trusted(sb, &topic.repos[0]);
+        let branch = sb.git(tree, &["branch", "--show-current"]);
+        sb.git(tree, &["remote", "add", "fork", "."]);
+        for (of, to) in [("remote", "fork"), ("merge", "refs/heads/main")] {
+            sb.git(tree, &["config", &format!("branch.{branch}.{of}"), to]);
+        }
+        of = Some(topic);
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.sees("Agents may not work here: its upstream is refs/heads/main on fork.");
+    me.sees_no("Run all");
+    me.sees_no("Run it");
 });
 
 everywhere!(work_on_no_branch_waits_until_it_is_somewhere, |place| {
@@ -572,4 +602,33 @@ everywhere!(conflicts_that_could_not_be_compared_say_so, |place| {
         me.sees_no("Could not be compared");
         me.sees_no("Changed elsewhere too");
     }
+});
+
+everywhere!(a_message_to_a_worker_names_the_worker, |place| {
+    let mut api = Default::default();
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        api = topic.trees[0].clone();
+    });
+    me.goes_to("Retry payments");
+    me.sees("What should we work on");
+    let act = |action: &str, args| {
+        let act = json!({"action": action, "args": args}).to_string();
+        format!("act {}", act.replace(';', "\\u003b"))
+    };
+    let brief = "Index the files\nfake: wait gate; say Indexed";
+    let work = act("work", json!({"repo": api, "brief": brief}));
+    me.says(&format!("Share it out\nfake: {work}; say Shared"));
+    me.hears("Shared");
+    me.sees("1 at work");
+    let file = me.sb.state.data_dir.join("messages.json");
+    let worker = me.until("the worker is not written down", |_| {
+        let saved: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+        saved["dispatches"].as_object()?.keys().next().cloned()
+    });
+    let send = act("send", json!({"to": worker, "text": "Check edge cases"}));
+    me.says(&format!("Nudge it\nfake: {send}; say Nudged"));
+    me.hears("Nudged");
+    me.sees("To Worker · Index the files: Check edge cases");
 });

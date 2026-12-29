@@ -4,6 +4,7 @@ use std::fs;
 
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
+use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
 
 use crate::common;
@@ -140,6 +141,54 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("made.txt");
     me.sees("2 repositories");
 });
+
+#[cfg(unix)]
+everywhere!(
+    worktrees_are_added_while_another_workspace_installs,
+    |place| {
+        let mut of = None;
+        let mut held = std::path::PathBuf::new();
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            held = sb.path("held");
+            fs::write(&held, "").unwrap();
+            let recipe = web.join(".detached/recipes");
+            fs::create_dir_all(&recipe).unwrap();
+            let wait = format!("while [ -e {} ]; do sleep 0.05; done", held.display());
+            fs::write(recipe.join(RECIPE), format!("install = '{wait}'\n")).unwrap();
+            let store = RepoStore::open(&sb.state, &web).unwrap();
+            let item = store.item(&sb.state, Kind::Recipes, Scope::Shared, RECIPE);
+            store.accept(&sb.state, &item.unwrap()).unwrap();
+            let other = sb.path("other");
+            fs::create_dir(&other).unwrap();
+            for repo in ["docs", "site"] {
+                fs::rename(common::pushed(sb, repo), other.join(repo)).unwrap();
+            }
+            let id = api::save_workspace(&sb.state, "Family".into(), None).unwrap();
+            api::add_folder(&sb.state, Some(id), other.display().to_string()).unwrap();
+        });
+        me.press("Retry payments");
+        me.menu_of("Retry payments");
+        me.press("Add a repository…");
+        me.press("web");
+        me.press("Add web");
+        me.sees("Running while");
+        me.key("secondary-o");
+        me.types("Family");
+        me.key("enter");
+        me.key("secondary-n");
+        me.press("docs");
+        me.goes_into("Message");
+        me.types("Write it\nfake: say Written");
+        me.key("enter");
+        me.hears("Written");
+        me.menu_of("Write it");
+        me.press("Add a repository…");
+        me.sees("Add a repository to");
+        fs::remove_file(&held).unwrap();
+    }
+);
 
 everywhere!(a_mission_put_away_comes_back_as_it_was, |place| {
     let mut of = None;
@@ -281,4 +330,54 @@ fn a_failed_check_in_add_repository_stops_checking_and_clears_when_mended() {
     me.sees_no("Checking…");
     me.press("Add web");
     me.sees("2 repositories");
+}
+
+everywhere!(services_of_a_mission_run_where_it_is, |place| {
+    let mut ready = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        let tree = topic(sb, &["api"]).trees.remove(0);
+        ready = sb.path("ready");
+        let at = ready.display();
+        let command = if cfg!(windows) {
+            format!("if exist \"{at}\" (ping -n 60 127.0.0.1 >NUL) else (exit 2)")
+        } else {
+            format!("test -f '{at}' && sleep 60 || exit 2")
+        };
+        let worker = detached_core::processes::Definition {
+            name: "worker".into(),
+            command,
+            ..Default::default()
+        };
+        detached_core::processes::save(&sb.state, &tree, &worker).unwrap();
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.key("secondary-6");
+    me.press("Start");
+    me.sees("Failed with code 2");
+    me.key("escape");
+    me.sees("1 failed");
+    fs::write(&ready, "").unwrap();
+    me.points_at("worker");
+    me.press_by("worker", "Start again");
+    me.sees("1 running");
+    me.points_at("worker");
+    me.press_by("worker", "Stop");
+    me.sees_no("1 running");
+});
+
+#[test]
+fn a_mission_on_a_slow_machine_opens_when_it_comes() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.news_is_late();
+    me.press("api");
+    me.key("secondary-n");
+    me.types("Retry payments\nfake: first begun say ok; say Payments wait");
+    me.key("enter");
+    me.agent_makes("begun");
+    me.waits(13);
+    me.sees("The mission has started on Home");
+    me.news_comes();
+    me.sees("Payments wait");
 }

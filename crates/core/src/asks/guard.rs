@@ -61,17 +61,17 @@ impl Act {
     }
 }
 
-/// All that a yes would let happen, in one line.
-fn titles(dangers: &[Danger]) -> String {
-    let mut titles: Vec<&str> = vec![];
-    for danger in dangers {
-        if !titles.contains(&&*danger.title) {
-            titles.push(&danger.title);
+/// What the dangers say, in one line.
+fn joined(dangers: &[Danger], text: fn(&Danger) -> &str) -> String {
+    let mut texts: Vec<&str> = vec![];
+    for text in dangers.iter().map(text) {
+        if !texts.contains(&text) {
+            texts.push(text);
         }
     }
-    match titles.get(3..).map_or(0, <[_]>::len) {
-        0 => titles.join("; "),
-        more => format!("{}; and {more} more", titles[..3].join("; ")),
+    match texts.get(3..).map_or(0, <[_]>::len) {
+        0 => texts.join("; "),
+        more => format!("{}; and {more} more", texts[..3].join("; ")),
     }
 }
 
@@ -120,6 +120,7 @@ impl Guard {
             core: &self.core,
             made: &self.made,
             mark: &self.mark,
+            secrets: Default::default(),
             agent: Some(self.agent.load(Ordering::Relaxed)).filter(|pid| *pid != 0),
         }
     }
@@ -133,7 +134,16 @@ impl Guard {
         self.passed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The first danger of the call `id` that the owner has not allowed; blocks on git and the
+    /// Why the act may not be done at all; the owner is not asked.
+    pub fn refuses(&self, act: &Act) -> Option<String> {
+        let scene = self.scene();
+        let mut files = act.files.iter().filter(|_| act.writes);
+        let script = act.script.as_ref();
+        (script.and_then(|script| scene.refuses(script, &act.dir)))
+            .or_else(|| files.find_map(|file| scene.only_read(file)))
+    }
+
+    /// The dangers of the call `id` that the owner has not allowed, as one; blocks on git and the
     /// network.
     pub fn check(&self, id: &str, act: &Act) -> Option<Danger> {
         if self.passed().contains(id) {
@@ -156,7 +166,12 @@ impl Guard {
         }));
         let rules = Rules::read(&self.core.get_settings());
         dangers.retain(|d| rules.asks(d));
-        let title = titles(&dangers);
+        let title = joined(&dangers, |d| &d.title);
+        // One part that is never allowed for good speaks for the whole call.
+        if let Some(strict) = dangers.iter().position(|d| d.always.is_none()) {
+            dangers[strict].why = joined(&dangers, |d| &d.why);
+            dangers.swap(0, strict);
+        }
         Some(dangers.into_iter().next()?.title(title))
     }
 

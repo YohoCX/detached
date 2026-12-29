@@ -23,6 +23,7 @@ impl Page {
         trust: TrustSetting,
         edit: impl Fn(TrustSetting) -> SettingsEdit + 'static,
         remotes: Option<&[String]>,
+        cx: &Context<Self>,
     ) -> Setting {
         let id = |what| SharedString::from(format!("sharing.marks.{of}.{what}"));
         let none = remotes.is_some_and(<[_]>::is_empty);
@@ -32,7 +33,7 @@ impl Page {
         let scope = self.scope.clone();
         let pick = select(id("remote"), "Remote", names.collect::<Vec<_>>())
             .picked(at.map_or(Some(0), |at| at.map(|n| n + 1)))
-            .disabled(self.busy || remotes.is_empty())
+            .disabled(self.waits(cx) || remotes.is_empty())
             .on_pick(move |n: usize, _, cx| {
                 let remote = n.checked_sub(1).map(|n| remotes[n].clone());
                 let edit = edit(TrustSetting {
@@ -89,7 +90,7 @@ impl Page {
                         edit: DefaultEdit::Trust(trust),
                     },
                 };
-                self.own_remote((name, of), trust.value, edit, remotes)
+                self.own_remote((name, of), trust.value, edit, remotes, cx)
             })
             .take(if own { 1 } else { usize::MAX });
         let marks: Vec<_> = marks.collect();

@@ -65,10 +65,13 @@ pub struct Variable {
     /// Its value; never that of a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The value as it is written, whole and with its `{{names}}`; none for a secret or one too long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Where it is kept, in words.
     #[serde(default)]
     pub place: String,
-    /// The line of the mark that makes it.
+    /// The line of the mark that makes it, or of the file that sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<u32>,
 }
@@ -146,10 +149,13 @@ pub(super) fn variable(item: &Value, inside: impl Fn(&u32) -> bool) -> Option<Va
     let state = field(item, "state")?;
     let shown = matches!(state, VariableState::Value | VariableState::Made);
     let text = item.get("text").and_then(Value::as_str);
+    let source = item.get("source").and_then(Value::as_str);
+    let source = source.filter(|s| state == VariableState::Value && s.len() <= MAX_PART_BYTES);
     Some(Variable {
         name: Some(words(item, "name")).filter(|name| !name.trim().is_empty())?,
         state,
         text: text.filter(|_| shown).map(label),
+        source: source.map(Into::into),
         place: words(item, "place"),
         from: field(item, "from").filter(inside),
     })

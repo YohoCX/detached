@@ -6,6 +6,7 @@ use crate::accounts;
 use crate::git::checkout::checkout;
 use crate::git::pull::pull;
 use crate::git::testutil::Sandbox;
+use crate::git::worktree;
 use crate::state::Cancel;
 use crate::types::{AccountInput, CheckoutResult, CheckoutTarget, Provider};
 
@@ -73,6 +74,50 @@ fn switching_to_a_commit_that_adds_lfs_gets_the_token() {
     std::fs::remove_file(&log).ok();
     switch(&sb, &work, "lfs");
     assert!(seen(&log).contains("WB_TOKEN_0=s3cret"), "{}", seen(&log));
+}
+
+#[test]
+fn a_new_worktree_gets_the_token_when_its_branch_has_lfs() {
+    let sb = Sandbox::new();
+    let (work, _) = setup(&sb, "post-checkout");
+    let log = sb.path("filter-env");
+    let filter = format!(
+        "{{ env | grep '^WB_' >> '{}'; cat; }}",
+        crate::testutil::sh_path(&log)
+    );
+    for name in ["lfs", "other"] {
+        sb.git(
+            &work,
+            &["config", &format!("filter.{name}.smudge"), &filter],
+        );
+        sb.git(&work, &["switch", "-q", "-c", name, "main"]);
+        let attributes = format!("*.bin filter={name}\n");
+        sb.commit(&work, ".gitattributes", &attributes, "attributes");
+        sb.commit(&work, "a.bin", "big", "a file");
+    }
+    sb.git(&work, &["switch", "-q", "main"]);
+    let add = |branch| {
+        std::fs::write(&log, "").unwrap();
+        let path = sb.path(&format!("tree-{branch}"));
+        let target = worktree::Add {
+            repo: &work,
+            path: &path,
+            branch,
+            base: None,
+            recipe: &worktree::Recipe::default(),
+            existing: true,
+        };
+        let steps = worktree::Steps {
+            cancel: &Cancel::default(),
+            progress: &|_| {},
+            record: &|_| Ok(()),
+        };
+        worktree::add(&sb.state, target, &steps, &|_| Ok(()), None).unwrap();
+        assert_eq!(std::fs::read_to_string(path.join("a.bin")).unwrap(), "big");
+        seen(&log)
+    };
+    assert_eq!(add("other"), "");
+    assert!(add("lfs").contains("WB_TOKEN_0=s3cret"));
 }
 
 #[test]

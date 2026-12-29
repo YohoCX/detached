@@ -1,6 +1,11 @@
 //! Hides secrets' values in what a server answers as `⟦name⟧`, and puts them back for the person.
 
 use std::collections::BTreeMap;
+use std::iter;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+use serde_json::Value;
 
 use crate::base64;
 use crate::plugins::files::{PartKind, RunResult};
@@ -26,7 +31,12 @@ impl Redactor {
         let others = others.iter().filter(|(_, v)| long(v, MIN_UNSENT_LEN));
         let mut needles = Vec::new();
         for (name, value) in sent.chain(others) {
-            needles.extend(forms(value).into_iter().map(|form| (form, name.clone())));
+            // A value kept with its line end comes back without it.
+            let trimmed = value.trim();
+            let bare = (trimmed != value && long(trimmed, MIN_UNSENT_LEN)).then_some(trimmed);
+            for value in iter::once(value.as_str()).chain(bare) {
+                needles.extend(forms(value).into_iter().map(|form| (form, name.clone())));
+            }
         }
         Self::of(needles)
     }
@@ -88,6 +98,18 @@ impl Redactor {
         }
         out
     }
+}
+
+/// Puts the marks that stand outside of quotes, as for a number, into quotes with what is around
+/// them, so that JSON stays JSON.
+pub(super) fn quote_marks(json: &str) -> String {
+    static PARTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*"|[\w.+-]*(?:⟦[^⟧]*⟧[\w.+-]*)+"#).unwrap());
+    let quoted = PARTS.replace_all(json, |part: &Captures| match part[0].starts_with('"') {
+        true => part[0].to_owned(),
+        false => Value::from(&part[0]).to_string(),
+    });
+    quoted.into_owned()
 }
 
 /// The value itself and its Base64, alone or in the middle of a longer text.

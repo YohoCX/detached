@@ -39,7 +39,7 @@ pub(super) struct Run {
 pub(super) fn unwrap(words: &mut Vec<String>) -> Run {
     let mut run = Run::default();
     while let Some(first) = words.first() {
-        let name = first.rsplit('/').next().unwrap_or(first);
+        let name = super::name(first);
         let looks_up = name == "command" && words.get(1).is_some_and(|w| w == "-v" || w == "-V");
         let Some((runner, values)) = RUNNERS.iter().find(|(r, _)| *r == name && !looks_up) else {
             break;

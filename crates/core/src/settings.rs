@@ -20,6 +20,7 @@ pub mod repo_defaults;
 mod upgrade;
 mod work_limit;
 pub use keymap::{Keymap, TerminalKeys};
+pub use upgrade::MOVED;
 pub(crate) use upgrade::{move_chords, upgrade};
 pub use work_limit::WorkLimit;
 
@@ -88,6 +89,12 @@ pub const DEFAULT_TEXT_SIZE: i32 = 100;
 pub const MIN_TEXT_SIZE: i32 = 80;
 pub const MAX_TEXT_SIZE: i32 = 200;
 pub const TEXT_SIZE_STEP: i32 = 10;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Appearance {
+    text_size: Option<i64>,
+}
 
 fn text_size_percent(percent: i64) -> i32 {
     let percent = percent.clamp(MIN_TEXT_SIZE.into(), MAX_TEXT_SIZE.into()) as i32;
@@ -171,9 +178,8 @@ fn backup_bad(file: &Path) -> std::io::Result<PathBuf> {
 
 impl Settings {
     pub fn text_size(&self) -> i32 {
-        self.other
-            .get(APPEARANCE)
-            .and_then(|block| block["textSize"].as_i64())
+        self.block::<Appearance>(APPEARANCE)
+            .and_then(|block| block.text_size)
             .map_or(DEFAULT_TEXT_SIZE, text_size_percent)
     }
 
@@ -224,18 +230,19 @@ impl Settings {
         let mut names: Vec<_> = self.recovery.invalid.keys().map(String::as_str).collect();
         macro_rules! check {
             ($name:expr, $ty:ty) => {
-                if self.other.contains_key($name) && self.block::<$ty>($name).is_none() {
+                if self.invalid::<$ty>($name) {
                     names.push($name);
                 }
             };
         }
-        check!(APPEARANCE, serde_json::Map<String, Value>);
+        check!(APPEARANCE, Appearance);
         check!(adapters::BLOCK, adapters::Config);
         check!(crate::asks::BLOCK, crate::asks::Rules);
         check!(chat_settings::BLOCK, chat_settings::Preset);
         check!(marks::BLOCK, marks::Council);
         check!("panels", marks::Council);
         check!("files", files::TreeSettings);
+        check!(crate::forge::BLOCK, crate::forge::Settings);
         check!(crate::git::pull::BLOCK, crate::git::pull::Config);
         check!(crate::os::KeepAwake::BLOCK, crate::os::KeepAwake);
         check!(secrets::BLOCK, BTreeMap<String, Vec<String>>);
@@ -249,6 +256,11 @@ impl Settings {
         check!(remote_nat::BLOCK, remote_nat::NatMappings);
         check!(repo_defaults::BLOCK, repo_defaults::Block);
         names
+    }
+
+    /// Whether a saved block under `name` cannot be read as `T`.
+    pub fn invalid<T: DeserializeOwned>(&self, name: &str) -> bool {
+        self.other.contains_key(name) && self.block::<T>(name).is_none()
     }
 
     /// The block a module keeps under its own top-level key; None when absent or not a `T`.
@@ -514,9 +526,9 @@ impl AppState {
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
             if !w.excluded_repos.contains(&path) {
-                w.excluded_repos.push(path.clone());
+                w.excluded_repos.push(path);
             }
-            crate::knowledge::prune_excluded(s, &id, &path);
+            crate::knowledge::prune_excluded(s, &id);
             Ok(())
         })?;
         Ok(self.list_repos(&id))

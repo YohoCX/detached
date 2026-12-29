@@ -169,8 +169,8 @@ pub fn rule(pattern: &str) -> Result<Gitignore> {
     b.build().map_err(invalid)
 }
 
-/// Hides the file or folder named `name` in every repository.
-pub fn hide(state: &crate::state::AppState, name: &str) -> Result<()> {
+/// The pattern that fits `name` alone.
+pub fn literal_name(name: &str) -> String {
     let mut pattern = String::new();
     for c in name.chars() {
         if matches!(c, '\\' | '*' | '?' | '[' | ']' | '{' | '}' | ' ') {
@@ -178,7 +178,12 @@ pub fn hide(state: &crate::state::AppState, name: &str) -> Result<()> {
         }
         pattern.push(c);
     }
-    change_hidden(state, pattern, true)
+    pattern
+}
+
+/// Hides the file or folder named `name` in every repository.
+pub fn hide(state: &crate::state::AppState, name: &str) -> Result<()> {
+    change_hidden(state, literal_name(name), true)
 }
 
 pub fn change_hidden(state: &crate::state::AppState, pattern: String, add: bool) -> Result<()> {

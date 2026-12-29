@@ -25,6 +25,10 @@ fn antigravity_home(core: &AppState) -> Option<PathBuf> {
 }
 
 fn antigravity_log(home: &Path, id: &str) -> Option<PathBuf> {
+    let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !valid {
+        return None;
+    }
     let logs = home.join("brain").join(id).join(".system_generated/logs");
     ["transcript_full.jsonl", "transcript.jsonl"]
         .into_iter()

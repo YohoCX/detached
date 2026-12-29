@@ -104,16 +104,17 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
     let id = SharedString::from(format!("checks.allow.{}", row.repo));
     let allow = settings::let_agents_work(id, &row.repo, |cx| cx.refresh_windows(), cx);
     let allow = allow.filter(|_| !matches!(row.gate, Ok(Status::Passed)));
-    let own = match &row.gate {
-        Ok(Status::Failed(why)) => own.under(why.clone()),
+    let own = match (&row.gate, &row.barred) {
+        (Ok(Status::Failed(why)), _) => own.under(why.clone()),
         _ if allow.is_some() => own.under("Agents may not work here yet"),
+        (Ok(Status::Needed), Some(why)) => own.under(why.clone()),
         _ => own,
     };
     if let Some(allow) = allow {
         return Some(own.offers(allow));
     }
     let (facts, checkout) = (facts.clone(), row.checkout.clone());
-    Some(match row.can_check() {
+    Some(match can_run_check(row, cx) {
         true => own.action(icon_button("run", Icon::Refresh, "Run it").on_click(
             move |_, _, cx| {
                 let this = |row: &Row| row.checkout == checkout && row.can_check();
@@ -224,7 +225,9 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
             continue;
         }
         match &row.gate {
-            Ok(Status::Needed) if settings::agents_may_work(&row.repo, cx) => {
+            Ok(Status::Needed)
+                if row.barred.is_none() && settings::agents_may_work(&row.repo, cx) =>
+            {
                 out.not_run += 1;
                 out.can_run_all |= row.can_check();
             }

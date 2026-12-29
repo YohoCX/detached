@@ -591,17 +591,22 @@ pub fn open<'a>(
     }
 }
 
-pub fn resolve_source(
-    state: &AppState,
-    ws: Option<&str>,
-    selector: Option<&str>,
-) -> Result<TrackerInfo> {
+fn active_sources(state: &AppState, ws: Option<&str>) -> Result<Vec<TrackerInfo>> {
     let all = sources(state, ws);
     if all.is_empty() {
         return Err(Error::Other(
             "No issue tracker configured. Add a Jira account or enable a tracker plugin.".into(),
         ));
     }
+    Ok(all)
+}
+
+pub fn resolve_source(
+    state: &AppState,
+    ws: Option<&str>,
+    selector: Option<&str>,
+) -> Result<TrackerInfo> {
+    let all = active_sources(state, ws)?;
     match selector.map(str::trim).filter(|s| !s.is_empty()) {
         Some(want) => all
             .into_iter()
@@ -631,12 +636,7 @@ pub fn all_projects(
     state: &AppState,
     ws: Option<&str>,
 ) -> Result<Vec<(TrackerInfo, TrackerProject)>> {
-    let all = sources(state, ws);
-    if all.is_empty() {
-        return Err(Error::Other(
-            "No issue tracker configured. Add a Jira account or enable a tracker plugin.".into(),
-        ));
-    }
+    let all = active_sources(state, ws)?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut last_err = None;
@@ -675,33 +675,27 @@ pub fn get_issue(
                 source: src.clone(),
                 label: fallback_label(src),
             });
-        let detail = open(state, ws, src)?.issue(key)?;
-        return Ok((info, detail));
+        return Ok((info, open(state, ws, src)?.issue(key)?));
     }
-    let all = sources(state, ws);
-    if all.is_empty() {
-        return Err(Error::Other(
-            "No issue tracker configured. Add a Jira account or enable a tracker plugin.".into(),
-        ));
-    }
-    if let Some(prefix) = key.split('-').next()
-        && let Some(mapped) = project_sources(state, ws)
+    let mut all = active_sources(state, ws)?;
+    if all.len() > 1
+        && let Some(prefix) = key.split('-').next()
+        && let Some((_, mapped)) = project_sources(state, ws)
             .into_iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(prefix))
-            .map(|(_, s)| s)
-        && let Some(info) = all.iter().find(|i| i.source == mapped)
+        && let Some(idx) = all.iter().position(|i| i.source == mapped)
     {
-        let detail = open(state, ws, &info.source)?.issue(key)?;
-        return Ok((info.clone(), detail));
+        let first = all.remove(idx);
+        all.insert(0, first);
     }
-    let mut last_err = None;
+    let mut err = None;
     for info in all {
         match open(state, ws, &info.source).and_then(|p| p.issue(key)) {
             Ok(detail) => return Ok((info, detail)),
-            Err(e) => last_err = Some(e),
+            Err(e) => _ = err.get_or_insert(e),
         }
     }
-    Err(last_err.unwrap_or_else(|| Error::Other(format!("Issue {key} not found"))))
+    Err(err.unwrap_or_else(|| Error::Other(format!("Issue {key} not found"))))
 }
 
 pub fn source_for_key(
@@ -713,8 +707,7 @@ pub fn source_for_key(
     if selector.is_some_and(|s| !s.trim().is_empty()) {
         return resolve_source(state, ws, selector);
     }
-    let (info, _) = get_issue(state, ws, None, key)?;
-    Ok(info)
+    Ok(get_issue(state, ws, None, key)?.0)
 }
 
 pub fn source_for_project(
@@ -726,21 +719,25 @@ pub fn source_for_project(
     if selector.is_some_and(|s| !s.trim().is_empty()) {
         return resolve_source(state, ws, selector);
     }
-    let all = sources(state, ws);
-    if all.is_empty() {
-        return Err(Error::Other(
-            "No issue tracker configured. Add a Jira account or enable a tracker plugin.".into(),
-        ));
+    let all = active_sources(state, ws)?;
+    if let [only] = &all[..] {
+        return Ok(only.clone());
     }
-    if let Some(mapped) = project_sources(state, ws)
-        .into_iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(project))
-        .map(|(_, s)| s)
-        && let Some(info) = all.into_iter().find(|i| i.source == mapped)
-    {
-        return Ok(info);
+    let mut unread = String::new();
+    for info in &all {
+        match open(state, ws, &info.source).and_then(|p| p.projects()) {
+            Ok(list) if list.iter().any(|p| p.key.eq_ignore_ascii_case(project)) => {
+                return Ok(info.clone());
+            }
+            Ok(_) => {}
+            Err(e) => unread += &format!(" The projects of {} cannot be read: {e}", info.label),
+        }
     }
-    resolve_source(state, ws, None)
+    let names: Vec<_> = all.iter().map(|i| i.label.as_str()).collect();
+    Err(Error::Other(format!(
+        "Project {project} is in none of the trackers: {}.{unread}",
+        names.join(", ")
+    )))
 }
 
 fn fallback_label(source: &TrackerSource) -> String {

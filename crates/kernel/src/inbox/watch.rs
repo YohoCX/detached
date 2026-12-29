@@ -49,6 +49,17 @@ pub(crate) fn watch_in(
     defaults: Option<&[String]>,
     w: &mut WatchAct,
 ) -> Result<String> {
+    let modes = usize::from(w.process.is_some())
+        + usize::from(w.pipeline.is_some())
+        + usize::from(w.stop.is_some());
+    if modes > 1 {
+        return Err(Error::Other(
+            "Pass only one of `process`, `pipeline` or `stop`.".into(),
+        ));
+    }
+    if let Some(stop) = w.stop.as_deref() {
+        return stop_watch(cx, watcher, stop);
+    }
     let found = who
         .resolve_repo(scope, defaults, w.repo.as_deref(), cx)
         .map_err(Error::Other)?;
@@ -72,6 +83,36 @@ pub(crate) fn watch_in(
         Some(process) => watch_process(cx, n, watched, process),
         None => watch_pipeline(cx, n, watched),
     }
+}
+
+fn stop_watch(cx: &mut App, watcher: &str, raw: &str) -> Result<String> {
+    let id = raw
+        .parse::<u64>()
+        .map_err(|_| Error::Other(format!("No watch {raw}.")))?;
+    let removed = Messages::global(cx).update(cx, |m, cx| {
+        let pos = m
+            .local
+            .watches
+            .iter()
+            .position(|w| w.id == id && w.watcher == watcher)?;
+        let watch = m.local.watches.remove(pos);
+        m.watches.remove(&id);
+        cx.notify();
+        Some(watch)
+    });
+    let Some(watch) = removed else {
+        return Err(Error::Other(format!("No watch {raw}.")));
+    };
+    let kept = write(
+        cx,
+        move |saved| Ok(saved.watches.remove(&id).is_some()),
+        None,
+    );
+    save_in_background(cx, kept);
+    Ok(format!(
+        "Stopped watching {} in {}.",
+        watch.target, watch.repo
+    ))
 }
 
 /// Goes on with the watches of the run before; a process of it is gone.

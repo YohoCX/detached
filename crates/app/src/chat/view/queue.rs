@@ -7,8 +7,9 @@ use gpui_kit::{
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Task, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::ChatAction;
-use kernel::session::{self, QueueEdit, Submission};
+use kernel::calls::{ChatAction, WriteOutcome};
+use kernel::chat::Chat;
+use kernel::session::{self, QueueEdit};
 use kit::basis::{Icon, On, column, panel, row, small, tiny};
 use kit::controls::{AreaState, button, field, go_on, icon_button};
 use kit::input::{Enter, Escape, InputEvent};
@@ -16,15 +17,16 @@ use kit::patterns::{list_row, movable};
 use kit::tokens::{space, width};
 
 use super::ChatView;
+use super::composer::read_files;
 use super::outgoing::Outgoing;
 use crate::chat::connected;
+use crate::chat::state::Attached;
 
 pub(super) struct Editing {
     key: u64,
-    was: String,
-    files: Vec<String>,
+    was: session::Queued,
     /// Out of the queue until it is saved. A message of another machine stays in its queue.
-    pub(super) held: Option<Submission>,
+    here: bool,
     input: Entity<AreaState>,
     _typed: Subscription,
 }
@@ -54,13 +56,56 @@ fn files(chips: &[Chip]) -> String {
     }
 }
 
+/// Gives a message that its machine did not take to the box of `chat`, with the files kept here or
+/// there.
+fn to_box(
+    chat: Entity<Chat>,
+    text: String,
+    chips: Vec<Chip>,
+    sent: Option<Entity<Outgoing>>,
+    cx: &mut App,
+) {
+    let files = match sent {
+        // The message there may still wait, and needs its own.
+        Some(sent) => {
+            let files = sent.read(cx).draft.attached.iter();
+            let copy = |file: &Attached| Attached {
+                note: file.note.clone(),
+                ..Attached::restored(file.part.clone())
+            };
+            Task::ready(files.map(copy).collect())
+        }
+        None => read_files(&chat, chips, cx),
+    };
+    kernel::spawn(cx, async move |cx| {
+        let files = files.await;
+        cx.update(|cx| {
+            let (there, gone): (Vec<_>, Vec<_>) =
+                files.into_iter().partition(|file| file.note.is_none());
+            if !gone.is_empty() {
+                let names: Vec<_> = gone.iter().map(|file| file.part.chip().name).collect();
+                let names = names.join(", ");
+                kernel::activity::say(format!("Attach it again: {names}"), true, cx);
+            }
+            let parts = there.into_iter().map(|file| file.part).collect();
+            let prompt = Prompt {
+                text,
+                parts,
+                ..Prompt::default()
+            };
+            chat.update(cx, |chat, cx| chat.give_to_box(prompt, cx));
+        });
+    })
+    .detach();
+}
+
 impl ChatView {
-    fn change_queue(&self, key: u64, edit: QueueEdit, cx: &mut App) -> Task<bool> {
+    fn change_queue(&self, key: u64, edit: QueueEdit, cx: &mut App) -> Task<WriteOutcome<()>> {
         let Some(run) = self.session.read(cx).current() else {
-            return Task::ready(false);
+            return Task::ready(WriteOutcome::Refused(kernel::chat::gone()));
         };
         let entry = run.read(cx).entry_id().to_owned();
-        crate::chat::try_command(&self.session, ChatAction::Queue { entry, key, edit }, cx)
+        crate::chat::ask_command(&self.session, ChatAction::Queue { entry, key, edit }, cx)
     }
 
     fn edit_queued(
@@ -73,32 +118,60 @@ impl ChatView {
             return;
         };
         let here = !self.session.read(cx).is_mirror();
-        let held = self.session.update(cx, |c, cx| c.take_queued(key, cx));
-        if here && held.is_none() {
+        if here && !self.session.update(cx, |c, cx| c.take_queued(key, cx)) {
             return;
         }
-        let was = queued.text.clone();
+        let text = queued.text.clone();
         let input = cx.new(|cx| {
             AreaState::new(window, cx)
                 .auto_grow(1, 6)
-                .default_value(was.clone())
+                .default_value(text)
         });
         go_on(&input, window, cx);
         let typed = cx.subscribe(&input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let text = input.read(cx).value().to_string();
-                this.session.update(cx, |c, cx| c.keep_edit(text, cx));
+                this.session.update(cx, |c, cx| c.edit_text(text, cx));
             }
         });
         self.queue_edit = Some(Editing {
             key,
-            was,
-            files: queued.chips.iter().map(|chip| chip.name.clone()).collect(),
-            held,
+            was: queued.clone(),
+            here,
             input,
             _typed: typed,
         });
         cx.notify();
+    }
+
+    /// Closes the editor of a message that went to the box meanwhile.
+    pub(super) fn follow_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let edited = self.session.read(cx).editing(cx).map(|s| s.queue_key);
+        let gone = |edit: &mut Editing| edit.here && edited != Some(edit.key);
+        if self.queue_edit.take_if(gone).is_some() {
+            self.focus(window, cx);
+        }
+    }
+
+    fn put_back_edited(&self, text: String, cx: &mut App) {
+        self.session.update(cx, |chat, cx| {
+            chat.edit_text(text, cx);
+            chat.put_back_edited(cx);
+        });
+    }
+
+    /// Saves a change when its page goes.
+    pub(super) fn leave_edited(&mut self, cx: &mut App) {
+        let Some(edit) = self.queue_edit.take() else {
+            return;
+        };
+        let text = edit.input.read(cx).value().trim().to_owned();
+        let changed = text != edit.was.text && !(text.is_empty() && edit.was.chips.is_empty());
+        if edit.here {
+            self.put_back_edited(if changed { text } else { edit.was.text }, cx);
+        } else if changed {
+            self.rewrite(edit.key, &edit.was, text, true, cx).detach();
+        }
     }
 
     fn finish_queued(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -106,9 +179,9 @@ impl ChatView {
             return;
         };
         let chat = self.session.read(cx);
-        let there = match edit.held {
-            Some(_) => chat.can_requeue(cx),
-            None => !save || connected(chat, cx),
+        let there = match edit.here {
+            true => chat.can_requeue(cx),
+            false => !save || connected(chat, cx),
         };
         if !there {
             return kernel::activity::say(
@@ -118,67 +191,100 @@ impl ChatView {
             );
         }
         let text = edit.input.read(cx).value().trim().to_owned();
-        if save && text.is_empty() && edit.files.is_empty() {
+        if save && text.is_empty() && edit.was.chips.is_empty() {
             return kernel::activity::say("Write a prompt or attach a file.", true, cx);
         }
-        let Some(edit) = self.queue_edit.take() else {
-            return;
-        };
-        match edit.held {
-            Some(mut held) => {
-                if save {
-                    held.prompt.text = text;
+        if !edit.here && save && text != edit.was.text {
+            let key = edit.key;
+            let done = self.rewrite(key, &edit.was, text, false, cx);
+            // Without an answer it stays open, as nobody knows what the message says.
+            return crate::spawn_entity_in(window, cx, async move |this, cx| {
+                if done.await {
+                    _ = this.update_in(cx, |this, window, cx| this.close_editor(key, window, cx));
                 }
-                self.session.update(cx, |chat, cx| chat.requeue(held, cx));
-            }
-            None if save && text != edit.was => self.rewrite(edit.key, edit.was, text, window, cx),
-            None => {}
+            })
+            .detach();
         }
-        self.focus(window, cx);
-        cx.notify();
+        let key = edit.key;
+        if edit.here {
+            self.put_back_edited(if save { text } else { edit.was.text.clone() }, cx);
+        }
+        self.close_editor(key, window, cx);
+    }
+
+    fn close_editor(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_edit.take_if(|edit| edit.key == key).is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
     }
 
     /// Gives a message on another machine its new text. One that the agent has already comes to the
-    /// box.
+    /// box, and without an answer the words of an editor that `leaves` do too. False when they stay in
+    /// the editor.
     fn rewrite(
-        &mut self,
+        &self,
         key: u64,
-        was: String,
+        was: &session::Queued,
         text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+        leaves: bool,
+        cx: &mut App,
+    ) -> Task<bool> {
+        let sent = self.waiting_there(was, cx);
+        let sent = sent.map(|at| self.outgoing[at].clone());
+        let (chat, chips) = (self.session.clone(), was.chips.clone());
         let done = self.change_queue(key, QueueEdit::Text(text.clone()), cx);
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        kernel::spawn_or(
+            cx,
+            || false,
+            async move |cx| {
+                let done = done.await;
+                cx.update(|cx| match done {
+                    WriteOutcome::Confirmed(()) => {
+                        if let Some(sent) = sent {
+                            sent.update(cx, |sent, cx| sent.rewrite(text, cx));
+                        }
+                        true
+                    }
+                    WriteOutcome::Unknown if !leaves => false,
+                    _ => {
+                        to_box(chat, text, chips, sent, cx);
+                        true
+                    }
+                })
+            },
+        )
+    }
+
+    fn remove_queued(&mut self, key: u64, queued: &session::Queued, cx: &mut Context<Self>) {
+        let sent = self.waiting_there(queued, cx);
+        let sent = sent.map(|at| self.outgoing.remove(at));
+        if let Some(sent) = &sent {
+            // Its copies go with its row, so a row that comes back writes them again.
+            sent.update(cx, |sent, _| sent.forget_copies());
+        }
+        let removed = Removed {
+            key,
+            message: queued.clone(),
+            sent,
+        };
+        let done = self.change_queue(key, QueueEdit::Remove, cx);
+        kernel::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
-            _ = this.update_in(cx, |this, window, cx| match done {
-                true => this.rewrite_outgoing(&was, text, cx),
-                false => this.put_back(Prompt::from(text), window, cx),
+            _ = this.update(cx, |this, cx| match done {
+                WriteOutcome::Confirmed(()) => this.show_removed(removed, cx),
+                _ => this.outgoing.extend(removed.sent),
             });
         })
         .detach();
     }
 
-    fn remove_queued(&mut self, key: u64, queued: &session::Queued, cx: &mut Context<Self>) {
-        let sent = self.waiting_there(&queued.text, cx);
-        let removed = Removed {
-            key,
-            message: queued.clone(),
-            sent: sent.map(|at| self.outgoing.remove(at)),
-        };
-        let done = self.change_queue(key, QueueEdit::Remove, cx);
+    /// Offers for a while to bring the message back.
+    fn show_removed(&mut self, removed: Removed, cx: &mut Context<Self>) {
+        let key = removed.key;
+        self.queue_removed.push(removed);
+        cx.notify();
         kernel::spawn_entity(cx, async move |this, cx| {
-            let done = done.await;
-            _ = this.update(cx, |this, cx| {
-                match done {
-                    true => this.queue_removed.push(removed),
-                    false => this.outgoing.extend(removed.sent),
-                }
-                cx.notify();
-            });
-            if !done {
-                return;
-            }
             cx.background_executor()
                 .timer(Duration::from_secs(10))
                 .await;
@@ -191,24 +297,25 @@ impl ChatView {
     }
 
     /// Brings a removed message back to the queue, or to the box when that is no longer there.
-    fn undo_queued(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn undo_queued(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(at) = self.queue_removed.iter().position(|row| row.key == key) else {
             return;
         };
         let removed = self.queue_removed.remove(at);
         let done = self.change_queue(key, QueueEdit::Restore, cx);
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        let chat = self.session.clone();
+        kernel::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
-            _ = this.update_in(cx, |this, window, cx| match done {
-                true => this.outgoing.extend(removed.sent),
-                false => {
-                    let mut prompt = Prompt::from(removed.message.text);
-                    if let Some(sent) = removed.sent {
-                        let files = &sent.read(cx).draft.attached;
-                        prompt.parts = files.iter().map(|file| file.part.clone()).collect();
-                    }
-                    this.put_back(prompt, window, cx);
-                }
+            if let WriteOutcome::Refused(_) = done {
+                let Removed { message, sent, .. } = removed;
+                return cx.update(|cx| match chat.read(cx).is_mirror() {
+                    true => to_box(chat, message.text, message.chips, sent, cx),
+                    false => chat.update(cx, |chat, cx| chat.removed_to_box(key, cx)),
+                });
+            }
+            _ = this.update(cx, |this, cx| match done {
+                WriteOutcome::Confirmed(()) => this.outgoing.extend(removed.sent),
+                _ => this.show_removed(removed, cx),
             });
         })
         .detach();
@@ -224,9 +331,9 @@ impl ChatView {
             return None;
         }
         let editing = self.queue_edit.as_ref().map(|edit| {
-            let at = match &edit.held {
-                Some(held) => {
-                    let after = run.queue.iter().position(|s| s.place > held.place);
+            let at = match &run.editing {
+                Some(edited) => {
+                    let after = run.queue.iter().position(|s| s.place > edited.place);
                     after.unwrap_or(queue.len())
                 }
                 None => {
@@ -308,7 +415,7 @@ impl ChatView {
         }));
         // The one that is edited is out of the queue here, but not on another machine.
         let to = match &self.queue_edit {
-            Some(Editing { held: None, .. }) => number - 1,
+            Some(Editing { here: false, .. }) => number - 1,
             _ => i,
         };
         let to_here = cx.listener(move |this, Queued(key): &Queued, _, cx| {
@@ -319,7 +426,7 @@ impl ChatView {
     }
 
     fn queue_editor(&self, at: usize, edit: &Editing, cx: &Context<Self>) -> AnyElement {
-        let files = &edit.files;
+        let files: Vec<_> = edit.was.chips.iter().map(|c| c.name.as_str()).collect();
         let save = button("chat.queue.save", "Save")
             .on_click(cx.listener(|this, _, window, cx| this.finish_queued(true, window, cx)));
         let cancel = button("chat.queue.cancel", "Cancel")
@@ -390,9 +497,10 @@ impl ChatView {
                         .min_w_0()
                         .child(small(format!("Removed: {title}"))),
                 )
-                .child(button(("chat.queue.undo", key as usize), "Undo").on_click(
-                    cx.listener(move |this, _, window, cx| this.undo_queued(key, window, cx)),
-                ))
+                .child(
+                    button(("chat.queue.undo", key as usize), "Undo")
+                        .on_click(cx.listener(move |this, _, _, cx| this.undo_queued(key, cx))),
+                )
         });
         Some(
             column()
