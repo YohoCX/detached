@@ -29,7 +29,7 @@ use kit::tokens::{height, space, width};
 
 use super::repository::locate;
 use super::status::listing_note;
-use super::sync::{Kind as Sync, families, pull_button, sync_repos_in};
+use super::sync::{Bulk, Kind as Sync, families, pull_button, sync_repos_in};
 use super::{State, take_off};
 use crate::pages::{self, PageSpec, Place};
 use crate::settings;
@@ -675,13 +675,14 @@ impl Repositories {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let targets = families(w, w.repos());
-        let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
-        let fetching = running.filter(|b| b.kind == Sync::Fetch);
+        let state = State::global(cx);
+        let running = state.read(cx).sync.get(scope.id()).map(Bulk::progress);
+        let fetching = running.filter(|(kind, _, _)| *kind == Sync::Fetch);
 
         let fetch = button(
             "fetch-all",
             match fetching {
-                Some(b) => format!("Fetching {} of {}", b.done, b.total),
+                Some((_, done, total)) => format!("Fetching {done} of {total}"),
                 None => "Fetch".into(),
             },
         )

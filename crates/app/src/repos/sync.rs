@@ -1,9 +1,11 @@
 //! Fetch, pull and prune, with per-repository outcomes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::Ordering;
 
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::error_summary;
+use detached_core::state::Cancel;
 use detached_core::types::{PullResult, RepoInfo};
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::{
@@ -11,8 +13,8 @@ use gpui_kit::{
     Task, Window, div, prelude::FluentBuilder,
 };
 
-use super::State;
-use kernel::activity::{Activity, Level, Notice};
+use super::{GlobalState, State};
+use kernel::activity::{Activity, Level, Notice, Op};
 use kernel::calls::{Scope, ScopeId, SyncOp};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, row};
@@ -24,6 +26,16 @@ pub enum Kind {
     Fetch,
     Pull,
     Prune,
+}
+
+impl Kind {
+    fn op(self) -> SyncOp {
+        match self {
+            Self::Fetch => SyncOp::Fetch,
+            Self::Pull => SyncOp::Pull,
+            Self::Prune => SyncOp::Prune,
+        }
+    }
 }
 
 /// One checkout per repository family, preferring main repositories over linked worktrees.
@@ -99,14 +111,19 @@ fn outcome(r: CoreResult<Option<PullResult>>) -> Option<Outcome> {
 /// Syncs every repo, four at a time; `on_done` gets each outcome as its repo finishes.
 async fn sync_all<F: Future<Output = CoreResult<Option<PullResult>>>>(
     repos: Vec<String>,
+    cancel: &Cancel,
     run: impl Fn(String) -> F,
     on_done: impl Fn(&str, Option<&Outcome>),
 ) -> Vec<(String, Option<Outcome>)> {
     let on_done = &on_done;
     pool(repos, 4, |repo| {
-        let done = run(repo.clone());
+        let done = (!cancel.load(Ordering::SeqCst)).then(|| run(repo.clone()));
         async move {
-            let o = outcome(done.await);
+            let r = match done {
+                Some(done) => done.await,
+                None => Err(Error::Cancelled),
+            };
+            let o = outcome(r);
             on_done(&repo, o.as_ref());
             (repo, o)
         }
@@ -120,12 +137,7 @@ fn run(
     repo: String,
     cx: &mut App,
 ) -> Task<CoreResult<Option<PullResult>>> {
-    let op = match kind {
-        Kind::Fetch => SyncOp::Fetch,
-        Kind::Pull => SyncOp::Pull,
-        Kind::Prune => SyncOp::Prune,
-    };
-    scope.sync(cx, repo, op)
+    scope.sync(cx, repo, kind.op())
 }
 
 fn failure(operation: &str, name: &str, error: String, cx: &mut App) {
@@ -207,12 +219,7 @@ fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
                 }
                 kernel::activity::say(format!("{name}: {}", o.text), false, cx);
             } else {
-                let operation = match kind {
-                    Kind::Fetch => "Fetch",
-                    Kind::Pull => "Pull",
-                    Kind::Prune => "Prune",
-                };
-                failure(operation, &name, o.text, cx);
+                failure(kind.op().label(), &name, o.text, cx);
             }
         });
     })
@@ -226,6 +233,49 @@ pub fn sync_repos(kind: Kind, cx: &mut App) {
         Kind::Fetch | Kind::Prune => families(w, w.session_repos()),
     };
     sync_repos_in(w.scope().clone(), kind, repos, cx);
+}
+
+/// Stops the bulk sync that `op` belongs to; returns false when `op` is a single operation.
+pub(crate) fn stop_sync(scope: &Scope, op: &Op, cx: &mut App) -> bool {
+    let Some(state) = cx.try_global::<GlobalState>().map(|g| g.0.clone()) else {
+        return false;
+    };
+    let belongs = state.read(cx).sync.get(scope.id()).is_some_and(|bulk| {
+        let owns = op.label == bulk.kind.op().label() && bulk.repos.contains(&op.repo);
+        if owns {
+            bulk.cancel.store(true, Ordering::SeqCst);
+        }
+        owns
+    });
+    if belongs {
+        cancel_matching(scope, cx);
+    }
+    belongs
+}
+
+fn cancel_matching(scope: &Scope, cx: &mut App) {
+    let Some(state) = cx.try_global::<GlobalState>().map(|g| g.0.clone()) else {
+        return;
+    };
+    let ids: Vec<u64> = state.update(cx, |s, cx| {
+        let Some(bulk) = s.sync.get_mut(scope.id()) else {
+            return vec![];
+        };
+        if !bulk.cancel.load(Ordering::SeqCst) {
+            return vec![];
+        }
+        let label = bulk.kind.op().label();
+        Activity::global(cx)
+            .read(cx)
+            .ops_in(scope.id())
+            .filter(|op| op.label == label && bulk.repos.contains(&op.repo))
+            .map(|op| op.id)
+            .filter(|id| bulk.stopped.insert(*id))
+            .collect()
+    });
+    for id in ids {
+        Activity::cancel_in(scope, id, cx);
+    }
 }
 
 pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &mut App) {
@@ -242,6 +292,8 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
         return kernel::activity::say(what, false, cx);
     }
     let total = repos.len();
+    let cancel = Cancel::default();
+    let repo_set: HashSet<String> = repos.iter().cloned().collect();
     if scope.id().is_local() {
         kernel::autofetch::set_manual_batch(true, cx);
     }
@@ -252,9 +304,16 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
                 kind,
                 done: 0,
                 total,
+                cancel: cancel.clone(),
+                repos: repo_set,
+                stopped: HashSet::new(),
             },
         );
         cx.notify();
+    });
+    let watch_scope = scope.clone();
+    let watch = cx.observe(&Activity::global(cx), move |_, cx| {
+        cancel_matching(&watch_scope, cx);
     });
     kernel::spawn(cx, async move |cx| {
         let cx = &*cx;
@@ -269,7 +328,8 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
             })
         };
         let run_repo = |repo: String| cx.update(|cx| run(&scope, kind, repo, cx));
-        let results = sync_all(repos, run_repo, on_done).await;
+        let results = sync_all(repos, &cancel, run_repo, on_done).await;
+        drop(watch);
         cx.update(|cx| {
             let local_running = state.update(cx, |s, cx| {
                 s.sync.remove(scope.id());
@@ -331,11 +391,20 @@ pub(super) fn prune_repos_in(scope: Scope, repos: Vec<String>, cx: &mut App) {
     sync_repos_in(scope, Kind::Prune, repos, cx);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Bulk {
     pub kind: Kind,
     pub done: usize,
     pub total: usize,
+    cancel: Cancel,
+    repos: HashSet<String>,
+    stopped: HashSet<u64>,
+}
+
+impl Bulk {
+    pub(super) fn progress(&self) -> (Kind, usize, usize) {
+        (self.kind, self.done, self.total)
+    }
 }
 
 /// Sync buttons for the current session.
@@ -359,10 +428,11 @@ pub(super) fn pull_button(
     cx: &mut App,
 ) -> Button {
     let scope = Workspace::get(cx).scope().clone();
-    let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
-    let pulling = running.filter(|b| b.kind == Kind::Pull);
+    let state = State::global(cx);
+    let running = state.read(cx).sync.get(scope.id()).map(Bulk::progress);
+    let pulling = running.filter(|(kind, _, _)| *kind == Kind::Pull);
     let label = match pulling {
-        Some(b) => format!("Pulling {} of {}", b.done, b.total),
+        Some((_, done, total)) => format!("Pulling {done} of {total}"),
         None => word.into(),
     };
     let count = behind.len();
@@ -389,7 +459,7 @@ impl Render for SyncButtons {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = State::global(cx);
         let w = Workspace::get(cx);
-        let bulk = state.read(cx).sync.get(w.scope().id()).copied();
+        let bulk = state.read(cx).sync.get(w.scope().id()).map(Bulk::progress);
         let count = w.session_repos().len();
         if count == 0 {
             return div().into_any_element();
@@ -397,13 +467,13 @@ impl Render for SyncButtons {
         let target = w.session_name().to_owned();
         let repos = kit::fmt::count(count, "repository", "repositories");
         let button = |kind, id: &'static str, icon: Icon, verb: &str| {
-            let progress = bulk.filter(|b| b.kind == kind);
+            let progress = bulk.filter(|(k, _, _)| *k == kind);
             let title = match progress {
-                Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total),
+                Some((_, done, total)) => format!("{verb}: {done} of {total} repositories"),
                 None => format!("{verb} {repos} in {target}"),
             };
             let label = match progress {
-                Some(b) => format!("{}/{}", b.done, b.total),
+                Some((_, done, total)) => format!("{done}/{total}"),
                 None => verb.into(),
             };
             icon_button(id, icon, label)
@@ -491,6 +561,7 @@ mod tests {
             .to_vec();
         let out = block_on(sync_all(
             repos,
+            &Cancel::default(),
             |repo| {
                 let (active, peak) = (&active, &peak);
                 let r = result_of(&repo);
@@ -527,11 +598,34 @@ mod tests {
     #[test]
     fn a_fetch_is_reported_as_fetched() {
         let fetch = |_| async { Ok(None) };
-        let out = block_on(sync_all(vec!["a".into()], fetch, |_, _| {}));
+        let cancel = Cancel::default();
+        let out = block_on(sync_all(vec!["a".into()], &cancel, fetch, |_, _| {}));
         let fetched = Some(Outcome {
             ok: true,
             text: "Fetched".into(),
         });
         assert_eq!(out, [("a".to_string(), fetched)]);
+    }
+
+    #[test]
+    fn cancelling_sync_all_starts_no_further_repos() {
+        let cancel = Cancel::default();
+        let started = RefCell::new(Vec::new());
+        let repos: Vec<String> = (1..=8).map(|i| format!("r{i}")).collect();
+        let out = block_on(sync_all(
+            repos,
+            &cancel,
+            |repo| {
+                started.borrow_mut().push(repo);
+                async {
+                    tick().await;
+                    Err(Error::Cancelled)
+                }
+            },
+            |_, _| cancel.store(true, Ordering::SeqCst),
+        ));
+        assert_eq!(*started.borrow(), ["r1", "r2", "r3", "r4"]);
+        assert_eq!(out.len(), 8);
+        assert!(out.iter().all(|(_, o)| o.is_none()));
     }
 }

@@ -60,24 +60,34 @@ pub(super) struct Last {
 }
 
 impl Last {
-    fn of(state: RunState, title: &str) -> Self {
+    fn of(state: RunState, title: &str, environment: Option<&str>) -> Self {
         let (tone, word) = match state {
             RunState::Good => (Tone::Good, "Good"),
             RunState::Warns => (Tone::Waits, "Warning"),
             RunState::Bad => (Tone::Bad, "Failed"),
         };
         let title = if title.is_empty() { word } else { title };
+        let title = match environment.filter(|env| !env.is_empty()) {
+            Some(env) => format!("{title} in {env}"),
+            None => title.to_owned(),
+        };
         Self {
             tone,
             word,
-            title: title.to_owned().into(),
+            title: title.into(),
         }
     }
 }
 
+struct Kept {
+    mark: MarkId,
+    environment: Option<String>,
+    result: Rc<RunResult>,
+}
+
 /// The last one is the latest.
 #[derive(Default)]
-struct Results(HashMap<FileKey, Vec<(MarkId, Rc<RunResult>)>>);
+struct Results(HashMap<FileKey, Vec<Kept>>);
 
 impl Global for Results {}
 
@@ -122,6 +132,7 @@ enum Now {
     /// Another one may be shown meanwhile.
     Runs {
         mark: Option<MarkId>,
+        environment: Option<String>,
         waiting: Option<String>,
     },
     Failed(SharedString),
@@ -130,6 +141,7 @@ enum Now {
 struct Shown {
     state: RunState,
     title: SharedString,
+    environment: Option<String>,
     parts: Vec<ShownPart>,
 }
 
@@ -150,11 +162,13 @@ enum View {
 }
 
 impl Shown {
-    fn of(result: &RunResult) -> Self {
+    fn of(kept: &Kept) -> Self {
+        let result = &kept.result;
         let parts = result.parts.iter().enumerate();
         Self {
             state: result.state,
             title: result.title.clone().into(),
+            environment: kept.environment.clone(),
             parts: parts
                 .map(|(ix, part)| ShownPart {
                     title: match part.title.as_str() {
@@ -219,15 +233,21 @@ impl ResultPane {
         self.file = Some(file);
         self.stopped.clear();
         self.now = Now::Still;
-        let latest = self.results(cx).last().map(|(mark, _)| mark.clone());
+        let latest = self.results(cx).last().map(|kept| kept.mark.clone());
         self.show(latest, cx);
         self.shown.is_some()
     }
 
-    pub(super) fn start(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
+    pub(super) fn start(
+        &mut self,
+        mark: Option<MarkId>,
+        environment: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let follows = !matches!(self.now, Now::Runs { .. }) || self.runs_here();
         self.now = Now::Runs {
             mark: mark.clone(),
+            environment,
             waiting: None,
         };
         self.stopped.retain(|m| Some(m) != mark.as_ref());
@@ -255,14 +275,20 @@ impl ResultPane {
         if let (
             Some(file),
             Now::Runs {
-                mark: Some(mark), ..
+                mark: Some(mark),
+                environment,
+                ..
             },
         ) = (&self.file, &self.now)
         {
             let all = &mut cx.default_global::<Results>().0;
             let all = all.entry(file.clone()).or_default();
-            all.retain(|(other, _)| other != mark);
-            all.push((mark.clone(), Rc::new(result)));
+            all.retain(|other| other.mark != *mark);
+            all.push(Kept {
+                mark: mark.clone(),
+                environment: environment.clone(),
+                result: Rc::new(result),
+            });
         }
         if self.runs_here() {
             self.show(self.mark.clone(), cx);
@@ -287,7 +313,7 @@ impl ResultPane {
         }
     }
 
-    fn results<'a>(&self, cx: &'a App) -> &'a [(MarkId, Rc<RunResult>)] {
+    fn results<'a>(&self, cx: &'a App) -> &'a [Kept] {
         let all = cx.try_global::<Results>();
         all.zip(self.file.as_ref())
             .and_then(|(all, file)| all.0.get(file))
@@ -297,8 +323,11 @@ impl ResultPane {
     /// The last result of each of `marks` that ran, by its line.
     pub(super) fn last(&self, marks: &[Mark], cx: &App) -> HashMap<u32, Last> {
         let ran = self.results(cx).iter();
-        ran.filter_map(|(mark, result)| {
-            Some((mark.line(marks)?, Last::of(result.state, &result.title)))
+        ran.filter_map(|kept| {
+            let line = kept.mark.line(marks)?;
+            let env = kept.environment.as_deref();
+            let last = Last::of(kept.result.state, &kept.result.title, env);
+            Some((line, last))
         })
         .collect()
     }
@@ -312,8 +341,8 @@ impl ResultPane {
 
     fn show(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
         let mut results = self.results(cx).iter();
-        let result = results.find(|(other, _)| Some(other) == mark.as_ref());
-        self.shown = result.map(|(_, result)| Shown::of(result));
+        let kept = results.find(|other| Some(&other.mark) == mark.as_ref());
+        self.shown = kept.map(Shown::of);
         if mark.as_ref().is_some_and(|m| self.stopped.contains(m)) {
             self.shown = None;
         }
@@ -329,7 +358,7 @@ impl ResultPane {
             _ => None,
         };
         let (title, state) = self.state(cx);
-        let mut marks: Vec<_> = self.results(cx).iter().map(|(m, _)| m.clone()).collect();
+        let mut marks: Vec<_> = self.results(cx).iter().map(|k| k.mark.clone()).collect();
         for mark in self.stopped.iter().chain(running).chain(&self.mark) {
             if !marks.contains(mark) {
                 marks.push(mark.clone());
@@ -403,7 +432,7 @@ impl ResultPane {
             }
             (_, None) => ("Result".into(), div().into_any_element()),
             (_, Some(shown)) => {
-                let last = Last::of(shown.state, &shown.title);
+                let last = Last::of(shown.state, &shown.title, shown.environment.as_deref());
                 done(last.title, last.tone, last.word)
             }
         }
@@ -569,6 +598,15 @@ mod tests {
         assert_eq!(MarkId::at(&before, 2), None);
     }
 
+    #[test]
+    fn last_includes_the_environment_when_present() {
+        let title = |t, e| Last::of(RunState::Good, t, e).title;
+        assert_eq!(title("200 OK", Some("dev")), "200 OK in dev");
+        assert_eq!(title("", Some("dev")), "Good in dev");
+        assert_eq!(title("200 OK", None), "200 OK");
+        assert_eq!(title("200 OK", Some("")), "200 OK");
+    }
+
     #[gpui_kit::test]
     fn table_result_cells_show_their_full_text_in_a_tip(cx: &mut gpui_kit::TestAppContext) {
         use std::time::Duration;
@@ -593,7 +631,7 @@ mod tests {
                     nth: 0,
                 };
                 pane.open(key, cx);
-                pane.start(Some(mark), cx);
+                pane.start(Some(mark), None, cx);
                 pane.finish(
                     Ok(RunResult {
                         title: "503".into(),
