@@ -56,7 +56,8 @@ impl Page {
         let repo = &self.repo;
         let saved = Settings::in_scope(cx, self.scope.id());
         let holds = |w: &&detached_core::settings::Workspace| {
-            let inside = (w.folders.iter()).any(|f| std::path::Path::new(repo).starts_with(f));
+            let inside =
+                (w.folders.iter()).any(|f| detached_core::any_path::inside(repo, f).is_some());
             inside && !w.excluded_repos.contains(repo)
         };
         let found: Vec<_> = (saved.into_iter())

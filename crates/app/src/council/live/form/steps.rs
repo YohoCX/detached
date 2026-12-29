@@ -242,6 +242,7 @@ impl Form {
             Some(Ok(p)) if p.trust.trusted && !p.accepted && !p.items.is_empty() => {
                 Some("Accept its agent settings first".into())
             }
+            Some(Ok(_)) if !self.checked => Some("Checking…".into()),
             Some(Ok(_)) => self.budget_of(cx).err(),
         };
         button("council.form.start", "Start")
@@ -262,14 +263,20 @@ impl Form {
         self.busy = true;
         let handle = window.window_handle();
         kernel::spawn_entity(cx, async move |this, cx| {
-            if let Err(e) = started.await {
-                return crate::tell(&this, cx, e.to_string(), |f, why, cx| {
-                    (f.busy, f.preview) = (false, Some(Err(why.to_owned())));
-                    cx.notify();
-                    window::in_sight(cx.entity_id(), cx)
-                });
-            }
-            _ = this.update(cx, |f, _| (f.busy, f.typed) = (false, false));
+            let run = match started.await {
+                Ok(run) => run,
+                Err(e) => {
+                    return crate::tell(&this, cx, e.to_string(), |f, why, cx| {
+                        (f.busy, f.preview) = (false, Some(Err(why.to_owned())));
+                        cx.notify();
+                        window::in_sight(cx.entity_id(), cx)
+                    });
+                }
+            };
+            _ = this.update(cx, |f, cx| {
+                f.busy = false;
+                f.follow(run, cx);
+            });
             _ = handle.update(cx, |_, window, cx| {
                 window::sink_it(this.entity_id(), window, cx)
             });

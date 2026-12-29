@@ -6,7 +6,7 @@ mod opened;
 mod pane;
 mod turn;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui_kit::base::{
     ElementExt, TestSupportExt,
@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
-use kernel::own::{Own, set_own, take_own};
+use kernel::own::{Own, set_own};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::ui_state;
@@ -49,8 +49,6 @@ pub(super) const NAME: &str = "changes";
 
 const LIST_HIDDEN: &str = "changes.list.hidden";
 const LIST_WIDTH: &str = "size.changes.tree";
-/// From this width of its own a diff has two sides.
-const SPLIT: Pixels = px(800.);
 /// Letters of the first choice, with a branch in it, that three words side by side have room for.
 const SEGMENT_MOST: usize = 22;
 
@@ -67,7 +65,7 @@ pub(super) fn register(cx: &mut App) {
             (n > 0).then_some(Badge::Count(n))
         }),
         view: |window, cx| cx.new(|cx| Changes::new(window, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(|view, cx| {
             let view = view.clone().downcast::<Changes>().ok()?;
             Some(view.read(cx).picked.as_ref()?.repo.clone())
@@ -148,6 +146,10 @@ struct Changes {
     from: From,
     /// Whose files these are.
     of: String,
+    /// The mission in whose panel it stands: every open one has such a view.
+    at: String,
+    /// The tabs of the other missions.
+    kept: HashMap<String, opened::Tabs>,
     repos: Vec<RepoChanges>,
     /// The one repository shown.
     only: Option<String>,
@@ -171,6 +173,11 @@ struct Changes {
 
 fn follow(this: &mut Changes, cx: &mut Context<Changes>) {
     this.follow(cx);
+}
+
+fn mission_key(cx: &App) -> String {
+    let w = Workspace::get(cx);
+    w.scope().id().ui_key("changes", &[w.session_id()])
 }
 
 fn place(file: &ChangedFile) -> String {
@@ -203,6 +210,8 @@ impl Changes {
         Self {
             from: From::Base,
             of: String::new(),
+            at: mission_key(cx),
+            kept: HashMap::new(),
             repos: Vec::new(),
             only: None,
             fixed: false,
@@ -229,21 +238,16 @@ impl Changes {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        let of = w.scope().id().ui_key("changes", &[w.session_id()]);
+        let of = mission_key(cx);
         if self.of != of {
-            self.of = of;
+            let picked = self.change_tabs(of);
             self.anew = true;
             self.repos.clear();
             self.only = self.only.take().filter(|_| self.fixed);
-            self.pick(None, cx);
+            self.pick(picked, cx);
         }
-        let listed: Vec<_> = (Workspace::get(cx).session_checkouts())
-            .filter(|r| !self.fixed || self.only.as_ref() == Some(&r.path))
-            .map(|r| (r.path.clone(), r.name.clone()))
-            .collect();
         let mut old = std::mem::take(&mut self.repos);
-        for (path, name) in listed {
+        for (path, name) in self.listed(cx) {
             let mut repo = match old.iter().position(|r| r.path == path) {
                 Some(at) => RepoChanges {
                     name,
@@ -270,39 +274,6 @@ impl Changes {
         }
         self.count_seen(cx);
         cx.notify();
-    }
-
-    /// Takes what another view asked for.
-    fn take(&mut self, cx: &mut Context<Self>) {
-        let Some(want) = take_own::<Want>(cx) else {
-            return;
-        };
-        self.anew = true;
-        let doc = match want {
-            Want::All => {
-                self.only = None;
-                return self.compare(From::Base, cx);
-            }
-            Want::File(doc) => doc,
-            Want::Repo(repo) => {
-                let status = Repo::get(cx, &repo).and_then(Repo::status);
-                let from = match status.is_some_and(|s| s.changes.is_empty()) {
-                    true => From::Base,
-                    false => From::Commit,
-                };
-                return self.show_only(repo, from, cx);
-            }
-            Want::Work(repo) => return self.show_only(repo, From::Base, cx),
-        };
-        let from = match (&doc.left, &doc.right) {
-            (files::Side::Head, _) => From::Commit,
-            (_, files::Side::Worktree) => From::Base,
-            _ => From::Turn,
-        };
-        self.from = from;
-        self.only = None;
-        self.follow(cx);
-        self.pick(Some(doc), cx);
     }
 
     fn compare(&mut self, from: From, cx: &mut Context<Self>) {
@@ -748,8 +719,9 @@ impl Render for Changes {
             true => self.width - list_w,
             false => self.width,
         };
-        self.pane
-            .update(cx, |pane, cx| pane.split(own >= SPLIT, cx));
+        self.pane.update(cx, |pane, cx| {
+            pane.split(own >= file_size::diff_split(), cx)
+        });
         let strip = has_diff.then(|| self.strip(list_shown, cx));
         let body = self.body(list_pane, has_diff, narrow, list_shown, list_w);
         let view = cx.entity();

@@ -249,3 +249,16 @@ fn read_only_and_empty_workspace_guards_hold_in_search_and_vcs() {
         "main"
     );
 }
+
+#[test]
+fn cited_places_in_a_doc_are_opened_with_the_keyboard() {
+    let me = &mut Person::at(Place::Here, docs);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Docs");
+    me.press("docs · src");
+    me.sees("src/w.rs:3");
+    me.walks_to("tab", "src/w.rs:3");
+    me.key("enter");
+    me.finds_written("the third line");
+}

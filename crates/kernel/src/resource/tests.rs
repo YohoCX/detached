@@ -317,6 +317,7 @@ fn what_is_known_is_reading_failed_or_a_value(cx: &mut TestAppContext) {
         poll: None,
     };
     let (r, _, fail) = counter(cx, policy);
+    fail.store(true, SeqCst);
     let held = cx.update(|cx| Interest::new(r.clone(), cx));
     let check = |cx: &TestAppContext, want: Known<'_, usize>| {
         cx.read(|cx| {
@@ -325,7 +326,6 @@ fn what_is_known_is_reading_failed_or_a_value(cx: &mut TestAppContext) {
         });
     };
     check(cx, Known::Reading);
-    fail.store(true, SeqCst);
     settle(cx, &r);
     check(cx, Known::Failed("down"));
 
@@ -427,7 +427,7 @@ fn a_discarded_in_flight_load_does_not_satisfy_an_interest_before_its_reload(
         let first = Interest::new(r.clone(), cx);
         let late = Interest::new(r.clone(), cx);
         counter.set(2);
-        input(cx, Input::Machine(&Machine::Local, On::Plugins));
+        input(cx, Input::Machine(&Machine::Local, &[On::Plugins].into()));
         (first, late)
     });
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -454,4 +454,60 @@ fn a_discarded_in_flight_load_does_not_satisfy_an_interest_before_its_reload(
         Some(2)
     );
     assert_eq!(cx.read(|cx| late.loaded(cx).and_then(|r| r.value)), Some(2));
+}
+
+#[gpui::test]
+fn changes_that_never_stop_keep_no_value_from_being_shown(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let loads = Rc::new(Cell::new(0));
+    let n = loads.clone();
+    let r = cx.update(|cx| {
+        let policy = Policy {
+            fresh_for: None,
+            poll: None,
+        };
+        let on = vec![On::Status("/same".into())];
+        let scope = Scope::local("a".into());
+        named(cx, scope, "busy".into(), policy, on, move |_, _| {
+            n.set(n.get() + 1);
+            Task::ready(Ok(n.get()))
+        })
+    });
+    let shown = Rc::new(std::cell::RefCell::new(vec![]));
+    let (log, left) = (shown.clone(), Cell::new(5));
+    // A change comes during each of the first loads, as when an agent keeps writing.
+    let _watch = cx.update(|cx| {
+        cx.observe(&r, move |r, cx| {
+            log.borrow_mut().push(r.read(cx).value);
+            if r.read(cx).loading() && left.get() > 0 {
+                left.set(left.get() - 1);
+                let changes = [On::Status("/same".into())].into();
+                input(cx, Input::Scoped(&ScopeId::local("a".into()), &changes));
+            }
+        })
+    });
+    let _held = cx.update(|cx| Interest::new(r.clone(), cx));
+    settle(cx, &r);
+    assert_eq!(value(cx, &r), Some(loads.get()), "the last is shown");
+    assert!(shown.borrow().contains(&Some(2)), "{:?}", shown.borrow());
+}
+
+#[gpui::test]
+fn a_load_that_fails_after_an_edit_does_not_tell_of_it(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let policy = Policy {
+        fresh_for: None,
+        poll: None,
+    };
+    let (r, _, fail) = counter(cx, policy);
+    let _held = interest(cx, &r);
+    fail.store(true, SeqCst);
+    r.update(cx, |r, cx| {
+        r.refresh(cx);
+        r.edit(|v| *v = 10, cx);
+    });
+    settle(cx, &r);
+    r.read_with(cx, |r, _| {
+        assert_eq!((r.value, &r.error), (Some(10), &None))
+    });
 }

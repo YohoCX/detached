@@ -138,6 +138,13 @@ fn a_choice_for_all_and_by_name_goes_over_the_mode_and_the_depth() {
         "merge sonnet high",
         "a model that has no such effort keeps the depth's"
     );
+    let haiku = with(json!({"agent": {"model": "haiku"}}), Depth::Quick);
+    let m = sit("review", &haiku, &all_on());
+    assert_eq!(
+        people(&m)[0],
+        "bugs haiku ",
+        "a model without efforts gets none"
+    );
 
     let triage = Start {
         who: who(json!({"agent": {"provider": "codex"}})),

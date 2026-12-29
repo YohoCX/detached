@@ -7,7 +7,7 @@ fn check(url: &str) -> std::result::Result<LinkTarget, Refusal> {
 }
 
 fn check_for(url: &str, windows: bool) -> std::result::Result<LinkTarget, Refusal> {
-    policy_for(url, Some(Path::new(HOME)), windows)
+    policy_on(url, Some(Path::new(HOME)), windows)
 }
 
 fn address(url: &str) -> std::result::Result<LinkTarget, Refusal> {
@@ -99,6 +99,16 @@ fn paths_open_only_from_root_home_or_windows_drive() {
         check("~/notes.md"),
         Ok(LinkTarget::File(Path::new(HOME).join("notes.md")))
     );
+    assert_eq!(
+        check_for(r"~\notes.md", true),
+        Ok(LinkTarget::File(Path::new(HOME).join("notes.md")))
+    );
+    assert_eq!(check_for(r"~\notes.md", false), Err(Refusal::RelativePath));
+    assert_eq!(
+        check_for(r"~\\server\share", true),
+        Err(Refusal::RelativePath)
+    );
+    assert_eq!(policy_on(r"~\notes.md", None, true), Err(Refusal::Missing));
     assert_eq!(
         check_for(r"C:\Users\me\notes.md", true),
         file(r"C:\Users\me\notes.md")
@@ -413,4 +423,50 @@ fn file_facts_detects_executable_bits_and_symlinks_to_apps() {
         resolve_file(&bat_link, LinkKind::Hyperlink),
         Ok(os::canonical(&plain).unwrap())
     );
+}
+
+#[test]
+fn split_place_parses_lines_columns_ranges_and_anchors() {
+    for (raw, path, line) in [
+        ("src/pay.rs:12", "src/pay.rs", Some(12)),
+        ("src/pay.rs:12:5", "src/pay.rs", Some(12)),
+        ("src/pay.rs:12-20", "src/pay.rs", Some(12)),
+        ("docs/guide.md#L12", "docs/guide.md", Some(12)),
+        ("docs/guide.md#L12-L20", "docs/guide.md", Some(12)),
+        ("docs/guide.md#L12C5", "docs/guide.md", Some(12)),
+        ("#L40", "", Some(40)),
+        ("file:///tmp/a.rs:5:2", "file:///tmp/a.rs", Some(5)),
+        (
+            "file://localhost/tmp/a.rs#L7",
+            "file://localhost/tmp/a.rs",
+            Some(7),
+        ),
+        (r"C:\work\a.rs:42:7", r"C:\work\a.rs", Some(42)),
+        (r"C:\work\a.rs#L12-L20", r"C:\work\a.rs", Some(12)),
+        ("Dockerfile:6", "Dockerfile", Some(6)),
+        ("a:b.md:5", "a:b.md", Some(5)),
+        ("", "", None),
+        ("README.md:0", "README.md:0", None),
+        ("README.md:0:5", "README.md:0:5", None),
+        ("README.md:1:0", "README.md:1:0", None),
+        ("README.md:1-0", "README.md:1-0", None),
+        ("README.md#L0", "README.md#L0", None),
+        ("README.md#L1-L0", "README.md#L1-L0", None),
+        ("README.md#L1C0", "README.md#L1C0", None),
+        ("README.md#setup", "README.md#setup", None),
+        (":5", ":5", None),
+        (":1:5", ":1:5", None),
+        ("a:b.md", "a:b.md", None),
+        ("ssh://host:22", "ssh://host:22", None),
+        ("http://localhost:8080", "http://localhost:8080", None),
+        (
+            "https://example.invalid/a#L12",
+            "https://example.invalid/a#L12",
+            None,
+        ),
+        (r"C:\x", r"C:\x", None),
+        (r"C:\123", r"C:\123", None),
+    ] {
+        assert_eq!(split_place(raw), (path, line), "{raw}");
+    }
 }

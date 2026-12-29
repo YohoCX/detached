@@ -31,7 +31,7 @@ pub(super) fn strip(wide: Pixels, window: &mut Window, cx: &mut App) -> Option<A
         return None;
     }
     let scroll = follow("terminal.tabs".into(), shown, window, cx);
-    let bar = bar(&tabs, shown, &scroll, cx);
+    let bar = bar(&tabs, shown, &scroll, window, cx);
     let body = body(&tabs, shown, beside, wide, cx);
     Some(
         column()
@@ -51,13 +51,14 @@ fn bar(
     tabs: &[Entity<StripTab>],
     shown: usize,
     scroll: &ScrollHandle,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement + use<> {
     let focused = terminal::strip_focused(cx);
     let tab_els: Vec<_> = tabs
         .iter()
         .enumerate()
-        .map(|(ix, tab)| tab_item(ix, tab, ix == shown, focused, tabs.len() > 1, cx))
+        .map(|(ix, tab)| tab_item(ix, tab, (ix == shown, focused), tabs.len() > 1, window, cx))
         .collect();
     let is_split = terminal::is_split(cx);
     let expanded = terminal::is_expanded(cx);
@@ -158,11 +159,14 @@ fn new_menu(host: Option<&(String, bool)>, cx: &App) -> Menu {
 fn tab_item(
     ix: usize,
     tab: &Entity<StripTab>,
-    on: bool,
-    focused: bool,
+    (on, focused): (bool, bool),
     has_others: bool,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
+    let key = ("terminal.tab.focus", tab.entity_id());
+    let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true));
+    let focus = focus.read(cx).clone();
     let t = tab.read(cx);
     let id = t.id();
     let title = t.title(cx);
@@ -185,6 +189,7 @@ fn tab_item(
     let face = row()
         .id(id.clone())
         .test_support()
+        .track_focus(&focus)
         .role(Role::Tab)
         .aria_toggled(on.into())
         .aria_selected(on && focused)
@@ -297,7 +302,7 @@ fn body(
         return pane(shown).into_any_element();
     };
     let (first, second) = (shown.min(other), shown.max(other));
-    let below = wide < term_size::SPLIT_DEFAULT * 2.;
+    let below = wide < term_size::split() * 2.;
     let key = if below { UNDER_HEIGHT } else { SPLIT_WIDTH };
     let size = sizes::size(key, relative(0.5), cx);
     let both = split(

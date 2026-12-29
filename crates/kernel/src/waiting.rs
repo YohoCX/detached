@@ -66,10 +66,12 @@ pub struct FixReview {
     pub file: Option<String>,
 }
 
-type Place = (String, String);
+pub type Place = (String, String);
 pub(crate) type Checkouts = Vec<(RepoInfo, Place)>;
 
 struct Checkout {
+    scope: ScopeId,
+    path_key: String,
     info: RepoInfo,
     places: Vec<Place>,
     rounds: Interest<Rounds>,
@@ -130,25 +132,42 @@ impl Waiting {
         })
     }
 
+    fn checkout(&self, repo: &str) -> Option<&Checkout> {
+        self.repos
+            .get(repo)
+            .or_else(|| self.repos.values().find(|c| c.path_key == repo))
+    }
+
     pub fn has_council(&self, scope: &ScopeId, repo: &str, task: &str, round: &str) -> bool {
-        let here = scope.is_local().then(|| self.repos.get(repo)).flatten();
-        let there = self.mirrors.get(scope).into_iter().flat_map(|m| m.values());
-        let mut entries = here.into_iter().flat_map(|c| &c.entries).chain(there);
-        entries.any(|entry| {
-            entry.repo == repo
-                && matches!(
-                    &entry.kind,
-                    Kind::Council { task: t, round: r, .. } if t == task && r == round
-                )
-        })
+        let same = |e: &Entry| matches!(&e.kind, Kind::Council { task: t, round: r, .. } if t == task && r == round);
+        if scope.is_local() {
+            return self
+                .checkout(repo)
+                .is_some_and(|c| c.entries.iter().any(same));
+        }
+        let key = self.checkout(repo).map(|c| c.path_key.as_str());
+        self.mirrors
+            .get(scope)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .any(|e| (e.repo == repo || key == Some(e.repo.as_str())) && same(e))
     }
 
     pub fn places(&self, repo: &str) -> &[(String, String)] {
-        self.repos.get(repo).map_or(&[], |r| r.places.as_slice())
+        self.checkout(repo).map_or(&[], |r| r.places.as_slice())
+    }
+
+    pub(crate) fn workspaces_of(&self, scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {
+        let key = Workspace::get(cx).path_key_in(scope, repo);
+        self.repos
+            .iter()
+            .filter(|(path, c)| path.as_str() == repo || c.path_key == key)
+            .flat_map(|(_, c)| c.places.iter().map(|(ws, _)| ws.clone()))
+            .collect()
     }
 
     pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
-        let loaded = self.repos.get(repo)?.rounds.loaded(cx)?;
+        let loaded = self.checkout(repo)?.rounds.loaded(cx)?;
         loaded.value.as_ref().filter(|_| loaded.error.is_none())
     }
 
@@ -169,6 +188,7 @@ impl Waiting {
         let Some(checkout) = self.repos.get_mut(repo) else {
             return;
         };
+        let scope = checkout.scope.clone();
         let entry = |kind| Entry {
             repo: repo.into(),
             kind,
@@ -182,32 +202,25 @@ impl Waiting {
             .filter(|r| r.error.is_none())
             .and_then(|r| r.value.as_ref())
         {
-            entries.extend(rounds.ready_fixes(repo, cx).map(
-                |(task, round, finding, title, review)| {
-                    entry(Kind::Fix {
+            for (task, round, finding, title, review) in rounds.ready_fixes(&scope, repo, cx) {
+                entries.push(entry(Kind::Fix {
+                    task: task.into(),
+                    round: round.into(),
+                    finding: finding.into(),
+                    title: title.into(),
+                    review,
+                }));
+            }
+            for (task, round, count, finding) in rounds.owner_findings(&scope, repo, cx) {
+                if !ui_state::has(SEEN_COUNCILS, &council_seen_key(repo, task, round), cx) {
+                    entries.push(entry(Kind::Council {
                         task: task.into(),
                         round: round.into(),
                         finding: finding.into(),
-                        title: title.into(),
-                        review,
-                    })
-                },
-            ));
-            entries.extend(
-                rounds
-                    .owner_findings(repo, cx)
-                    .filter(|(task, round, ..)| {
-                        !ui_state::has(SEEN_COUNCILS, &council_seen_key(repo, task, round), cx)
-                    })
-                    .map(|(task, round, count, finding)| {
-                        entry(Kind::Council {
-                            task: task.into(),
-                            round: round.into(),
-                            finding: finding.into(),
-                            count,
-                        })
-                    }),
-            );
+                        count,
+                    }));
+                }
+            }
         }
         if entries != checkout.entries {
             checkout.entries = entries;
@@ -234,46 +247,88 @@ pub fn asks_in<'a>(
     waits_in(workspace, session, cx).filter(|entry| matches!(entry.kind, Kind::Ask { .. }))
 }
 
-fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
-    let w = Workspace::get(cx);
+/// The missions it belongs to: one, or for a Council and a Fix one in each workspace with the repository.
+pub fn missions(entry: &Entry, cx: &App) -> Vec<Place> {
     if let Some(scope) = &entry.scope {
-        return w.scope().id() == scope
-            && scope.workspace == workspace
-            && entry.worksets.iter().any(|id| id == session_id);
+        let place = |id: &str| (scope.workspace.clone(), id.to_owned());
+        return match entry.worksets.is_empty() {
+            true => vec![place(MAIN)],
+            false => entry.worksets.iter().map(|id| place(id)).collect(),
+        };
     }
-    if !w.scope().id().is_local() {
-        return false;
+    let places = Waiting::get(cx).places(&entry.repo);
+    match &entry.kind {
+        Kind::Ask { session, .. } => {
+            let id = session.entity_id();
+            let run = session.upgrade();
+            let run = run.as_ref().map(|run| run.read(cx));
+            let of_chat = || {
+                let (ws, id) = owning_chat(entry, id, cx)?.read(cx).owner()?;
+                Some((ws.to_owned(), id.to_owned()))
+            };
+            let place = of_chat()
+                .or_else(|| run?.who.workset.clone())
+                .or_else(|| run_mission(id, cx));
+            match (place, run) {
+                (Some(place), _) => vec![place],
+                (None, Some(run)) => {
+                    let ws = &run.workspace().workspace;
+                    let here = places.iter().filter(|(at, _)| at == ws).cloned();
+                    let here: Vec<_> = here.collect();
+                    match here.is_empty() {
+                        true => vec![(ws.clone(), MAIN.into())],
+                        false => here,
+                    }
+                }
+                (None, None) => vec![],
+            }
+        }
+        Kind::Council { task, round, .. } | Kind::Fix { task, round, .. } => {
+            let w = Workspace::get(cx);
+            let mut owned = vec![];
+            let mut all = vec![];
+            for (ws, id) in places {
+                let scope = ScopeId::local(ws.clone());
+                let began = round_mission(&scope, &entry.repo, task, round, cx).map(|(id, _)| id);
+                if let Some(mid) = &began
+                    && mid != MAIN
+                    && w.sessions_in(&scope).iter().any(|s| s.id == *mid)
+                {
+                    owned.push((ws.clone(), mid.clone()));
+                }
+                all.push((ws.clone(), began.unwrap_or_else(|| id.clone())));
+            }
+            let mut out = if owned.is_empty() { all } else { owned };
+            out.sort();
+            out.dedup();
+            out
+        }
     }
-    let contains = |repo: &str| {
-        (w.id() == Some(workspace)
-            && w.session_id() == session_id
-            && w.session_repos().iter().any(|r| r.path == repo))
-            || Waiting::get(cx)
-                .places(repo)
-                .iter()
-                .any(|(ws, session)| ws == workspace && session == session_id)
-    };
-    if let Kind::Ask { session, .. } = &entry.kind {
-        let id = session.entity_id();
-        if let Some(chat) = owning_chat(entry, id, cx) {
-            return chat.read(cx).owned_by(workspace, session_id);
-        }
-        if let Some(run) = session.upgrade()
-            && let Some((ws, sid)) = &run.read(cx).who.workset
-        {
-            return ws == workspace && sid == session_id;
-        }
-        if let Some((ws, sid)) = run_mission(id, cx) {
-            return ws == workspace && sid == session_id;
-        }
-    }
-    if let Kind::Council { task, round, .. } = &entry.kind
-        && let scope = ScopeId::local(workspace.into())
-        && let Some((id, _)) = round_mission(&scope, &entry.repo, task, round, cx)
+}
+
+/// The missions of `scope` it belongs to.
+fn missions_in(entry: &Entry, scope: &ScopeId, cx: &App) -> Vec<String> {
+    if entry
+        .scope
+        .as_ref()
+        .map_or(!scope.is_local(), |s| s != scope)
     {
-        return id == session_id;
+        return vec![];
     }
-    contains(&entry.repo)
+    let all = missions(entry, cx).into_iter();
+    all.filter(|(ws, _)| *ws == scope.workspace)
+        .map(|(_, id)| id)
+        .collect()
+}
+
+fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
+    let scope = ScopeId {
+        machine: Workspace::get(cx).scope().id().machine.clone(),
+        workspace: workspace.to_owned(),
+    };
+    missions_in(entry, &scope, cx)
+        .iter()
+        .any(|id| id == session_id)
 }
 
 pub fn owning_chat(entry: &Entry, id: EntityId, cx: &App) -> Option<Entity<chat::Chat>> {
@@ -409,12 +464,19 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
         for (repo, (info, mut places)) in repos {
             places.sort();
             places.dedup();
-            if let Some(checkout) = index.repos.get_mut(&repo) {
-                changed |= checkout.places != places;
-                (checkout.info, checkout.places) = (info, places);
+            if let Some(checkout) = index.repos.get_mut(&repo)
+                && places.iter().any(|(ws, _)| ws == &checkout.scope.workspace)
+            {
+                let path_key = Workspace::get(cx)
+                    .path_key_in(&checkout.scope, &repo)
+                    .to_owned();
+                changed |= checkout.places != places || checkout.path_key != path_key;
+                (checkout.info, checkout.places, checkout.path_key) = (info, places, path_key);
                 continue;
             }
             let scope = crate::calls::Scope::local(places[0].0.clone());
+            let scope_id = scope.id().clone();
+            let path_key = Workspace::get(cx).path_key_in(&scope_id, &repo).to_owned();
             let rounds = council::rounds_in(cx, scope, &repo, false);
             let update = cx.observe(&rounds, {
                 let repo = repo.clone();
@@ -427,6 +489,8 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
             index.repos.insert(
                 repo.clone(),
                 Checkout {
+                    scope: scope_id,
+                    path_key,
                     info,
                     places,
                     rounds,
@@ -462,49 +526,10 @@ pub(crate) fn ask_session(
 }
 
 pub(crate) fn session_wait_counts(scope: &ScopeId, cx: &App) -> HashMap<String, usize> {
-    let waiting = Waiting::get(cx);
     let mut counts = HashMap::new();
-    if scope.is_local() {
-        for entry in waiting.asks.values() {
-            let Kind::Ask { session, .. } = &entry.kind else {
-                continue;
-            };
-            let Some(s) = session.upgrade() else { continue };
-            let run = s.read(cx);
-            if run.workspace() != scope {
-                continue;
-            }
-            let id = owning_chat(entry, session.entity_id(), cx)
-                .and_then(|c| c.read(cx).owner().map(|(_, id)| id.to_owned()))
-                .or_else(|| run.who.workset.as_ref().map(|(_, id)| id.clone()))
-                .or_else(|| run_mission(session.entity_id(), cx).map(|(_, id)| id))
-                .unwrap_or_else(|| MAIN.into());
+    for entry in Waiting::get(cx).entries() {
+        for id in missions_in(entry, scope, cx) {
             *counts.entry(id).or_default() += 1;
-        }
-        for (repo, checkout) in &waiting.repos {
-            let here = |(ws, _): &&Place| ws == &scope.workspace;
-            let places: Vec<_> = checkout.places.iter().filter(here).collect();
-            for entry in checkout.entries.iter().filter(|_| !places.is_empty()) {
-                if let Kind::Council { task, round, .. } = &entry.kind
-                    && let Some((id, _)) = round_mission(scope, repo, task, round, cx)
-                {
-                    *counts.entry(id).or_default() += 1;
-                    continue;
-                }
-                for (_, id) in &places {
-                    *counts.entry(id.clone()).or_default() += 1;
-                }
-            }
-        }
-    } else if let Some(entries) = waiting.mirrors.get(scope) {
-        for entry in entries.values() {
-            if entry.worksets.is_empty() {
-                *counts.entry(MAIN.to_owned()).or_default() += 1;
-            } else {
-                for id in &entry.worksets {
-                    *counts.entry(id.clone()).or_default() += 1;
-                }
-            }
         }
     }
     counts
@@ -589,7 +614,7 @@ pub(crate) fn capture(
             id.clone(),
             Row {
                 repo: entry.repo.clone(),
-                worksets: vec![run.who.workset.as_ref().map_or(MAIN, |(_, id)| id).into()],
+                worksets: missions_in(entry, scope, cx),
                 kind: RowKind::Ask {
                     entry: run.entry_id().into(),
                     title: title.clone(),
@@ -599,16 +624,11 @@ pub(crate) fn capture(
         );
     }
     for (repo, checkout) in &waiting.repos {
-        let worksets: Vec<_> = checkout
-            .places
-            .iter()
-            .filter(|(ws, _)| ws == &scope.workspace)
-            .map(|(_, id)| id.clone())
-            .collect();
-        if worksets.is_empty() {
-            continue;
-        }
         for entry in &checkout.entries {
+            let worksets = missions_in(entry, scope, cx);
+            if worksets.is_empty() {
+                continue;
+            }
             let (id, kind) = match &entry.kind {
                 Kind::Fix {
                     task,
@@ -646,7 +666,7 @@ pub(crate) fn capture(
                 id,
                 Row {
                     repo: repo.clone(),
-                    worksets: worksets.clone(),
+                    worksets,
                     kind,
                 },
             );
@@ -758,34 +778,4 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Resu
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn an_older_hosts_stale_doc_row_still_decodes() {
-        let row = r#"{"Doc":{"path":"docs/a.md","title":"a","details":{"covers":[],"newer":1,"latest":"x"}}}"#;
-        assert!(matches!(
-            serde_json::from_str(row),
-            Ok(super::RowKind::Doc(_))
-        ));
-    }
-
-    #[test]
-    fn fix_review_decodes_with_and_without_optional_range_fields() {
-        let legacy: super::FixReview =
-            serde_json::from_str(r#"{"branch":"fix/a","head":"abc","mergeable":true}"#).unwrap();
-        assert_eq!(legacy.oldest, None);
-        assert_eq!(legacy.file, None);
-
-        let full = super::FixReview {
-            branch: "fix/a".into(),
-            head: "def".into(),
-            mergeable: false,
-            oldest: Some("abc".into()),
-            file: Some("src/lib.rs".into()),
-        };
-        let encoded = serde_json::to_string(&full).unwrap();
-        assert_eq!(
-            serde_json::from_str::<super::FixReview>(&encoded).unwrap(),
-            full
-        );
-    }
-}
+mod tests;

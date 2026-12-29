@@ -255,3 +255,254 @@ fn an_agent_that_is_off_is_found_and_not_run(cx: &mut TestAppContext) {
         assert_eq!((&found.path, &found.version), (&cli, &None));
     });
 }
+
+#[gpui::test]
+fn enabling_changing_cli_installing_or_switching_backend_probes_the_agent(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+
+    use crate::calls::Scope;
+
+    let claude_fake = detached_core::testutil::claude::fake();
+    let codex_fake = detached_core::testutil::codex::fake();
+    let acp_fake = detached_acp::testutil::fake();
+    let f = crate::session::tests::boot_on(cx, &acp_fake, &[], &ANTIGRAVITY, |core| {
+        let codex_home = core.data_dir.join("codex-home");
+        let claude_cfg = core.data_dir.join("claude-config");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::create_dir_all(&claude_cfg).unwrap();
+        let mut env = core.env.write().unwrap();
+        env.vars
+            .retain(|(k, _)| k != "CODEX_HOME" && k != "CLAUDE_CONFIG_DIR");
+        env.vars
+            .push(("CODEX_HOME".into(), codex_home.display().to_string()));
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_cfg.display().to_string()));
+        drop(env);
+        let config = Config {
+            claude: false,
+            codex: true,
+            antigravity: false,
+            cli: [
+                (ANTIGRAVITY.id.into(), acp_fake.display().to_string()),
+                (CODEX.id.into(), "/nowhere/codex".into()),
+                (CLAUDE.id.into(), "/nowhere/claude".into()),
+            ]
+            .into(),
+            ..Config::default()
+        };
+        core.set_block(BLOCK, config).unwrap();
+    });
+    cx.executor().allow_parking();
+    let scope = Scope::local(String::new());
+    let foreground = cx.foreground_executor().clone();
+    let edit = |cx: &mut TestAppContext, edit: Edit| {
+        let task = cx.read(|cx| scope.edit_agents(cx, edit));
+        foreground.block_test(task).unwrap();
+    };
+    let choices = |id: &'static str, cx: &App| {
+        Preset::read(&crate::core(cx).get_settings())
+            .providers
+            .get(id)
+            .cloned()
+    };
+
+    edit(cx, Edit::Enabled(ANTIGRAVITY.id.into(), true));
+    wait_until(cx, |cx| {
+        choices(ANTIGRAVITY.id, cx)
+            .is_some_and(|c| c.models.iter().any(|m| m.value == "gemini-4-neon"))
+    });
+
+    edit(
+        cx,
+        Edit::Cli(CODEX.id.into(), codex_fake.display().to_string()),
+    );
+    wait_until(cx, |cx| {
+        choices(CODEX.id, cx)
+            .is_some_and(|c| c.cli.as_deref() == Some("0.166.0") && !c.models.is_empty())
+    });
+
+    detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &acp_fake, "1.0.0");
+    edit(cx, Edit::AltAdapter(CODEX.id.into(), true));
+    wait_until(cx, |cx| {
+        choices(CODEX.id, cx).is_some_and(|c| {
+            c.cli.as_deref() == Some("0.166.0:1.0.0")
+                && c.commands
+                    .as_ref()
+                    .is_some_and(|cmds| cmds.iter().any(|cmd| cmd.name == "compact"))
+        })
+    });
+
+    let installed_claude = f
+        .dir
+        .path()
+        .join(format!("claude-cli{}", std::env::consts::EXE_SUFFIX));
+    edit(
+        cx,
+        Edit::Cli(CLAUDE.id.into(), installed_claude.display().to_string()),
+    );
+    edit(cx, Edit::Enabled(CLAUDE.id.into(), true));
+    edit(cx, Edit::Scan);
+    wait_until(cx, |cx| {
+        let a = Agents::global(cx).read(cx);
+        a.loaded() && !a.loading
+    });
+    assert!(cx.read(|cx| choices(CLAUDE.id, cx).is_none_or(|c| c.models.is_empty())));
+    std::fs::copy(&claude_fake, &installed_claude).unwrap();
+    edit(cx, Edit::Scan);
+    wait_until(cx, |cx| {
+        choices(CLAUDE.id, cx).is_some_and(|c| !c.models.is_empty())
+    });
+}
+
+#[gpui::test]
+fn logging_in_to_another_account_updates_account_and_limits(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    use detached_core::backend::Account;
+    use detached_core::limits::{self, Limit};
+
+    use crate::calls::Scope;
+    use crate::resource::Interest;
+    use crate::settings::Settings;
+
+    let claude = detached_core::testutil::claude::fake();
+    let f = crate::session::tests::boot_on(cx, &claude, &[], &CLAUDE, |core| {
+        let config = Config {
+            claude: true,
+            codex: false,
+            antigravity: false,
+            cli: [
+                (CLAUDE.id.into(), claude.display().to_string()),
+                (CODEX.id.into(), "/nowhere/codex".into()),
+            ]
+            .into(),
+            ..Config::default()
+        };
+        core.set_block(BLOCK, config).unwrap();
+    });
+    cx.executor().allow_parking();
+    let cfg = f.dir.path().join("claude-config");
+    let set_account = |email: &str, plan: &str| {
+        let body = format!(r#"{{"account":{{"email":"{email}","subscriptionType":"{plan}"}}}}"#);
+        std::fs::write(cfg.join("fake.json"), body).unwrap();
+    };
+    set_account("one@example.com", "pro");
+
+    let scope = Scope::local(String::new());
+    let exec = cx.foreground_executor().clone();
+    let scan = |cx: &mut TestAppContext| {
+        exec.block_test(cx.read(|cx| scope.edit_agents(cx, Edit::Scan)))
+            .unwrap();
+    };
+    scan(cx);
+    wait_until(cx, |cx| {
+        let a = Agents::global(cx).read(cx);
+        a.loaded() && !a.loading
+    });
+    exec.block_test(cx.read(|cx| crate::session::probe::start_provider(cx, &CLAUDE)));
+    cx.update(crate::settings::refresh);
+
+    let limits = cx.update(|cx| Interest::new(crate::session::limits::get(cx, scope.clone()), cx));
+    let state = |cx: &App| {
+        let settings = Settings::get(cx);
+        let preset = Preset::read(settings);
+        let email = preset
+            .providers
+            .get(CLAUDE.id)
+            .and_then(|c| c.account.as_ref()?.email.clone());
+        let snap = limits.read(cx).value.as_ref();
+        let current = snap.map(|s| s.current(CLAUDE.id));
+        let week = current.and_then(|w| w.iter().find(|l| l.name == "Week").map(|l| l.used));
+        let now = detached_core::os::now_ms();
+        let used_up = current.map(|w| limits::used_up(w, preset.model(CLAUDE.id), now));
+        let config: Config = settings.block(BLOCK).unwrap_or_default();
+        let offer = snap.and_then(|s| {
+            Agents::global(cx)
+                .read(cx)
+                .stand_in(&CODEX, &config, &preset, s)
+                .map(|p| p.id)
+        });
+        (email, week, used_up, offer)
+    };
+    let record = |email: &str, plan: &str, used: f64, select: bool, cx: &mut TestAppContext| {
+        let account = Account {
+            plan: plan.into(),
+            email: Some(email.into()),
+        };
+        let now = detached_core::os::now_ms();
+        let window = Limit {
+            name: "Week".into(),
+            used,
+            resets: Some(now + 600_000),
+            read_at: now,
+            of: vec![],
+            disabled: false,
+        };
+        if select {
+            limits::select(&f.core, CLAUDE.id, Some(&account)).unwrap();
+        }
+        limits::record(&f.core, CLAUDE.id, Some(&account), &[window]).unwrap();
+        cx.update(crate::invalidate::limits_changed);
+    };
+    record("one@example.com", "Claude Pro", 100., true, cx);
+    record("two@example.com", "Claude Max", 15., false, cx);
+    let wait = |cx: &mut TestAppContext, want: (_, _, _, _)| {
+        crate::wait_on(cx, Duration::from_secs(10), state, |s| *s == want);
+    };
+    wait(
+        cx,
+        (Some("one@example.com".into()), Some(100.), Some(true), None),
+    );
+
+    let logged_out = cfg.join("fake-logged-out");
+    std::fs::write(&logged_out, "").unwrap();
+    scan(cx);
+    wait_until(cx, |cx| {
+        let a = Agents::global(cx).read(cx);
+        !a.loading && a.logged_out(&CLAUDE)
+    });
+    std::fs::remove_file(&logged_out).unwrap();
+    set_account("two@example.com", "max");
+    scan(cx);
+    wait(
+        cx,
+        (
+            Some("two@example.com".into()),
+            Some(15.),
+            Some(false),
+            Some(CLAUDE.id),
+        ),
+    );
+
+    record("two@example.com", "Claude Max", 100., true, cx);
+    wait(
+        cx,
+        (Some("two@example.com".into()), Some(100.), Some(true), None),
+    );
+    set_account("three@example.com", "pro");
+    scan(cx);
+    crate::wait_on(cx, Duration::from_secs(10), state, |s| {
+        s.0.as_deref() == Some("three@example.com") && s.2 == Some(false) && s.3 == Some(CLAUDE.id)
+    });
+}
+
+#[gpui::test]
+fn a_look_begun_before_a_choice_was_saved_does_not_undo_it(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    let cli = dir.path().join("codex");
+    std::fs::write(&cli, "").unwrap();
+    let agents = cx.read(Agents::global);
+    let old = cx.read(|cx| scan(crate::core(cx), false).0);
+    let before = agents.read_with(cx, |a, _| a.seen());
+    let path = cli.to_string_lossy().into_owned();
+    let saved = agents.update(cx, |a, cx| {
+        a.save(None, cx, move |c| _ = c.cli.insert(CODEX.id.into(), path))
+    });
+    saved.detach();
+    let found = |a: &Agents| Some(a.row(CODEX.id)?.cli.as_ref()?.path.clone());
+    wait_until(cx, |cx| found(agents.read(cx)).as_ref() == Some(&cli));
+    agents.update(cx, |a, cx| a.apply(old, before, None, cx));
+    agents.read_with(cx, |a, _| assert_eq!(found(a).as_ref(), Some(&cli)));
+    wait_until(cx, |cx| !agents.read(cx).loading);
+    agents.read_with(cx, |a, _| assert_eq!(found(a).as_ref(), Some(&cli)));
+}

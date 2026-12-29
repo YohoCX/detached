@@ -145,8 +145,74 @@ fn a_file_goes_though_its_machine_began_anew_as_it_was_read() {
     me.starts_anew_there();
     drop(busy);
     me.sees("Payments wait");
+    me.sees_no("Waits for its machine");
     me.says("Look\nfake: parts");
     me.hears("text,text,text");
+}
+
+#[test]
+fn one_writes_on_and_sends_while_the_machine_of_a_chat_begins_anew() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let notes = me.sb.path("notes.txt");
+    std::fs::write(&notes, "one two").unwrap();
+    let busy = me.has_no_free_thread();
+    me.pastes_files(&[notes]);
+    me.sees("notes.txt");
+    me.types("Look");
+    me.starts_anew_there_silently();
+    me.sees_no("Waits for its machine");
+    me.types("\nfake: parts");
+    me.finds_written("Look\nfake: parts");
+    me.key("enter");
+    me.finds_written("Look\nfake: parts");
+    me.news_comes();
+    me.sees("File 1 · notes.txt");
+    me.finds_written("Look\nfake: parts");
+    drop(busy);
+    me.hears("text,text,text");
+    me.comes_to("the words are still there", |look| {
+        !look.holds("fake: parts")
+    });
+}
+
+#[test]
+fn a_message_that_waits_does_not_go_by_itself_once_one_changes_it_or_its_chat() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let waits = |me: &mut Person, change: &dyn Fn(&mut Person)| {
+        me.types("fake: say Too early");
+        me.starts_anew_there_silently();
+        me.sees_no("Waits for its machine");
+        me.key("enter");
+        change(me);
+        me.news_comes();
+        me.sees("Payments wait");
+        me.stands_still_for(700);
+        me.finds_written("fake: say Too early");
+        me.key("secondary-a");
+        me.key("backspace");
+    };
+    waits(me, &|me| me.types(" or not"));
+    waits(me, &|me| {
+        me.press("Default model");
+        me.press("opus");
+    });
+}
+
+#[test]
+fn a_message_that_cannot_go_now_stays_in_the_box_and_one_is_told() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    me.loses_the_line();
+    me.sees("Waits for its machine");
+    me.says("fake: say Refunds go");
+    me.sees("Home cannot be reached now: the message stays in the box");
+    me.has_the_line_again();
+    me.sees_no("Waits for its machine");
+    me.finds_written("fake: say Refunds go");
+    me.key("enter");
+    me.hears("Refunds go");
 }
 
 #[test]
@@ -274,6 +340,19 @@ everywhere!(
     }
 );
 
+#[test]
+fn a_double_click_on_remove_drops_only_one_attachment() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.pastes_a_picture();
+    me.pastes_a_picture();
+    me.sees("Image 2");
+    me.press_twice("Remove Image 1");
+    me.sees_no("Image 2");
+    me.press("Remove Image 1");
+    me.sees_no("Image 1");
+}
+
 everywhere!(
     an_empty_chat_follows_what_new_missions_start_with,
     |place| {
@@ -373,7 +452,7 @@ fn offline_and_paused_send_controls_explain_why() {
     all_grey(me, "Update them");
     me.key("enter");
     me.finds_written("Still here");
-    me.sees("The machine is not connected");
+    me.sees("Home cannot be reached now: the message stays in the box");
 
     me.has_the_line_again();
     me.sees_no("Waits for its machine");

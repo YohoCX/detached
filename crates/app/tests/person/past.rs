@@ -60,7 +60,7 @@ fn rollout(id: &str) -> String {
 }
 
 /// A past chat of Codex in the folder `at`; a later one has a greater `n`.
-fn said(sb: &Sandbox, n: u64, at: &Path, words: &str) -> String {
+pub(crate) fn said(sb: &Sandbox, n: u64, at: &Path, words: &str) -> String {
     let id = format!("00000000-0000-0000-0000-{n:012}");
     let file = sb.path(&format!("codex/archived_sessions/{}", rollout(&id)));
     let meta = json!({"type": "session_meta", "payload": {"cwd": at}});
@@ -345,6 +345,42 @@ everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     me.finds_written("conversation");
 });
 
+/// The file `name` somewhere under `folder`.
+fn under(folder: &Path, name: &str) -> Option<PathBuf> {
+    let mut all = fs::read_dir(folder).ok()?.map(|e| e.unwrap().path());
+    all.find_map(|at| match at.file_name()?.to_str()? == name {
+        true => Some(at),
+        false => under(&at, name),
+    })
+}
+
+#[test]
+fn a_chat_with_a_name_no_mission_takes_goes_on_with_its_pictures() {
+    let mut file = PathBuf::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let api = common::pushed(sb, "api");
+        mission(sb, "docs");
+        let id = said(sb, 1, &api, "All repositories");
+        file = sb.path(&format!("codex/archived_sessions/{}", rollout(&id)));
+    });
+    let url = "data:image/png;base64,AA==";
+    let row = json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Look", "images": [url]}});
+    let kept = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{kept}{row}\n")).unwrap();
+    me.goes_to("History");
+    me.press_by("Repository", "More");
+    me.press("Chats without a mission");
+    me.press("All repositories");
+    me.press("Go on in a new mission");
+    me.sees("What should we work on?");
+    me.finds_written("conversation");
+    let earlier = under(&me.sb.state.data_dir, "earlier-chat.md").unwrap();
+    let earlier = fs::read_to_string(earlier).unwrap();
+    assert!(earlier.contains("Attached: "), "{earlier}");
+}
+
 #[test]
 fn old_chats_go_for_good_though_another_workspace_is_opened() {
     let me = &mut Person::at(Place::OtherWorkspace, |sb| {
@@ -509,6 +545,95 @@ fn alerts_an_older_version_had_turned_off_stay_off() {
     me.restarts();
     me.opens_settings("General", "Alerts");
     me.has_set("Tell me", "When I am needed");
+}
+
+fn pair_host(
+    me: &mut Person,
+    id: &str,
+    name: &str,
+    repo: &str,
+) -> (Sandbox, gpui_kit::VisualTestContext, common::Line) {
+    let sb = Sandbox::new();
+    let repos = sb.path("repos");
+    fs::create_dir(&repos).unwrap();
+    detached_core::api::add_folder(&sb.state, None, repos.display().to_string()).unwrap();
+    past(&sb, repo);
+    let mut app = common::boot_app(&mut me.cx.new_app(), &sb);
+    let ws = app.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx)
+            .local_id()
+            .workspace
+            .clone()
+    });
+    let line = common::Line::to(&mut app);
+    let dial = line.dial();
+    let (id, name) = (id.to_owned(), name.to_owned());
+    let scope = me.cx.update(|_, cx| {
+        let open = move || std::future::ready(dial());
+        let remote = kernel::remote::Remote::connect(id, ws, open, cx);
+        detached_app::remote::register_host(name, remote.clone(), cx);
+        remote.read(cx).scope().id().clone()
+    });
+    common::wait_until(&mut me.cx, |cx| common::linked(cx, &scope));
+    (sb, app, line)
+}
+
+#[test]
+fn history_clears_gone_filters_and_tells_same_named_machines_apart() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        past(sb, "api");
+        past(sb, "web");
+    });
+    let (_sb_a, app_a, _line_a) = pair_host(me, "host-a", "Office", "alpha");
+    let (_sb_b, app_b, _line_b) = pair_host(me, "host-b", "Office", "beta");
+
+    me.sizes(1200., 2000.);
+    me.goes_to("History");
+    me.sees("4 missions");
+    me.press("Repository");
+    me.press("api");
+    me.sees("1 mission ");
+    me.press_by("api work", "More");
+    me.press("Delete…");
+    me.press("Delete");
+    me.sees("Deleted");
+    me.press_by("api work", "More");
+    me.press("Erase this line…");
+    me.press("Erase");
+    me.sees("3 missions");
+    me.sees("web work");
+
+    me.press_by("Repository", "Machine");
+    let first = me.until("two Office machines", |look| {
+        let mut choices = look.called("Office");
+        (choices.len() == 2).then(|| {
+            choices.sort_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap());
+            choices[0].bounds().center()
+        })
+    });
+    me.clicks(first, false);
+    me.sees("alpha work");
+    me.sees_no("beta work");
+    me.sees("1 mission ");
+
+    me.cx.update(|_, cx| {
+        detached_app::remote::rename_host("host-a", "Studio".into(), cx);
+    });
+    me.sees("Studio");
+    me.sees("alpha work");
+    me.sees_no("beta work");
+
+    me.goes_to("Machines");
+    me.sees("Disconnect Studio");
+    me.press_by("Disconnect Studio", "Disconnect…");
+    me.press("Disconnect");
+    me.goes_to("History");
+    me.sees("2 missions");
+    me.sees("web work");
+    me.sees("beta work");
+
+    app_a.quit();
+    app_b.quit();
 }
 
 everywhere!(history_shows_errors_and_honest_cost_totals, |place| {

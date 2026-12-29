@@ -1,11 +1,9 @@
 //! Workspaces: each with its repositories and those that are only read.
 
-use std::path::Path;
-
 use detached_core::settings::Workspace as Saved;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Window,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Subscription, Window,
     prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
@@ -19,16 +17,22 @@ use kit::patterns::{said, setting, settings, settings_page};
 use super::on_host;
 use crate::actions;
 use crate::repos::{self, workspace_then};
-use crate::util::shorten_home;
+use crate::util::shown_path;
 
-struct Page;
+struct Page {
+    _windows: Subscription,
+}
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         Workspace::observe(cx, |_, cx| cx.notify()).detach();
         cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
             .detach();
-        Page
+        let me = cx.weak_entity();
+        let _windows = kernel::workspace::observe_all(cx, move |cx| {
+            me.update(cx, |_, cx| cx.notify()).ok();
+        });
+        Page { _windows }
     })
     .into()
 }
@@ -44,16 +48,24 @@ fn folders(n: usize) -> String {
     }
 }
 
-/// The workspaces of the machine of `scope`, the one in use marked.
-fn list(all: &[Saved], scope: &Scope) -> impl IntoElement + use<> {
+/// The workspaces of the machine of `scope`, marking the one here and any open in another window.
+fn list(all: &[Saved], scope: &Scope, cx: &App) -> impl IntoElement + use<> {
     let rows = all.iter().enumerate().map(|(n, w)| {
+        let target = ScopeId {
+            machine: scope.id().machine.clone(),
+            workspace: w.id.clone(),
+        };
         let current = w.id == scope.id().workspace;
-        let about = match current {
-            true => format!("{} · In use", folders(w.folders.len())),
-            false => folders(w.folders.len()),
+        let elsewhere = !current && crate::window::elsewhere(&target, cx).is_some();
+        let count = folders(w.folders.len());
+        let about = match (current, elsewhere) {
+            (true, _) => format!("{count} · In use"),
+            (false, true) => format!("{count} · In another window"),
+            (false, false) => count,
         };
         let of = || (scope.id().machine.clone(), w.id.clone(), w.name.clone());
-        let (renamed, used, deleted) = (of(), of(), of());
+        let (renamed, deleted) = (of(), of());
+        let use_label = if elsewhere { "Go to window" } else { "Use" };
         setting(("settings.workspace.row", n), w.name.clone())
             .about(about)
             .control(
@@ -65,9 +77,8 @@ fn list(all: &[Saved], scope: &Scope) -> impl IntoElement + use<> {
                     }),
             )
             .when(!current, |row| {
-                row.control(button("use", "Use").on_click(move |_, _, cx| {
-                    let (machine, workspace, _) = used.clone();
-                    repos::switch_only(ScopeId { machine, workspace }, cx)
+                row.control(button("use", use_label).on_click(move |_, _, cx| {
+                    repos::switch_only(target.clone(), cx);
                 }))
                 .control(
                     button("delete", "Delete")
@@ -93,7 +104,7 @@ fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
         let (scope, path) = (scope.clone(), r.path.clone());
         let remove = button("remove", "Remove").quiet();
         setting(("settings.workspace.base", n), r.name.clone())
-            .about(shorten_home(&r.path))
+            .about(shown_path(&r.path, scope.id().is_local()))
             .control(remove.on_click(move |_, _, cx| set(&scope, &path, false, cx)))
     });
     let others: Vec<_> = others.into_iter().cloned().collect();
@@ -124,6 +135,7 @@ impl Render for Page {
         let all = saved.map_or_else(Vec::new, |s| s.workspaces.clone());
         let host = on_host("settings.workspace.host", scope.id(), cx);
 
+        let local = scope.id().is_local();
         let mains: Vec<_> = (w.repos().iter())
             .filter(|r| r.worktree_of.is_none())
             .collect();
@@ -134,7 +146,7 @@ impl Render for Page {
                     .quiet()
                     .on_click(move |_, _, cx| super::open_project(cx, path.clone()));
                 setting(("settings.workspace.repo", n), r.name.clone())
-                    .about(shorten_home(&r.path))
+                    .about(shown_path(&r.path, local))
                     .control(open)
             })
             .collect();
@@ -161,7 +173,11 @@ impl Render for Page {
 
         let removed: Vec<_> = (all.iter())
             .flat_map(|ws| ws.excluded_repos.iter().map(move |path| (ws, path)))
-            .filter(|(ws, path)| ws.folders.iter().any(|f| Path::new(path).starts_with(f)))
+            .filter(|(ws, path)| {
+                ws.folders
+                    .iter()
+                    .any(|f| detached_core::any_path::inside(path, f).is_some())
+            })
             .enumerate()
             .map(|(n, (ws, path))| {
                 let (of, scope) = (ws.id.clone(), scope.clone());
@@ -170,7 +186,7 @@ impl Render for Page {
                     let (workspace, path) = (of.clone(), to.clone());
                     edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
                 });
-                setting(("settings.excluded", n), shorten_home(path))
+                setting(("settings.excluded", n), shown_path(path, local))
                     .when(all.len() > 1, |row| row.about(ws.name.clone()))
                     .control(back)
             })
@@ -181,7 +197,7 @@ impl Render for Page {
             .on_click(move |_, window, cx| repos::new_workspace(machine.clone(), window, cx));
         settings_page("settings.workspace", "Workspaces", [new])
             .children(host)
-            .child(list(&all, &scope))
+            .child(list(&all, &scope, cx))
             .child(repositories)
             .children((!mains.is_empty()).then(|| bases(&mains, &scope)))
             .when(!removed.is_empty(), |page| {

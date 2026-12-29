@@ -1406,18 +1406,17 @@ fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppCo
         .unwrap_err()
         .to_string();
     let read = foreground
-        .block_test(cx.read(|cx| {
-            scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), String::new(), None)
-        }))
+        .block_test(
+            cx.read(|cx| scope.plugin_file_read(cx, "demo".into(), "a.demo", String::new(), None)),
+        )
         .unwrap_err()
         .to_string();
-    let (_q, run_task) = cx.read(|cx| {
-        scope.plugin_file_run(cx, "demo".into(), "a.demo".into(), String::new(), 1, None)
-    });
+    let (_q, run_task) =
+        cx.read(|cx| scope.plugin_file_run(cx, "demo".into(), "a.demo", String::new(), 1, None));
     let run = foreground.block_test(run_task).unwrap_err().to_string();
     let complete = foreground
         .block_test(cx.read(|cx| {
-            scope.plugin_file_complete(cx, "demo".into(), "a.demo".into(), String::new(), 1, 0)
+            scope.plugin_file_complete(cx, "demo".into(), "a.demo", String::new(), 1, 0)
         }))
         .unwrap_err()
         .to_string();

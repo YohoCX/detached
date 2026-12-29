@@ -1,11 +1,12 @@
 //! Every key by what it does; Enter does it.
 
 use gpui_kit::{App, AppContext, Window};
-use kit::basis::Icon;
+use kit::basis::{Icon, give_back};
 use kit::fuzzy;
 use kit::patterns::{Chooser, Line, group, level, line};
 
 use super::palette::{GROUPS, action_group, action_icon};
+use crate::actions::Action;
 use crate::{actions, keymap, settings, window};
 
 const SHEET: &str = "keymap.sheet";
@@ -16,38 +17,31 @@ pub(super) fn toggle(window: &mut Window, cx: &mut App) {
     }
     let terminal = keymap::in_terminal(window, cx);
     let return_focus = window.focused(cx).map(|f| f.downgrade());
-    let available: Vec<_> = actions::all_in(Some(window), cx)
-        .into_iter()
-        .filter(|(a, _)| a.id != SHEET)
-        .collect();
+    let all = actions::all_in(Some(window), cx);
     let keys = level("Keyboard shortcuts", "Find an action or its keys", {
-        move |typed, cx| lines(typed.trim(), terminal, &available, cx)
+        move |typed, cx| lines(typed.trim(), terminal, &all, cx)
     });
     let close = move |w: &mut Window, cx: &mut App| {
         window::sink(w, cx);
         if let Some(focus) = return_focus.as_ref().and_then(|f| f.upgrade()) {
-            w.focus(&focus, cx);
+            give_back(focus, w, cx);
         }
     };
     let chooser = cx.new(|cx| Chooser::new(SHEET, keys, "", close, window, cx));
     window::float(SHEET, chooser, window, cx);
 }
 
-fn lines(
-    typed: &str,
-    terminal: bool,
-    available: &[(actions::Action, Option<&'static str>)],
-    cx: &App,
-) -> Vec<Line> {
-    let all: Vec<_> = available
-        .iter()
-        .map(|&(action, off)| {
+type Known = (Action, Option<&'static str>);
+
+fn lines(typed: &str, terminal: bool, all: &[Known], cx: &App) -> Vec<Line> {
+    let all: Vec<_> = (all.iter().filter(|(a, _)| a.id != SHEET))
+        .map(|(action, off)| {
             let keys = keymap::chords(action.id, terminal, cx).join("  ");
-            (action, off.is_none(), keys)
+            (*action, off.is_none(), keys)
         })
         .filter(|(.., keys)| !keys.is_empty())
         .collect();
-    let bare = |keys: &str| keys.to_lowercase().replace([' ', '+'], "");
+    let query = keymap::Query::new(typed);
     let mut lines = Vec::new();
     for name in GROUPS {
         let own: Vec<_> = (all.iter())
@@ -56,7 +50,7 @@ fn lines(
         let mut found = fuzzy::filter(&own, typed, |(a, ..)| a.title);
         let named: Vec<_> = found.iter().map(|hit| hit.item.0.id).collect();
         let keyed = (own.iter())
-            .filter(|(a, _, keys)| !named.contains(&a.id) && bare(keys).contains(&bare(typed)));
+            .filter(|(a, ..)| !named.contains(&a.id) && query.matches_action(a.id, terminal, cx));
         found.extend(keyed.map(|item| fuzzy::Hit {
             item,
             indices: vec![],

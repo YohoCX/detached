@@ -4,8 +4,8 @@ use ::markdown::ParseOptions;
 use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::base::text::CodeBlock;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ImageFormat, TestAppContext, VisualTestContext};
+use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
+use gpui_kit::{ImageFormat, Modifiers, TestAppContext, VisualTestContext, Window};
 
 use super::image::decode_base64;
 use super::prepare::{escape_html, is_closed_fence, pieces, slug, visit};
@@ -607,4 +607,41 @@ fn a_wide_table_keeps_its_words_whole_and_scrolls_sideways(cx: &mut TestAppConte
             .find(|t| t.text() == "international_settlement");
         assert!(last.unwrap().bounds().right() <= px(320.));
     });
+}
+
+#[gpui_kit::test]
+fn a_copy_button_and_a_diagram_are_told_from_the_others(cx: &mut TestAppContext) {
+    let wide = "| alpha_column | beta_column | gamma_column | delta_column |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |";
+    let blocks = [
+        "```sh\nls\n```",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        wide,
+        "> one\n>\n> two",
+    ];
+    for block in blocks {
+        // A comment keeps two quotes apart.
+        let twice = format!("{block}\n\n<!-- -->\n\n{block}");
+        let (_, mut window) = drawn(&twice, Options::default(), cx);
+        let count = |w: &mut Window, says: &str| {
+            let all = w.elements();
+            let one = |e: &&ElementSnapshot| e.label().is_some_and(|l| l.starts_with(says));
+            let places: Vec<_> = all
+                .iter()
+                .filter(one)
+                .map(|e| e.bounds().center())
+                .collect();
+            places
+        };
+        let copies = window.update(|w, _| count(w, "Copy the"));
+        assert_eq!(copies.len(), 2, "{block}");
+        window.simulate_click(copies[0], Modifiers::none());
+        settle(&mut window);
+        assert_eq!(window.update(|w, _| count(w, "Copied")).len(), 1, "{block}");
+    }
+    let twice = "```mermaid\ngraph TD; A-->B\n```\n\n".repeat(2);
+    let (_, mut window) = drawn(&twice, agent_options(true), cx);
+    let mut pictures = window.update(|w, _| w.elements());
+    pictures.retain(|e| e.label() == Some("Diagram"));
+    assert_eq!(pictures.len(), 2);
+    assert_ne!(pictures[0].path(), pictures[1].path());
 }

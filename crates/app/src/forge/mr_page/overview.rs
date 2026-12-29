@@ -12,7 +12,7 @@ use kit::controls::{Button, button, field, icon_button, item, menu, menu_button,
 use kit::tokens::{space, width};
 
 use super::super::mr::is_gitlab;
-use super::review::PendingReview;
+use super::review::{PendingReview, SUMMARY};
 use super::{MrPage, Tab};
 use crate::window::confirm;
 
@@ -276,6 +276,7 @@ impl MrPage {
         if ui_state::get::<PendingReview>(&self.review_key, cx) == self.pending_review {
             ui_state::set(&self.review_key, None::<PendingReview>, cx);
             self.review.update(cx, |s, cx| s.set_value("", window, cx));
+            self.drafts.put(SUMMARY, "", cx);
         }
         self.pending_review = ui_state::get(&self.review_key, cx);
         cx.notify();

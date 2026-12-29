@@ -279,7 +279,7 @@ impl Tree {
         let Some(listing) = self.roots.get(repo) else {
             return vec![];
         };
-        let at_ref = listing.rev.is_some();
+        let at_ref = listing.listed_rev(cx).is_some();
         let rows = self.file_rows(repo, listing, nest, hidden, cx).into_iter();
         let mut out: Vec<Line> = rows
             .map(|mut row| {

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize, de::value::MapDeserializer};
 use serde_json::Value;
 
-use crate::adapters::{CLAUDE, PROVIDERS};
+use crate::adapters::{self, CLAUDE, PROVIDERS, Provider};
 use crate::backend::{Account, Mode, Model, SlashCommand};
 use crate::error::{Error, Result};
 use crate::settings::{Settings, WorkLimit};
@@ -133,9 +133,17 @@ pub enum PresetEdit {
 
 impl PresetEdit {
     pub fn save(self, core: &AppState) -> Result<()> {
+        let config = core.get_settings().block(adapters::BLOCK);
+        let config = config.unwrap_or_default();
         let edit = |preset: &mut Preset| match self {
             Self::Provider(id) => preset.provider = id,
-            Self::Works(works) => preset.set_works(works),
+            Self::Works(works) => {
+                preset.set_works(works);
+                // The one the page speaks of works exactly so.
+                if let Some(p) = preset.agent(&config) {
+                    preset.choices(p.id).mode = Some(works.mode().as_str().into());
+                }
+            }
             Self::SecondOpinion(when) => preset.second_opinion = when,
             Self::Model { provider, model } => {
                 let effort = preset.usual_effort(&provider, model.as_deref());
@@ -149,6 +157,12 @@ impl PresetEdit {
 }
 
 impl Preset {
+    /// The agent of new missions, of those that `config` has on.
+    pub fn agent(&self, config: &adapters::Config) -> Option<&'static Provider> {
+        let mut on = PROVIDERS.into_iter().filter(|p| config.shows(p));
+        (on.clone().find(|p| p.id == self.provider)).or_else(|| on.next())
+    }
+
     pub fn works(&self, provider: &str) -> Works {
         Works::of(self.providers.get(provider).and_then(|c| c.mode.as_deref()))
     }
@@ -265,6 +279,15 @@ impl Preset {
     pub fn save_cache(core: &AppState, edit: impl FnOnce(&mut Self)) -> Result<Settings> {
         let _guard = SAVE.lock().map_err(|e| Error::Other(e.to_string()))?;
         Self::edit(core, false, edit)
+    }
+
+    /// The edit on a copy of the settings, before it is saved.
+    pub fn show(settings: &mut Settings, edit: impl FnOnce(&mut Self)) {
+        let mut preset = Self::read(settings);
+        edit(&mut preset);
+        if let Ok(block) = serde_json::to_value(preset) {
+            settings.other.insert(BLOCK.into(), block);
+        }
     }
 
     fn edit(core: &AppState, recover: bool, edit: impl FnOnce(&mut Self)) -> Result<Settings> {

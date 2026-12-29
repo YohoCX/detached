@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 use detached_core::settings::Keymap;
 use detached_core::state::AppState;
 use gpui_kit::{
-    App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, Task, Window,
+    App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, Subscription, Task,
+    Window,
 };
 
 use crate::actions::{self, Run};
-use chord::format_key;
 use kernel::blocking;
 use kit::controls::{Item, item};
 use kit::frame::KeyGroup;
@@ -328,17 +328,9 @@ pub fn tip(title: &str, id: &str, cx: &App) -> String {
 }
 
 fn format_for(id: &str, bound: &Bound, terminal: bool, mac: bool) -> String {
-    let Some((_, c)) = bound.visible.iter().find(|(i, _)| *i == id) else {
-        return String::new();
-    };
-    if terminal
-        && let Chord::Keys(k) = c
-        && let Some(shifted) =
-            shifted_for_terminal(id, k, &bound.visible, &bound.config.terminal, mac)
-    {
-        return format_key(&shifted, mac);
-    }
-    format(c, mac)
+    effective_chords(id, bound, terminal, mac)
+        .next()
+        .map_or_else(String::new, |c| format(&c, mac))
 }
 
 /// The chord shown next to an action's name; empty when unbound.
@@ -365,22 +357,62 @@ pub fn chord_for_context(id: &str, terminal: bool, cx: &App) -> String {
         .map_or_else(String::new, |b| format_for(id, b, terminal, MAC))
 }
 
+fn effective_chords<'a>(
+    id: &'a str,
+    bound: &'a Bound,
+    terminal: bool,
+    mac: bool,
+) -> impl Iterator<Item = Chord> + 'a {
+    bound
+        .visible
+        .iter()
+        .filter(move |(i, _)| *i == id)
+        .map(move |(_, chord)| match chord {
+            Chord::Keys(k) if terminal => {
+                shifted_for_terminal(id, k, &bound.visible, &bound.config.terminal, mac)
+                    .map_or_else(|| chord.clone(), Chord::Keys)
+            }
+            _ => chord.clone(),
+        })
+}
+
 /// Every chord of the action, as they work in a terminal or outside one.
 pub(crate) fn chords(id: &str, terminal: bool, cx: &App) -> Vec<String> {
     let Some(bound) = cx.try_global::<Bound>() else {
         return vec![];
     };
-    let own = bound.visible.iter().filter(|(i, _)| *i == id);
-    own.map(|(_, chord)| {
-        let shifted = match chord {
-            Chord::Keys(k) if terminal => {
-                shifted_for_terminal(id, k, &bound.visible, &bound.config.terminal, MAC)
-            }
-            _ => None,
+    effective_chords(id, bound, terminal, MAC)
+        .map(|c| format(&c, MAC))
+        .collect()
+}
+
+/// What a shortcut search asks for: words, and the keys they may name.
+pub(crate) struct Query {
+    words: String,
+    strokes: Option<Vec<String>>,
+}
+
+impl Query {
+    pub(crate) fn new(words: &str) -> Self {
+        let words = words.trim().to_lowercase();
+        let strokes = parse(&words, MAC).map(|c| chord::strokes(&c));
+        Self { words, strokes }
+    }
+
+    pub(crate) fn matches_action(&self, id: &str, terminal: bool, cx: &App) -> bool {
+        let Some(bound) = cx.try_global::<Bound>() else {
+            return false;
         };
-        shifted.map_or_else(|| format(chord, MAC), |k| format_key(&k, MAC))
-    })
-    .collect()
+        effective_chords(id, bound, terminal, MAC)
+            .any(|c| chord::matches_chord(&c, &self.words, self.strokes.as_deref(), MAC))
+    }
+
+    pub(super) fn finds(&self, a: &actions::Action, cx: &App) -> bool {
+        self.words.is_empty()
+            || a.title.to_lowercase().contains(&self.words)
+            || a.id.to_lowercase().contains(&self.words)
+            || self.matches_action(a.id, false, cx)
+    }
 }
 
 /// The action's first single-stroke chord in GPUI keystroke syntax, e.g. `cmd-8` or `ctrl-8`.
@@ -576,4 +608,9 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
         visible,
         config: config.clone(),
     });
+}
+
+/// Calls `f` whenever the active key bindings change.
+pub fn observe(cx: &mut App, f: impl Fn(&mut App) + 'static) -> Subscription {
+    cx.observe_global::<Bound>(f)
 }

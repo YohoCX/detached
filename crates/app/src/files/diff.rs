@@ -488,6 +488,7 @@ impl Render for DiffView {
             })
             .child(self.head(cx))
             .children(conflicted.map(head::conflicts))
+            .children(self.patch.read(cx).failed())
             .child(
                 div()
                     .id("diff.body")

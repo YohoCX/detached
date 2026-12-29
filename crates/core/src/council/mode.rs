@@ -69,6 +69,10 @@ const STAGES: &[&str] = &[
     "scout",
 ];
 
+pub(crate) fn is_stage(role: &str) -> bool {
+    STAGES.contains(&role)
+}
+
 /// How much of a mode sits: an agent's call is standard unless it says otherwise, the owner's deep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

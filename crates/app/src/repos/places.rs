@@ -17,7 +17,7 @@ pub(crate) use sheets::{delete_workspace, new_workspace, rename_workspace};
 
 use super::Selection;
 use crate::remote::{self, HostView, Hosts, machine_name};
-use crate::util::{LOCAL_NAME, count_label, repo_counts, shorten_home};
+use crate::util::{LOCAL_NAME, count_label, repo_counts};
 use crate::{actions, shell, window};
 
 const LIST: &str = "places";
@@ -137,7 +137,7 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         next.read(cx).state(),
         LinkState::Down | LinkState::Reconnecting
     ) {
-        next.read(cx).retry();
+        remote::retry_host(&host.id, cx);
     }
     kernel::activity::say(format!("Connecting to {}…", host.name), false, cx);
     let handle = window.map(|w| w.window_handle());
@@ -256,18 +256,6 @@ fn host_workspaces(host: &HostView, cx: &App) -> Vec<(String, String, Option<Vec
         .collect()
 }
 
-fn display_path(path: &str, local: bool) -> String {
-    if local {
-        return shorten_home(path);
-    }
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() || trimmed.ends_with(':') {
-        path[..path.len().min(trimmed.len() + 1)].to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 fn workspace_name(machine: &Machine, ws_id: &str, cx: &App) -> String {
     match machine {
         Machine::Local => Settings::get(cx)
@@ -336,13 +324,13 @@ fn open_terminal(machine: &Machine, window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::display_path;
+    use crate::util::shown_path;
 
     #[test]
     fn remote_display_path_strips_trailing_separators_except_roots() {
-        assert_eq!(display_path("/srv/app/", false), "/srv/app");
-        assert_eq!(display_path("/", false), "/");
-        assert_eq!(display_path(r"C:\dev\", false), r"C:\dev");
-        assert_eq!(display_path(r"C:\", false), r"C:\");
+        assert_eq!(shown_path("/srv/app/", false), "/srv/app");
+        assert_eq!(shown_path("/", false), "/");
+        assert_eq!(shown_path(r"C:\dev\", false), r"C:\dev");
+        assert_eq!(shown_path(r"C:\", false), r"C:\");
     }
 }

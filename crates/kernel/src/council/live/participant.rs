@@ -5,11 +5,12 @@ use detached_core::council::brief;
 use detached_core::council::debate;
 use detached_core::council::mode::{self, Stage};
 use detached_core::council::record::Event;
-use detached_core::host::Act;
+use detached_core::council::run::Prepared;
+use detached_core::host::{Act, Finding};
 use detached_core::run_record::TurnRecord;
 use gpui::{App, Context, Entity};
 
-use super::{Council, Status, write_pointer};
+use super::{Council, Live, Phase, Status, write_pointer};
 use crate::blocking;
 use crate::host::{Identity, Scope};
 use crate::session::{self, Answer, Item, Seat, Session, Told, limits};
@@ -33,6 +34,7 @@ impl Council {
         let (provider, model) = mode::provider(&l.model);
         let mut spec = Spec::new(provider, &l.cwd.display().to_string(), kind);
         (spec.model, spec.effort) = (model.map(String::from), Some(l.effort.clone()));
+        spec.effort.take_if(|e| e.is_empty());
         spec.council = true;
         spec.mode = match (trusted, is_scout) {
             (_, true) => debate::scout_mode(provider).as_str(),
@@ -88,12 +90,11 @@ impl Council {
             who: Identity::participant(&self.repo, scope, can),
             accept: (kind == Kind::Chat).then(|| self.repo.clone()),
         };
-        let past = l.sid.clone().filter(|_| !l.restart);
-        let resumed = past.is_some();
+        let past = l.sid.clone().filter(|_| l.briefed && !l.restart);
         let started = Event::ParticipantStarted {
             participant: l.name.clone(),
             role: l.role.clone(),
-            lenses: vec![],
+            lenses: seat_lenses(&p, l, is_scout),
             stage: l.stage,
             model: l.model.clone(),
             effort: l.effort.clone(),
@@ -104,6 +105,7 @@ impl Council {
         let (guard, exit) = futures::channel::oneshot::channel();
         spec.exit_guard = Some(Arc::new(guard));
         self.exits.push(exit);
+        let resumed = past.is_some();
         let s = Session::open_council(spec, past, seat, &self.scope, cx);
         let watched = name.to_string();
         let mut told = Told::default();
@@ -117,7 +119,10 @@ impl Council {
         let l = &mut self.live[i];
         (l.session, l._watch, l.status, l.last) = (Some(s), Some(watch), Status::Running, now);
         (l.read, l.prompted, l.counted, l.pulse) = (0, false, 0, (0, 0));
-        l.resumed = resumed;
+        l.briefed = resumed;
+        if !resumed {
+            l.sid = None;
+        }
         l.recorded = None;
         l.reported = false;
         self.emit(started, cx);
@@ -221,7 +226,7 @@ impl Council {
             session::State::Idle if !self.live[i].prompted && self.state.paused.is_none() => {
                 let text = self.prompt_text(i, name);
                 let l = &mut self.live[i];
-                (l.prompted, l.last) = (true, now);
+                (l.prompted, l.briefed, l.restart, l.last) = (true, true, false, now);
                 s.update(cx, |s, cx| s.prompt(text, cx));
             }
             session::State::Ended(end) => {
@@ -230,9 +235,8 @@ impl Council {
                     session::End::Trust => "Its tree's agent settings changed.".into(),
                     session::End::Failed(e) => {
                         // A resume that cannot start starts over with the brief.
-                        if self.live[i].sid.is_some() && !self.live[i].restart {
-                            self.live[i].restart = true;
-                        }
+                        let l = &mut self.live[i];
+                        l.restart |= l.briefed && !l.prompted && l.sid.is_some();
                         e
                     }
                     session::End::Closed | session::End::Hibernated => "Its session closed.".into(),
@@ -246,7 +250,7 @@ impl Council {
     fn prompt_text(&mut self, i: usize, name: &str) -> String {
         let cause = self.live[i].retry_cause.take();
         let l = &self.live[i];
-        if l.resumed {
+        if l.briefed {
             match cause.filter(|c| !c.is_empty()) {
                 Some(cause) => format!("{CONTINUE} Previous attempt failed: {cause}"),
                 None => CONTINUE.to_string(),
@@ -309,9 +313,14 @@ impl Council {
         match failure {
             Some(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
                 self.live[i].prompted = false;
-                self.until = None;
-                let (provider, _) = mode::provider(&self.live[i].model);
-                self.pause(provider.out_of_extra_usage(), cx);
+                let held =
+                    self.state.paused.is_some() && self.until.is_none() && !self.offline_paused;
+                if !held {
+                    self.until = None;
+                    self.offline_paused = false;
+                    let (provider, _) = mode::provider(&self.live[i].model);
+                    self.pause(provider.out_of_extra_usage(), cx);
+                }
             }
             Some(f) if limits::limited(&f) => {
                 let Some(s) = &self.live[i].session else {
@@ -322,6 +331,9 @@ impl Council {
                 self.task(cx, async move |this, cx| {
                     let resets = resets.await;
                     this.update(cx, |p, cx| {
+                        if p.phase != Phase::Running {
+                            return;
+                        }
                         p.back_off(resets, cx);
                         if let Some(i) = p.find(&name) {
                             p.live[i].prompted = false;
@@ -384,45 +396,7 @@ impl Council {
                 };
                 self.emit(e, cx);
             }
-            Act::ReportFinding(mut f) => {
-                f.file = brief::git_path(&f.file);
-                let Some(p) = self.prepared.clone() else {
-                    return;
-                };
-                self.live[i].raised += 1;
-                let id = format!("{name}-{}", self.live[i].raised);
-                self.checking += 1;
-                let (core, name) = (crate::core(cx).clone(), name.to_string());
-                let check = blocking::run(cx, move || {
-                    let s = &p.subject;
-                    let repo = std::path::Path::new(&s.repo);
-                    let checked = brief::quote(
-                        &core.env(),
-                        repo,
-                        &s.head_sha,
-                        &f.file,
-                        f.line,
-                        f.end_line,
-                        &f.quote,
-                    );
-                    (f, checked.err())
-                });
-                self.task(cx, async move |this, cx| {
-                    let (finding, unverified) = check.await;
-                    this.update(cx, |p, cx| {
-                        p.checking -= 1;
-                        let e = Event::Finding {
-                            participant: name,
-                            id,
-                            finding,
-                            unverified,
-                        };
-                        p.emit(e, cx);
-                        p.schedule(cx);
-                    })
-                    .ok();
-                });
-            }
+            Act::ReportFinding(f) => self.report_finding(i, name, f, cx),
             Act::ReportVerdict(verdict) => {
                 let (model, earlier) = (self.live[i].model.clone(), self.live[i].earlier.clone());
                 self.emit(
@@ -493,6 +467,49 @@ impl Council {
         }
     }
 
+    fn report_finding(&mut self, i: usize, name: &str, mut f: Finding, cx: &mut Context<Self>) {
+        f.file = brief::git_path(&f.file);
+        let Some(p) = self.prepared.clone() else {
+            return;
+        };
+        self.live[i].raised += 1;
+        let id = format!("{name}-{}", self.live[i].raised);
+        self.checking += 1;
+        let (core, name) = (crate::core(cx).clone(), name.to_string());
+        let check = blocking::run(cx, move || {
+            let s = &p.subject;
+            let repo = std::path::Path::new(&s.repo);
+            let checked = brief::quote(
+                &core.env(),
+                repo,
+                &s.head_sha,
+                &f.file,
+                f.line,
+                f.end_line,
+                &f.quote,
+            );
+            (f, checked.err())
+        });
+        self.task(cx, async move |this, cx| {
+            let (finding, unverified) = check.await;
+            this.update(cx, |p, cx| {
+                p.checking -= 1;
+                if p.phase != Phase::Running {
+                    return;
+                }
+                let e = Event::Finding {
+                    participant: name,
+                    id,
+                    finding,
+                    unverified,
+                };
+                p.emit(e, cx);
+                p.schedule(cx);
+            })
+            .ok();
+        });
+    }
+
     /// Writes where the participant's transcript is.
     fn pointer(&mut self, name: &str, id: &str, cx: &mut Context<Self>) {
         let Some(p) = self.prepared.clone() else {
@@ -531,6 +548,23 @@ impl Council {
             });
             self.record_turn(i, record, cx);
         }
+    }
+}
+
+fn seat_lenses(p: &Prepared, l: &Live, is_scout: bool) -> Vec<String> {
+    match (is_scout, l.stage) {
+        (true, _) => p.scout.lenses.clone(),
+        (false, Stage::Find) => p
+            .finders
+            .iter()
+            .find(|f| f.name == l.name)
+            .map_or_else(Vec::new, |f| f.role.lenses.clone()),
+        (false, Stage::Merge) => p.merge.lenses.clone(),
+        (false, Stage::Verify | Stage::Gate) => p.verifier.lenses.clone(),
+        (false, Stage::Rebut) => p.rebuttal.lenses.clone(),
+        (false, Stage::Synthesize) => p.synthesizer.lenses.clone(),
+        (false, Stage::Cluster) => p.cluster.lenses.clone(),
+        (false, Stage::Rank) => p.ranker.lenses.clone(),
     }
 }
 

@@ -30,7 +30,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.jira"),
         badge: None,
         view: |w, cx| cx.new(|cx| JiraView::new(w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: None,
     };
     panel::register_tool(cx, app);

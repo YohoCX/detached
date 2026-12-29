@@ -205,6 +205,78 @@ pub(crate) fn fetched(cx: &mut App, scope: &ScopeId, repo: &str) {
     publish(cx, scope, [On::Fetched(repo.into())].into());
 }
 
+fn family_root<'a>(w: workspace::View<'a>, scope: &ScopeId, repo: &'a str) -> &'a str {
+    let path = w.path_key_in(scope, repo);
+    let main = w
+        .listed_repos_in(scope)
+        .find(|r| w.path_key_in(scope, &r.path) == path)
+        .and_then(|r| r.worktree_of.as_deref())
+        .or_else(|| {
+            w.sessions_in(scope)
+                .iter()
+                .flat_map(|s| &s.members)
+                .find(|m| w.path_key_in(scope, &m.path) == path)
+                .map(|m| m.repo.as_str())
+        });
+    w.path_key_in(scope, main.unwrap_or(path))
+}
+
+pub(crate) fn status_family(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let paths = {
+        let w = Workspace::get(cx);
+        let key = family_root(w, scope, repo);
+        let mut seen = HashSet::new();
+        let family = w
+            .listed_repos_in(scope)
+            .filter(|r| w.path_key_in(scope, r.worktree_of.as_deref().unwrap_or(&r.path)) == key)
+            .map(|r| r.path.as_str());
+        std::iter::once(repo)
+            .chain(family)
+            .chain(std::iter::once(key))
+            .filter(|p| seen.insert(w.path_key_in(scope, p).to_owned()))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    for path in paths {
+        status_in(cx, scope, &path).detach();
+    }
+}
+
+pub(crate) fn fetched_family(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let w = Workspace::get(cx);
+    let path = w.path_key_in(scope, repo);
+    let key = family_root(w, scope, repo);
+    let mut paths: Vec<_> = w
+        .listed_repos_in(scope)
+        .filter(|r| w.path_key_in(scope, r.worktree_of.as_deref().unwrap_or(&r.path)) == key)
+        .map(|r| r.path.clone())
+        .collect();
+    let mut seen: HashSet<_> = paths
+        .iter()
+        .map(|p| w.path_key_in(scope, p).to_owned())
+        .collect();
+    if paths.is_empty() {
+        seen.insert(path.to_owned());
+        paths.push(repo.to_owned());
+    }
+    let extra: Vec<_> = w
+        .sessions_in(scope)
+        .iter()
+        .flat_map(|s| &s.members)
+        .filter(|m| w.path_key_in(scope, &m.repo) == key)
+        .filter(|m| seen.insert(w.path_key_in(scope, &m.path).to_owned()))
+        .map(|m| m.path.clone())
+        .collect();
+    for path in paths {
+        fetched(cx, scope, &path);
+    }
+    for path in extra {
+        let on = On::Fetched(path);
+        resource::input(cx, Input::On(on.clone()));
+        publish(cx, scope, [on].into());
+    }
+}
+
 pub(crate) fn mr_remote(cx: &mut App, repo: String) {
     let path = WatchPath::Repo(repo.clone());
     let on = On::MrRemote(repo);
@@ -214,6 +286,26 @@ pub(crate) fn mr_remote(cx: &mut App, repo: String) {
         if let Some(feed) = &entry.feed {
             (feed.emit)(on.clone());
         }
+    }
+}
+
+pub(crate) fn mr_remotes(cx: &mut App) {
+    let mut paths = BTreeSet::new();
+    let w = Workspace::get(cx);
+    for scope in local_scopes(cx) {
+        paths.extend(w.listed_repos_in(&scope).map(|r| r.path.clone()));
+        let members = w.sessions_in(&scope).iter().flat_map(|s| &s.members);
+        paths.extend(members.map(|m| m.path.clone()));
+    }
+    for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
+        for path in &entry.paths {
+            if let WatchPath::Repo(path) = path {
+                paths.insert(path.clone());
+            }
+        }
+    }
+    for repo in paths {
+        mr_remote(cx, repo);
     }
 }
 
@@ -260,7 +352,12 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
             for input in &inputs {
                 if matches!(
                     input,
-                    On::Refs(_) | On::Tasks | On::Jira | On::JiraIssue(_) | On::PluginLog
+                    On::Refs(_)
+                        | On::Tasks
+                        | On::Jira
+                        | On::JiraIssue(_)
+                        | On::Plugins
+                        | On::PluginLog
                 ) || input
                     .watch()
                     .is_some_and(|path| entry.paths.contains(&path))
@@ -272,47 +369,93 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     }
 }
 
-pub(crate) fn publish_local(cx: &mut App, on: On) {
-    resource::input(
-        cx,
-        Input::Machine(&crate::calls::Machine::Local, on.clone()),
-    );
+pub(crate) fn publish_local(cx: &mut App, inputs: BTreeSet<On>) {
+    if inputs.is_empty() {
+        return;
+    }
+    resource::input(cx, Input::Machine(&crate::calls::Machine::Local, &inputs));
     for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
         if let Some(feed) = &entry.feed {
-            (feed.emit)(on.clone());
+            for on in &inputs {
+                (feed.emit)(on.clone());
+            }
         }
     }
 }
 
-pub(crate) fn limits_changed(cx: &mut App) {
-    publish_local(cx, On::Limits);
+pub(crate) fn plugin(cx: &mut App, scope: &detached_core::plugins::Scope, on: On) {
+    let inputs = [on].into();
+    match scope {
+        detached_core::plugins::Scope::Global => publish_local(cx, inputs),
+        detached_core::plugins::Scope::Workspace(ws) => {
+            publish(cx, &ScopeId::local(ws.clone()), inputs);
+        }
+    }
 }
 
-pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
+fn local_scopes(cx: &App) -> HashSet<ScopeId> {
+    let mut scopes = crate::remote::subscribed(cx);
+    scopes.extend(Workspace::all(cx).map(|w| w.local_id().clone()));
+    scopes
+}
+
+pub(crate) fn limits_changed(cx: &mut App) {
+    publish_local(cx, [On::Limits].into());
+}
+
+/// `repo` and all other checkouts of its repository on this computer.
+pub(crate) fn checkouts_of(cx: &App, repo: &str) -> BTreeSet<String> {
+    let listed = Workspace::all(cx).flat_map(|w| {
+        let id = w.local_id();
+        let main = family_root(w, id, repo).to_owned();
+        let of = move |r: &&RepoInfo| family_root(w, id, &r.path) == main;
+        w.repos_in(id).iter().filter(of).map(|r| r.path.clone())
+    });
+    listed.chain([repo.to_owned()]).collect()
+}
+
+fn family_targets(cx: &App, scope: &ScopeId, repo: &str) -> HashMap<ScopeId, BTreeSet<String>> {
     let w = Workspace::get(cx);
-    let root = |id: &ScopeId, path: &str| {
-        let path = w.path_key_in(id, path);
-        let main = w
-            .repos_in(id)
-            .iter()
-            .find(|r| w.path_key_in(id, &r.path) == path)
-            .and_then(|r| r.worktree_of.as_deref())
-            .or_else(|| {
-                w.sessions_in(id)
-                    .iter()
-                    .flat_map(|s| &s.members)
-                    .find(|m| w.path_key_in(id, &m.path) == path)
-                    .map(|m| m.repo.as_str())
-            });
-        w.path_key_in(id, main.unwrap_or(path)).to_owned()
-    };
-    let main = root(scope, repo);
-    let mut targets: HashMap<_, BTreeSet<_>> = HashMap::new();
+    let main = family_root(w, scope, repo);
+    let mut targets: HashMap<ScopeId, BTreeSet<String>> = HashMap::new();
     for interest in interests(cx).filter(|i| i.scope.is_local()) {
         for path in &interest.paths {
             if let WatchPath::Repo(path) = path
-                && (path == repo || root(&interest.scope, path) == main)
+                && (path == repo || family_root(w, &interest.scope, path) == main)
             {
+                targets
+                    .entry(interest.scope.clone())
+                    .or_default()
+                    .insert(path.clone());
+            }
+        }
+    }
+    targets
+}
+
+pub(crate) fn forge(cx: &mut App, scope: &ScopeId, repo: &str, on: fn(String) -> On) {
+    let mut targets = family_targets(cx, scope, repo);
+    targets
+        .entry(scope.clone())
+        .or_default()
+        .insert(repo.to_owned());
+    for (id, paths) in targets {
+        publish(cx, &id, paths.into_iter().map(on).collect());
+    }
+}
+
+pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
+    for (id, paths) in family_targets(cx, scope, repo) {
+        let inputs = paths.into_iter().map(On::ProcessDefinitions).collect();
+        publish(cx, &id, inputs);
+    }
+}
+
+pub(crate) fn checks_changed(cx: &mut App) {
+    let mut targets: HashMap<ScopeId, BTreeSet<On>> = HashMap::new();
+    for interest in interests(cx).filter(|i| i.scope.is_local()) {
+        for path in &interest.paths {
+            if let WatchPath::Repo(path) = path {
                 targets
                     .entry(interest.scope.clone())
                     .or_default()
@@ -449,8 +592,7 @@ fn old_statuses(cx: &App, which: Which) -> Vec<(ScopeId, String)> {
     let away = cx.try_global::<Away>().map_or(0, |a| a.0);
     let loaded = cx.try_global::<Loaded>().map(|l| &l.0);
     let w = Workspace::get(cx);
-    let mut scopes = crate::remote::subscribed(cx);
-    scopes.extend(Workspace::all(cx).map(|w| w.local_id().clone()));
+    let scopes = local_scopes(cx);
     let mut seen = HashSet::new();
     let mut repos = Vec::new();
     let mut push = |scope: &ScopeId, path: &str| {
@@ -516,8 +658,8 @@ pub fn rescanning(cx: &App) -> bool {
 
 /// The window came forward: the folders are rescanned with the statuses loaded before the window
 /// last lost focus or while it was away, after a short absence only those the watcher may have
-/// missed; a resource older than its policy allows reloads, and the watcher is set again, which
-/// brings back a watch the OS dropped and reads the excludes again.
+/// missed; a resource older than its policy allows reloads, and the watcher reads the excludes
+/// again, rearming after a long absence to bring back a watch the OS dropped.
 pub fn activated(cx: &mut App) {
     let now = cx.background_executor().now();
     let since = cx.default_global::<Away>().1.take();
@@ -527,7 +669,9 @@ pub fn activated(cx: &mut App) {
     pass(cx, if long { Which::Old } else { Which::Unseen });
     resource::input(cx, Input::Activated);
     if cx.has_global::<Watch>() {
-        cx.global_mut::<Watch>().rearm = true;
+        let watch = cx.global_mut::<Watch>();
+        watch.refresh = true;
+        watch.rearm |= long;
         follow(cx);
     }
 }

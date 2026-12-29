@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use detached_core::asks::{Danger, Rules};
-use detached_core::backend::{self, Ask, Mode, Model, Reply, Setting, Tool};
+use detached_core::backend::{self, Ask, Config, Mode, Model, Reply, Setting, Tool};
 use detached_core::error::{Error, Result};
 use detached_core::host::Act;
 use detached_core::logger::Level;
@@ -9,7 +9,7 @@ use detached_core::said::Rule;
 use gpui::Context;
 
 use super::access::Worker;
-use super::{AUTO, Answer, Item, Session, State, guard};
+use super::{AUTO, Answer, Item, Session, State, Submission, guard, plan};
 use crate::settings::Settings;
 use crate::waiting;
 
@@ -18,6 +18,17 @@ impl Session {
     /// without the agent hearing more than an allow.
     pub fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
         self.answer_because(id, answer, None, cx)
+    }
+
+    /// Refuses the ask `id` of a worker, whom nobody writes to, and says `why`.
+    pub(crate) fn refuse(&mut self, id: &str, why: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.answer_because(id, Answer::Rejected, Some(why.into()), cx)?;
+        if self.backend.caps_for(self.spec.provider).hears_why {
+            self.note(format!("Refused by you: {why}"));
+        } else {
+            self.steer(Submission::from(backend::Prompt::from(why)), cx);
+        }
+        Ok(())
     }
 
     /// As `answer`; a refusal tells the agent `why`.
@@ -280,6 +291,81 @@ impl Session {
             Setting::Effort(_) => {}
         }
         Ok(())
+    }
+
+    /// What was picked for `id` and waits to be applied.
+    pub(super) fn picked(&self, id: &str) -> Option<&str> {
+        self.picked.iter().rev().find_map(|s| match s {
+            Setting::Mode(v) if id == "mode" => Some(v.as_str()),
+            Setting::Model(v) if id == "model" => Some(v),
+            Setting::Effort(v) if id == "effort" => Some(v),
+            _ => None,
+        })
+    }
+
+    /// The options as another machine shows them.
+    pub(super) fn config_shown(&self) -> Vec<Config> {
+        let mut config = self.config.clone();
+        for c in &mut config {
+            if let Some(value) = self.picked(&c.id) {
+                c.value = value.into();
+            }
+        }
+        config
+    }
+
+    /// `option` as it is once what was picked meanwhile is applied and a woken turn is over.
+    pub fn shown(&self, id: &str) -> Option<&str> {
+        self.picked(id).or_else(|| match id {
+            "mode" => self.configured_mode(),
+            _ => self.option(id),
+        })
+    }
+
+    pub(super) fn reconfigured(&mut self, config: Vec<Config>, cx: &mut Context<Self>) {
+        let works_on = |s: &Self| ["model", "effort"].map(|key| s.option(key).map(String::from));
+        let was = works_on(self);
+        self.config = config;
+        let now = works_on(self);
+        if was[0].is_some() && was[0] != now[0] {
+            // It was measured against the context of the other model.
+            (self.usage, self.parts) = (None, vec![]);
+        }
+        if was != now {
+            plan::lead_works_on(self, cx);
+        }
+    }
+
+    /// Whether the model in use takes images, as far as the agent says.
+    pub fn takes_images(&self) -> bool {
+        let model = self.option("model");
+        let model = model.and_then(|m| Model::find(&self.models, m));
+        model.and_then(|m| m.images).unwrap_or(self.images)
+    }
+
+    /// Says what was asked at the start and the agent does not have; the chat goes on without it.
+    pub(super) fn tell_left_out(&mut self) {
+        let mut said = vec![];
+        for (key, asked) in [("model", &self.spec.model), ("effort", &self.spec.effort)] {
+            let Some(asked) = asked
+                .as_deref()
+                .filter(|a| !a.is_empty() && *a != "default")
+            else {
+                continue;
+            };
+            let now = self.option(key).unwrap_or_default();
+            let model = Model::find(&self.models, asked).filter(|_| key == "model");
+            if asked == now || model.is_some_and(|m| m.matches(now)) {
+                continue;
+            }
+            let now = Some(now).filter(|now| !now.is_empty() && *now != "default");
+            let now = now.map_or("its usual one".into(), String::from);
+            said.push(format!(
+                "Asked for the {key} {asked}, the session runs on {now}."
+            ));
+        }
+        self.refused |= !said.is_empty();
+        said.into_iter().for_each(|text| self.note(text));
     }
 
     pub(crate) fn can_stop_tasks(&self) -> bool {

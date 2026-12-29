@@ -56,7 +56,7 @@ impl RepoInfo {
 pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
     let mut repos = BTreeMap::new();
     for f in folders {
-        let f = f.trim_end_matches('/');
+        let f = crate::any_path::trimmed(f);
         walk(Path::new(f), 0, f, excluded, &mut repos);
     }
     repos.into_values().collect()
@@ -66,16 +66,19 @@ pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
 /// its main and names it by its path below its main's root or, in a folder named alike, its branch.
 pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[String]) {
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    let env = state.env();
+    let has_linked = |main: &str| {
+        super::resolve_git_dir(&env, Path::new(main)).is_some_and(|d| d.join("worktrees").is_dir())
+    };
     let mains: Vec<_> = repos
         .iter()
-        .filter(|r| r.worktree_of.is_none() && Path::new(&r.path).join(".git/worktrees").is_dir())
+        .filter(|r| r.worktree_of.is_none() && has_linked(&r.path))
         .cloned()
         .collect();
     if mains.is_empty() {
         return;
     }
     let known: Vec<_> = repos.iter().map(|r| canon(Path::new(&r.path))).collect();
-    let env = state.env();
     for main in mains {
         let Ok(trees) = linked(&env, Path::new(&main.path)) else {
             continue;
@@ -88,7 +91,7 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
         for tree in trees.into_iter().filter(|t| t.prunable.is_none()) {
             let real = canon(&tree.path);
             let below = real.strip_prefix(&root).ok();
-            let name = below.map(|p| p.to_string_lossy().into_owned());
+            let name = below.map(|p| super::files::slashed(&p.to_string_lossy()));
             match known.iter().position(|k| *k == real) {
                 Some(i) => {
                     repos[i].worktree_of = Some(main.path.clone());
@@ -128,6 +131,13 @@ fn walk(
     }
     let dot_git = dir.join(".git");
     if dot_git.exists() {
+        let worktree_of = worktree_of(dir, &dot_git);
+        let real = |path: &str| crate::os::real(Path::new(path));
+        if let Some(main) = worktree_of.as_deref().map(real)
+            && excluded.iter().any(|path| real(path) == main)
+        {
+            return;
+        }
         let name = dir
             .strip_prefix(folder)
             .ok()
@@ -140,7 +150,7 @@ fn walk(
             path,
             name,
             folder: folder.into(),
-            worktree_of: worktree_of(dir, &dot_git),
+            worktree_of,
             read_only: false,
             held: false,
         });
@@ -303,6 +313,47 @@ mod tests {
     }
 
     #[test]
+    fn worktrees_leave_the_list_with_their_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("api/.git/worktrees/wt")).unwrap();
+        for (tree, main) in [("near", root.join("api")), ("far", "/elsewhere/web".into())] {
+            fs::create_dir_all(root.join(tree)).unwrap();
+            let git = format!("gitdir: {}/.git/worktrees/wt\n", main.display());
+            fs::write(root.join(tree).join(".git"), git).unwrap();
+        }
+        let folder = [root.to_string_lossy().into_owned()];
+        let found = |excluded: &[String]| {
+            let found = discover(&folder, excluded).into_iter();
+            found.map(|r| r.name).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&[]), ["api", "far", "near"]);
+        let api = root.join("api").to_string_lossy().into_owned();
+        assert_eq!(found(&[api]), ["far"]);
+    }
+
+    #[test]
+    fn worktrees_of_a_repository_whose_git_is_a_file_are_listed() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let [main, tree] = ["work/api", "trees/side"].map(|p| sb.path(p));
+        fs::create_dir_all(&main).unwrap();
+        fs::create_dir_all(sb.path("kept")).unwrap();
+        let git = sb.path("kept/api.git").display().to_string();
+        sb.git(&main, &["init", "-q", "--separate-git-dir", &git]);
+        sb.commit(&main, "a.txt", "a", "a");
+        let at = tree.display().to_string();
+        sb.git(&main, &["worktree", "add", "-qb", "side", &at]);
+        let work = sb.path("work").display().to_string();
+        let (_, repos) = sb.state.add_folder_in(None, work, false).unwrap();
+        let listed: Vec<_> = (repos.iter())
+            .map(|r| (crate::os::real(Path::new(&r.path)), r.worktree_of.clone()))
+            .collect();
+        let real = crate::os::real(&tree);
+        let of = Some(main.display().to_string());
+        assert_eq!(listed, [(crate::os::real(&main), None), (real, of)]);
+    }
+
+    #[test]
     fn main_checkouts_of_one_name_get_folders_until_they_differ() {
         let repo = |path: &str, name: &str, worktree_of: Option<&str>| RepoInfo {
             path: path.into(),
@@ -331,5 +382,32 @@ mod tests {
             "shop/web",
         ];
         assert_eq!(names, want);
+    }
+
+    #[test]
+    fn linked_worktrees_under_nested_branches_keep_forward_slashes() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let folder = sb.path("repos");
+        let repo = folder.join("api");
+        fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.commit(&repo, "a.txt", "a\n", "init");
+        let tree = crate::git::worktree::place(&sb.state.data_dir, &repo, &folder, "feat/login");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        sb.git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "feat/login",
+                tree.to_str().unwrap(),
+            ],
+        );
+        let folder_s = folder.to_str().unwrap().to_string();
+        let mut repos = discover(&[folder_s], &[]);
+        add_linked(&sb.state, &mut repos, &[]);
+        let wt = repos.iter().find(|r| r.worktree_of.is_some()).unwrap();
+        assert_eq!(wt.name, "feat/login");
     }
 }

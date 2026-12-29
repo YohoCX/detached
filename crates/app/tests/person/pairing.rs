@@ -1,9 +1,13 @@
 //! Two computers meet: a code from one, the same words on both, a yes on each side.
 
 use detached_app::util::LOCAL_NAME;
+use detached_core::remote::Invitation;
+use kernel::calls::Pipe;
+use kernel::remote::Pairing;
+use kernel::remote::devices::{self, Command, Reply};
 
 use crate::common;
-use crate::hand::Person;
+use crate::hand::{Person, Place};
 
 /// Copies a new code of the machine beside.
 fn code(me: &mut Person) -> String {
@@ -270,4 +274,139 @@ fn history_keeps_the_missions_of_a_machine_that_is_off() {
     me.sees("is not connected, so its chats cannot be read now");
     lets_in(me, true);
     me.hears("Rounded");
+}
+
+#[test]
+fn offline_remote_worktree_mission_loads_its_chats_after_reconnect() {
+    let mut me = Person::by_a_new_computer(|sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let (_, tree) = crate::past::past(sb, "api");
+        crate::past::said(sb, 1, &tree, "How do we ship it?");
+
+        let other_dir = sb.path("other");
+        std::fs::create_dir(&other_dir).unwrap();
+        let web = other_dir.join("web");
+        std::fs::rename(common::pushed(sb, "web"), &web).unwrap();
+        let other = detached_core::api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        detached_core::api::add_folder(
+            &sb.state,
+            Some(other.clone()),
+            other_dir.display().to_string(),
+        )
+        .unwrap();
+        let web_tree = sb.path("trees/web");
+        let at = web_tree.display().to_string();
+        sb.git(&web, &["worktree", "add", "-qb", "topic-web", &at]);
+        let set = detached_core::sessions::adopt(&sb.state, &other, "web work", &[at]).unwrap();
+        detached_core::sessions::archive(&sb.state, &other, &set.id).unwrap();
+        crate::past::said(sb, 2, &web_tree, "In another workspace");
+    });
+    let me = &mut me;
+    me.over_there(|me| {
+        me.goes_to("Machines");
+        me.press("Connect a machine");
+        me.press("Let one connect to this computer");
+        me.sees("Other computers cannot connect to it now");
+        me.press("Let them in");
+        me.press("Copy the code");
+        me.key("escape");
+    });
+    let first = code(me);
+    gives(me, &first);
+    agree(me);
+    me.goes_to("History");
+    me.sees("api work");
+    me.sees("web work");
+    lets_in(me, false);
+    me.sees("Not connected: ");
+    me.cx.update(|_, cx| {
+        kernel::core(cx)
+            .change_block::<serde_json::Value>("remote_hosts", |hosts| {
+                if let Some(map) = hosts.as_object_mut() {
+                    for host in map.values_mut() {
+                        if let Some(obj) = host.as_object_mut() {
+                            obj.remove("workspaces");
+                        }
+                    }
+                }
+            })
+            .unwrap();
+    });
+    restarts(me);
+    me.goes_to("History");
+    me.sees("Not connected: ");
+    me.press("web work");
+    assert_eq!(me.stands_still().times("another workspace"), 0);
+    me.sees("is not connected, so its chats cannot be read now");
+    me.press("Back");
+    me.press("api work");
+    me.sees("is not connected, so its chats cannot be read now");
+    lets_in(me, true);
+    me.sees("How do we ship it?");
+    me.press("Back");
+    me.press("web work");
+    me.sees("In another workspace");
+}
+
+/// A device knocks at the machine beside with a code of its.
+fn knocks(me: &mut Person, endpoint: &str, code: &str, name: &str) -> Pairing {
+    let mut out = None;
+    me.over_there(|host| {
+        let (client, server) = Pipe::pair();
+        let (endpoint, code, name) = (endpoint.to_owned(), code.to_owned(), name.to_owned());
+        let knocked = host.cx.update(|_, cx| {
+            kernel::calls::serve(cx, server, endpoint).detach();
+            cx.spawn(async move |cx| kernel::remote::knock(client, code, name, cx).await)
+        });
+        out = Some(host.cx.foreground_executor().block_test(knocked).unwrap());
+    });
+    out.unwrap()
+}
+
+fn over_there(me: &mut Person, command: Command) -> Reply {
+    let mut out = None;
+    me.over_there(|host| {
+        let done = host.cx.update(|_, cx| devices::local(cx, command));
+        out = Some(host.cx.foreground_executor().block_test(done).unwrap());
+    });
+    out.unwrap()
+}
+
+#[test]
+fn the_code_of_another_machine_waits_for_the_device_it_was_given_to() {
+    let me = &mut Person::at(Place::OtherMachine, |_| ());
+    over_there(me, Command::SetEnabled(true));
+    let issues = |me: &mut Person| match over_there(me, Command::Invite) {
+        Reply::Invite(invite) => invite.code,
+        _ => panic!("no code"),
+    };
+    let code = issues(me);
+    let desk = knocks(me, "desk", &code, "Desk");
+    let knock = desk.knock.id.clone();
+    over_there(me, Command::Approve { knock });
+    let other = issues(me);
+
+    let shows = |me: &mut Person| {
+        me.press("Connect a machine");
+        me.press("Let one connect to this computer");
+        me.sees("Connect to Home");
+        me.press("Copy the code");
+        let copied = me.cx.read_from_clipboard().and_then(|c| c.text());
+        Invitation::decode(&copied.unwrap()).unwrap().code
+    };
+    me.goes_to("Machines");
+    let ours = shows(me);
+    let _other = knocks(me, "other", &other, "Other laptop");
+    let look = me.stands_still_for(500);
+    assert_eq!(look.times("Other laptop wants in"), 0);
+    let _ours = knocks(me, "tablet", &ours, "My tablet");
+    me.sees("My tablet wants in");
+    me.press("They differ");
+    me.sees_no("My tablet wants in");
+
+    let ours = shows(me);
+    let _desk = knocks(me, "desk", &ours, "Desk");
+    me.sees("Desk was already paired; reconnected");
+    me.sees_no("Copy the code");
 }

@@ -111,7 +111,7 @@ impl Services {
             section("mission.services", "Services")
                 .summary(parts.join(", "))
                 .folded(super::folded("services", false, cx))
-                .on_fold(|to, w, cx| super::set_folded("services", to, w, cx))
+                .on_fold(|to, _, cx| super::set_folded("services", to, cx))
                 .rows(rows),
         )
     }

@@ -380,7 +380,11 @@ fn list_worksets(
         .filter(|r| r.worktree_of.is_none())
         .map(|r| real(Path::new(&r.path)))
         .collect();
-    read_worksets(core, Some(workspace), attached, migrate)
+    let (sets, problems) = read_worksets(core, Some(workspace), attached, migrate)?;
+    Ok(Listing {
+        sets: sets.into_iter().map(|(_, set)| set).collect(),
+        problems,
+    })
 }
 
 fn push_problem(problems: &mut Vec<FileProblem>, file: PathBuf, error: Error) {
@@ -432,12 +436,15 @@ fn persist_migrations(
     Ok(())
 }
 
+/// A mission and its workspace.
+type Placed = (String, Workset);
+
 fn read_worksets(
     core: &AppState,
     workspace: Option<&str>,
     attached: HashSet<PathBuf>,
     migrate: bool,
-) -> Result<Listing> {
+) -> Result<(Vec<Placed>, Vec<FileProblem>)> {
     let migration_lock = migrate
         .then(|| lock_file(core).ok().filter(|file| file.try_lock().is_ok()))
         .flatten();
@@ -448,7 +455,8 @@ fn read_worksets(
     let mut claimed = HashSet::new();
     let mut sets = vec![];
     for (dir, mut set) in manifests {
-        let here = workspace.is_none_or(|id| dir.file_name().is_some_and(|n| n == id));
+        let of = dir.file_name().unwrap_or_default().to_string_lossy();
+        let here = workspace.is_none_or(|id| of == id);
         let manifest_path = dir.join("sessions").join(&set.id).join(MANIFEST);
         let mut migrations = vec![];
         for (i, member) in set.members.iter_mut().enumerate() {
@@ -533,11 +541,11 @@ fn read_worksets(
                 set.draft = false;
             }
             if !set.draft {
-                sets.push(set);
+                sets.push((of.clone().into_owned(), set));
             }
         }
     }
-    Ok(Listing { sets, problems })
+    Ok((sets, problems))
 }
 
 fn workspace_dirs(core: &AppState) -> Result<impl Iterator<Item = PathBuf>> {

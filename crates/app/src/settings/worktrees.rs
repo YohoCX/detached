@@ -24,6 +24,7 @@ use kit::patterns::{Setting, page_body, said, setting, settings};
 use kit::tokens::space;
 
 use crate::window;
+use kit::controls::clear_if;
 
 pub(crate) use owner::{Owner, worktree_owner};
 pub(crate) use remove::{
@@ -56,7 +57,7 @@ pub fn tab(repo: &str, window: &mut Window, cx: &mut App) -> AnyView {
             repo,
             branch,
             busy: false,
-            made: false,
+            made: None,
             error: None,
             _subs: [Workspace::observe(cx, |_, cx| cx.notify()), typed],
         }
@@ -70,8 +71,8 @@ struct Page {
     recipe: Interest<Option<WorktreeRecipe>>,
     branch: Entity<FieldState>,
     busy: bool,
-    /// A worktree is made, so the next draw empties the field.
-    made: bool,
+    /// The branch a worktree was made of; the next draw takes it out of the field.
+    made: Option<String>,
     /// Why no worktree was made.
     error: Option<String>,
     _subs: [Subscription; 2],
@@ -83,14 +84,16 @@ impl Page {
         if self.busy || branch.is_empty() {
             return;
         }
-        let edit = WorktreeEdit::Create { branch };
+        let edit = WorktreeEdit::Create {
+            branch: branch.clone(),
+        };
         let done = self.scope.edit_worktree(cx, self.repo.clone(), edit);
         (self.busy, self.error) = (true, None);
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.made = matches!(result, WriteOutcome::Confirmed(_));
+                this.made = matches!(result, WriteOutcome::Confirmed(_)).then_some(branch);
                 cx.notify();
             });
             let why = match result {
@@ -180,8 +183,8 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.made) {
-            (self.branch).update(cx, |branch, cx| branch.set_value("", window, cx));
+        if let Some(made) = self.made.take() {
+            clear_if(&self.branch, &made, window, cx);
         }
         let w = Workspace::get(cx);
         let inner = if w.is_read_only_in(self.scope.id(), &self.repo) {

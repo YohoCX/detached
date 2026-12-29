@@ -158,7 +158,11 @@ pub struct Run {
     pub base: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
+    /// The agent of `worker`; none before 0.11.4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub attempts: u32,
+    pub tries: u32,
     /// The worker's commit, until it is in the mission's branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported: Option<StepReport>,
@@ -171,6 +175,11 @@ pub struct Run {
 }
 
 impl Run {
+    /// Whether `provider` can go on with the conversation of its worker.
+    pub fn worker_is_of(&self, provider: &str) -> bool {
+        self.provider.as_deref().is_none_or(|p| p == provider)
+    }
+
     /// Takes out the notes that its worker has.
     pub fn told(&mut self, notes: &[String]) {
         for note in notes {
@@ -344,7 +353,12 @@ pub fn change<T>(
     let out = f(&mut list)?;
     if list != before {
         crate::store::atomic(&path, &serde_json::to_vec_pretty(&list)?)?;
-        memory::save(&path, &list)?;
+        if let Err(e) = memory::save(&path, &list) {
+            crate::logger::warn(
+                "mission",
+                format!("The notes of {session} were not written: {e}"),
+            );
+        }
     }
     Ok((list, out))
 }

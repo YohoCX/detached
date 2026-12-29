@@ -84,6 +84,14 @@ pub(super) fn head_branch(scope: &Scope, repo: Option<&str>, cx: &App) -> String
 }
 
 impl BranchState {
+    /// Where a new branch goes from: the commit that is checked out now, and its name.
+    pub(super) fn from(&self, cx: &App) -> (String, String) {
+        let repo = self.repo.as_deref();
+        let repo = repo.and_then(|repo| Repo::get_in(cx, self.scope.id(), repo));
+        let sha = repo.and_then(|repo| repo.status()?.head.clone());
+        (sha.unwrap_or_else(|| "HEAD".into()), self.head.clone())
+    }
+
     pub(super) fn new(intent: Intent, repo: Option<String>, cx: &mut Context<Self>) -> Self {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
@@ -159,11 +167,20 @@ impl BranchState {
         self.missions.clear();
     }
 
-    /// The repository's own checkout where these branches are seen from a mission's.
+    /// The repository's own checkout where these branches are seen from a worktree.
     fn main<'a>(&'a self, w: View<'a>) -> Option<&'a str> {
         let repo = self.repo.as_deref()?;
         let mut members = w.sessions().iter().flat_map(|set| &set.members);
-        Some(members.find(|m| m.path == repo).map_or(repo, |m| &m.repo))
+        let main = members
+            .find(|m| m.path == repo)
+            .map(|m| m.repo.as_str())
+            .or_else(|| {
+                w.repos_in(self.scope.id())
+                    .iter()
+                    .find(|r| r.path == repo)
+                    .and_then(|r| r.worktree_of.as_deref())
+            });
+        Some(main.unwrap_or(repo))
     }
 
     fn follow_missions(&mut self, cx: &mut Context<Self>) {

@@ -246,11 +246,14 @@ fn delete(target: ScopeId, window: &mut Window, cx: &mut App) {
             .map(|w| w.id.clone())
     });
     let handle = window.window_handle();
+    let shown = !target.is_local() && Workspace::get(cx).scope().id() == &target;
     workspace_then(&scope, WorkspaceEdit::Remove(id), cx, move |_, cx| {
         handle
             .update(cx, |_, window, cx| {
                 dock::forget_workspace_in(&target, window, cx);
-                if !target.is_local() && Workspace::get(cx).scope().id() == &target {
+                // Its machine may have told of it already, which sent the window home.
+                let at = Workspace::get(cx).scope().id();
+                if shown && (at == &target || at.is_local()) {
                     let next = ScopeId {
                         machine: target.machine.clone(),
                         workspace: other.unwrap_or_default(),

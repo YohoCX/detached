@@ -6,7 +6,7 @@ use crate::accounts::{self, RemoteUrl};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::settings::Settings;
+use crate::settings::{Settings, kept};
 use crate::state::AppState;
 use crate::types::{Account, ForgeHosts, HostAccount, Project};
 
@@ -89,12 +89,13 @@ pub fn account(
     repo: &str,
     url: &RemoteUrl,
 ) -> (Option<Account>, bool) {
-    let chosen = s.forge_accounts.get(repo).and_then(|h| h.get(&url.host));
+    let repo = Path::new(repo);
+    let chosen = kept(&s.forge_accounts, repo).find_map(|h| h.get(&url.host));
     if let Some(a) = chosen.and_then(|id| accounts.iter().find(|a| a.id == *id)) {
         return (Some(a.clone()), false);
     }
     let fit: Vec<&Account> = accounts.iter().filter(|a| accounts::fits(a, url)).collect();
-    let m1 = s.repo_accounts.get(repo);
+    let m1 = kept(&s.repo_accounts, repo).next();
     match fit.iter().find(|a| fit.len() == 1 || Some(&a.id) == m1) {
         Some(a) => (Some((*a).clone()), false),
         None => (None, fit.len() > 1),
@@ -134,7 +135,9 @@ fn with_accounts(state: &AppState, repo: &Path, all: Vec<(String, String)>) -> R
 
 /// The saved MR remote while it exists, else `origin`, else the only remote.
 pub fn mr_remote(s: &Settings, repo: &str, names: &[&str]) -> Option<String> {
-    let saved = s.mr_remotes.get(repo).map(String::as_str);
+    let saved = kept(&s.mr_remotes, Path::new(repo))
+        .next()
+        .map(String::as_str);
     saved
         .filter(|r| names.contains(r))
         .or(names.contains(&"origin").then_some("origin"))
@@ -161,6 +164,7 @@ pub fn hosts(state: &AppState, repo: &Path) -> Result<ForgeHosts> {
                 remotes: vec![r.name],
                 account_id: r.account.map(|a| a.id),
                 ambiguous: r.ambiguous,
+                fits: None,
             }),
         }
     }

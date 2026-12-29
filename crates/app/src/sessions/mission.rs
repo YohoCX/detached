@@ -38,7 +38,7 @@ use kit::tokens::space;
 use super::state::agents_work;
 use super::team::councils::Councils;
 use super::{checks, team};
-use crate::dock::{self, DocKind, chat_comes, chat_in_sight};
+use crate::dock::{self, DocKind, chat_comes, chat_in_sight, focus_seen};
 use crate::pages::Badge;
 use facts::{Facts, set};
 use next::{Act, Next};
@@ -66,7 +66,7 @@ pub(super) fn folded(name: &str, all_done: bool, cx: &App) -> bool {
         || all_done && !cx.try_global::<Opened>().is_some_and(opened)
 }
 
-pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut App) {
+pub(super) fn set_folded(name: &str, folded: bool, cx: &mut App) {
     let key = format!("mission.fold.{name}");
     let slot = fold_slot(name, cx);
     if folded {
@@ -76,7 +76,7 @@ pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut
         ui_state::remove(&key, cx);
         cx.default_global::<Opened>().0.insert(slot);
     }
-    window.refresh();
+    cx.refresh_windows();
 }
 
 /// The panel's first tab.
@@ -125,6 +125,9 @@ pub(crate) struct Mission {
     unfolded_repos: HashSet<String>,
     /// The messages for the staged files are open.
     message: bool,
+    /// Checkouts with a commit-message draft request in flight.
+    drafting: HashSet<String>,
+    acceptance: Option<(ScopeId, String, Subscription)>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -142,6 +145,8 @@ impl Mission {
             mission_id: String::new(),
             unfolded_repos: HashSet::new(),
             message: false,
+            drafting: HashSet::new(),
+            acceptance: None,
             _subscriptions: vec![
                 cx.observe(&facts, |_, _, cx| cx.notify()),
                 cx.observe(&team, |_, _, cx| cx.notify()),
@@ -165,16 +170,30 @@ impl Mission {
         if self.mission_id != id {
             let id = id.to_owned();
             self.message = false;
+            self.drafting.clear();
             self.mission_id = id;
             self.unfolded_repos.clear();
         }
-        let here = set(cx).filter(|set| !set.members.is_empty());
-        let overlaps = here
-            .map(|s| s.id.clone())
-            .map(|id| workset::overlaps(cx, &id));
+        let here = set(cx)
+            .filter(|set| !set.members.is_empty())
+            .map(|s| s.id.clone());
+        let target = here
+            .as_ref()
+            .map(|id| (Workspace::get(cx).scope().id().clone(), id.clone()));
+        if self.acceptance.as_ref().map(|(s, id, _)| (s, id))
+            != target.as_ref().map(|(s, id)| (s, id))
+        {
+            self.message = false;
+            self.drafting.clear();
+            self.acceptance = target.map(|(scope, id)| {
+                let run = workset::acceptance::run(cx, &scope, &id);
+                let sub = cx.observe(&run, |_, _, cx| cx.notify());
+                (scope, id, sub)
+            });
+        }
+        let overlaps = here.map(|id| workset::overlaps(cx, &id));
         if self.overlaps.as_ref().map(Interest::resource) != overlaps.as_ref() {
             self.overlaps = overlaps.map(|o| Interest::shared_view(o, cx));
-            self.message = false;
         }
         self.tasks.follow(cx);
         self.councils.follow(cx);
@@ -213,16 +232,21 @@ impl Mission {
             _ => &[],
         };
         let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
         let rows = overlaps.iter().enumerate().map(|(i, o)| {
             let what = match o.conflicts.len() {
                 0 => count(o.paths.len(), "file", "files"),
                 n => count(n, "conflict", "conflicts"),
             };
-            let of = w
-                .sessions()
-                .iter()
-                .find(|s| s.name == o.session || s.id == o.session);
-            let id = of.map(|s| s.id.clone());
+            let workspace = o.workspace.as_ref().unwrap_or(&scope.workspace).clone();
+            let there = ScopeId {
+                workspace,
+                ..scope.clone()
+            };
+            // 0.11.3 sends only the name.
+            let mut others = (w.sessions().iter()).filter(|s| s.id != w.session_id());
+            let named = || Some(others.find(|s| s.name == o.session)?.id.clone());
+            let id = o.session_id.clone().or_else(named);
             let order = (o.merge_order.len() > 1)
                 .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
             let said: Vec<_> = order.into_iter().chain(places(o)).collect();
@@ -232,7 +256,12 @@ impl Mission {
                 .under(said.join(" · "))
                 .tip(said.join("\n"));
             match id {
-                Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
+                Some(id) if there == scope => {
+                    row.on_click(move |_, w, cx| super::api::resume(&id, w, cx))
+                }
+                Some(id) => row.on_click(move |_, w, cx| {
+                    crate::repos::open_place(there.clone(), Some(id.clone()), w, cx);
+                }),
                 None => row,
             }
         });
@@ -356,3 +385,6 @@ impl Render for Mission {
             .children(self.message.then(|| self.message_sheet(cx)))
     }
 }
+
+#[cfg(test)]
+mod tests;

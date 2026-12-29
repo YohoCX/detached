@@ -2,7 +2,7 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use detached_core::error::Error;
@@ -57,7 +57,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("room.processes"),
         badge: None,
         view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(processes_repo),
     };
     panel::register_tool(cx, processes);
@@ -151,6 +151,8 @@ struct Row {
     def: std::result::Result<Definition, Unusable>,
 }
 
+type Place = (ScopeId, Option<String>);
+
 struct Processes {
     fixed: Option<String>,
     repo_scope: crate::repos::RepoScope,
@@ -168,8 +170,12 @@ struct Processes {
     log_scroll: UniformListScrollHandle,
     log_target: Option<(ScopeId, String, String)>,
     form: Option<form::Form>,
+    /// Whether the form was there when the page was last drawn.
+    had_form: bool,
     /// A form closed with Escape, for the next opening.
     draft: Option<form::Form>,
+    /// The form and the draft of each place one left; in memory only, a command can hold a token.
+    left: HashMap<Place, [Option<form::Form>; 2]>,
     error: Option<String>,
     /// The names whose change is on its way.
     busy: HashSet<String>,
@@ -199,7 +205,9 @@ impl Processes {
             log_scroll: UniformListScrollHandle::new(),
             log_target: None,
             form: None,
+            had_form: false,
             draft: None,
+            left: HashMap::new(),
             error: None,
             busy: HashSet::new(),
             job: 0,
@@ -234,17 +242,21 @@ impl Processes {
             .fixed
             .clone()
             .or_else(|| self.repo_scope.resolve(workspace).map(String::from));
+        let was = (self.scope.id().clone(), self.repo.clone());
         self.scope = scope.clone();
         if self.repo != repo || switched {
+            self.left.insert(was, [self.form.take(), self.draft.take()]);
+            let now = (self.scope.id().clone(), repo.clone());
+            [self.form, self.draft] = self.left.remove(&now).unwrap_or_default();
             self.defs = repo
                 .as_ref()
                 .map(|r| Interest::view(procs::definitions_in(cx, self.scope.clone(), r), cx));
             self.env_overrides = repo.as_ref().map(|r| {
                 Interest::shared_view(kernel::secrets::overrides_in(cx, self.scope.clone(), r), cx)
             });
-            (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
+            (self.repo, self.selected, self.error) = (repo, None, None);
             (self.scripts, self.preview, self.ports) = (None, None, None);
-            (self.log, self.draft) = (None, None);
+            self.log = None;
             self.busy.clear();
             self.job += 1;
         }
@@ -330,33 +342,52 @@ impl Processes {
         let task = self.scope.edit_process(cx, repo.clone(), edit);
         let job = self.job;
         self.error = None;
-        let form = self.form.as_mut().filter(|_| is_form).map(|f| {
+        let sent = self.form.as_mut().filter(|_| is_form).map(|f| {
             (f.conflict, f.saving) = (None, true);
-            f.name.entity_id()
+            (f.name.entity_id(), f.definition(cx))
         });
         kernel::spawn_entity(cx, async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
+                let is_own = |f: &form::Form| {
+                    (sent.as_ref()).is_some_and(|(id, _)| f.name.entity_id() == *id)
+                };
                 if this.job != job {
-                    if let Err(error) = done {
-                        kernel::activity::say(error.to_string(), true, cx);
+                    match done {
+                        Ok(()) => {
+                            let left = this.left.values_mut().map(|[form, _]| form);
+                            for form in left.chain([&mut this.form]) {
+                                form.take_if(|f| is_own(f));
+                            }
+                            cx.notify();
+                        }
+                        Err(error) => kernel::activity::say(error.to_string(), true, cx),
                     }
                     return;
                 }
                 this.busy.remove(&name);
-                let same_form = this.form.as_ref().map(|f| f.name.entity_id()) == form;
-                if let Some(f) = this.form.as_mut().filter(|_| same_form) {
+                let forms = [&mut this.form, &mut this.draft].into_iter().flatten();
+                for f in forms.filter(|f| is_own(f)) {
                     f.saving = false;
                 }
                 match done {
-                    Ok(()) if same_form => {
-                        if let Some(name) = select {
-                            this.selected = Some(name);
+                    Ok(()) => {
+                        if let Some((_, sent)) = &sent {
+                            // What was written in it since it was sent stays, to be saved next.
+                            for at in [&mut this.form, &mut this.draft] {
+                                if let Some(f) = at.as_mut().filter(|f| is_own(f)) {
+                                    match f.definition(cx) == *sent {
+                                        true => *at = None,
+                                        false => f.editing = Some(sent.clone()),
+                                    }
+                                }
+                            }
+                            if this.form.is_none() && select.is_some() {
+                                this.selected = select;
+                            }
                         }
-                        this.form = None;
                     }
-                    Ok(()) => {}
-                    Err(Error::ProcessExists(name)) if same_form && this.form.is_some() => {
+                    Err(Error::ProcessExists(name)) if this.form.as_ref().is_some_and(is_own) => {
                         if let Some(f) = &mut this.form
                             && f.name.read(cx).value().trim() == name
                         {
@@ -605,6 +636,10 @@ impl Focusable for Processes {
 
 impl Render for Processes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let closed = std::mem::replace(&mut self.had_form, self.form.is_some()) && !self.had_form;
+        if closed && self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let entries = self.entries(cx);
         self.sync_log(&entries, cx);
         self.sync_ports(cx);
@@ -686,12 +721,11 @@ impl Render for Processes {
                 }),
             {
                 let this = cx.weak_entity();
-                move |window, cx| {
+                move |_, cx| {
                     this.update(cx, |this, cx| {
                         if let Some(form) = this.form.take() {
                             this.draft = Some(form);
                             this.error = None;
-                            window.focus(&this.focus, cx);
                             cx.notify();
                             return true;
                         }

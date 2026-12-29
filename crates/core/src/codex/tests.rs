@@ -1350,6 +1350,20 @@ fn invalid_utf8_in_codex_output_does_not_end_the_session() {
 }
 
 #[test]
+fn a_question_asked_twice_has_two_answers() {
+    let method = "item/tool/requestUserInput";
+    let question = |id: &str| json!({"id": id, "header": "", "question": "Which?", "options": []});
+    let params = json!({"questions": [question("q1"), question("q2")]});
+    let ask = super::wire::ask(method, &params, None).unwrap();
+    let asked = ask.questions.into_iter().map(|q| q.question);
+    let picked = asked.zip(["A", "B"].map(String::from)).collect();
+    assert_eq!(
+        super::wire::answer(method, &params, Answer::Answers(picked)),
+        json!({"answers": {"q1": {"answers": ["A"]}, "q2": {"answers": ["B"]}}})
+    );
+}
+
+#[test]
 fn codex_is_told_of_the_skills_it_does_not_find_itself() {
     let (sb, home, mut spec) = setup();
     let repo = sb.clone_pair("main");

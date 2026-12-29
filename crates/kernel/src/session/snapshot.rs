@@ -164,7 +164,7 @@ impl Snapshot {
             state: s.state.clone(),
             items,
             id: s.id.clone(),
-            config: s.config.clone(),
+            config: s.config_shown(),
             usage: s.usage,
             cost: s.cost,
             version: s.version.clone(),

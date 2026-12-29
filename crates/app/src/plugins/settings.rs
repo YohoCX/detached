@@ -1,5 +1,6 @@
 mod catalog;
 mod consent;
+mod following;
 mod forms;
 mod installed;
 mod values;
@@ -12,7 +13,7 @@ use detached_core::plugins::catalog::{Catalog, Version};
 use detached_core::plugins::{GitUpdate, Plugin, Scope, Secret, mcp::ToolInfo};
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, IntoElement,
-    ParentElement, PathPromptOptions, Render, Subscription, WeakEntity, Window,
+    ParentElement, PathPromptOptions, Render, Subscription, Task, WeakEntity, Window,
 };
 use kernel::activity::{Level, Notice, ToastAction};
 use kernel::calls::Scope as Route;
@@ -24,6 +25,7 @@ use kit::controls::FieldState;
 use kit::patterns::{said, settings_page};
 
 use crate::window::{confirm, in_sight};
+use following::page;
 
 pub(super) fn installed(window: &mut Window, cx: &mut App) -> AnyView {
     page(Shows::Installed, window, cx)
@@ -33,7 +35,7 @@ pub(super) fn catalog(window: &mut Window, cx: &mut App) -> AnyView {
     page(Shows::Catalog, window, cx)
 }
 
-fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
+fn page_here(shows: Shows, window: &mut Window, cx: &mut App) -> Entity<Page> {
     let scope = Workspace::get(cx).scope().clone();
     let ws = Workspace::get(cx).id().map(str::to_owned);
     cx.new(|cx| {
@@ -57,6 +59,7 @@ fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
             open: HashSet::new(),
             into_all: true,
             catalog_loading: false,
+            _stored: None,
             catalog_error: None,
             texts: HashMap::new(),
             shows,
@@ -69,7 +72,6 @@ fn page(shows: Shows, window: &mut Window, cx: &mut App) -> AnyView {
         }
         page
     })
-    .into()
 }
 
 struct SecretField {
@@ -144,6 +146,8 @@ struct Page {
     /// A new one works in every workspace, not in this alone.
     into_all: bool,
     catalog_loading: bool,
+    /// Reads the stored catalog, until a newer one is loaded.
+    _stored: Option<Task<()>>,
     catalog_error: Option<String>,
     texts: HashMap<SettingKey, Text>,
     shows: Shows,
@@ -618,15 +622,14 @@ impl Page {
     /// Takes the catalog that was read last, on this page or the other.
     fn read_catalog(&mut self, cx: &mut Context<Self>) {
         let stored = self.scope.plugin_catalog(cx, false);
-        kernel::spawn_entity(cx, async move |page, cx| {
+        self._stored = Some(kernel::spawn_entity(cx, async move |page, cx| {
             if let Ok(Some(cat)) = stored.await {
                 _ = page.update(cx, |p, cx| {
                     p.catalog = Some(cat);
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
@@ -642,7 +645,7 @@ impl Page {
                 p.catalog_loading = false;
                 match done {
                     Ok(cat) => {
-                        p.catalog = cat;
+                        (p.catalog, p._stored) = (cat, None);
                         p.list.refresh(cx);
                     }
                     Err(e) => p.catalog_error = Some(e.to_string()),

@@ -332,6 +332,15 @@ pub mod window {
         grown(420.)
     }
 
+    /// Under these, until one drags the line between them, the chat or the panel has the page.
+    pub fn chat_first() -> Pixels {
+        grown(420.)
+    }
+
+    pub fn panel_first() -> Pixels {
+        grown(400.)
+    }
+
     /// The button in the middle of the line over the window that opens the search.
     pub fn search(all: Pixels) -> Pixels {
         (all * 0.25).clamp(grown(220.), grown(340.))
@@ -393,6 +402,11 @@ pub mod files {
     /// With less room a form has nothing at its side until it is asked for.
     pub fn form_beside() -> Pixels {
         grown(1000.)
+    }
+
+    /// From this width of its own a diff has two sides.
+    pub fn diff_split() -> Pixels {
+        grown(800.)
     }
 }
 
@@ -474,9 +488,13 @@ mod tests {
 
 /// The terminal strip under the chat.
 pub mod terminal {
-    use gpui_kit::{Pixels, px};
+    use gpui_kit::Pixels;
 
-    pub const SPLIT_DEFAULT: Pixels = px(360.);
+    use super::grown;
+
+    pub fn split() -> Pixels {
+        grown(360.)
+    }
 }
 
 /// A terminal that stands on a page for one command.

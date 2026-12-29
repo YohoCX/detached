@@ -33,6 +33,8 @@ pub(super) enum Turn {
     Hopeless(Stuck),
     /// The owner stopped it.
     Halted,
+    /// The task left `Now` (completed, moved, or removed).
+    Gone,
 }
 
 /// The agent a task runs on: its own, the lead's, or the one new chats start with.
@@ -92,7 +94,8 @@ impl Run {
 
     async fn worked(&self, cx: &mut AsyncApp, open: &Open) -> Result<Turn, Stuck> {
         let Open { list, task, run } = open;
-        let past = run.worker.clone();
+        let provider = cx.update(|cx| provider_of(crate::core(cx), list, task));
+        let past = (run.worker.clone()).filter(|_| run.worker_is_of(&provider));
         let ready = cx.update(|cx| {
             let core = crate::core(cx).clone();
             let (owner, run) = (self.owner.clone(), run.clone());
@@ -162,7 +165,8 @@ impl Run {
         open: &Open,
         prompt: String,
     ) -> Result<Turn, Stuck> {
-        let past = open.run.worker.as_ref();
+        let provider = worker.session.read_with(cx, |s, _| s.spec.provider.id);
+        let past = (open.run.worker.as_ref()).filter(|_| open.run.worker_is_of(provider));
         let id = match worker.ready(cx).await {
             Ok(id) => id,
             Err(why) if past.is_some() => {
@@ -185,7 +189,7 @@ impl Run {
             (task.by, task.why, run.reported) = (Some(by), None, None);
         });
         if !saved.await? {
-            return Ok(Turn::Halted);
+            return Ok(Turn::Gone);
         }
         cx.update(|cx| {
             let s = worker.session.read(cx);
@@ -199,7 +203,7 @@ impl Run {
         let (notes, mut heard) = (open.run.notes.clone(), None);
         let has_it = |cx: &mut App| {
             heard = Some(self.saving(cx, move |_, run| {
-                run.worker = Some(id);
+                (run.worker, run.provider) = (Some(id), Some(provider.into()));
                 run.told(&notes);
             }));
         };

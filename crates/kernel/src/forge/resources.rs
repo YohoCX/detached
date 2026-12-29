@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
-use detached_core::said::Setup;
+use detached_core::said::{Hold, Setup};
 use detached_core::types::{MergeRequest, MrFilter, Pipeline, PipelineStatus, Project, Stage};
 use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,10 @@ const FRESH: Duration = Duration::from_secs(30);
 
 pub const MRS: Policy<Listed> = Policy {
     fresh_for: Some(FRESH),
-    poll: Some((Duration::from_secs(60), |_| true)),
+    poll: Some((
+        Duration::from_secs(60),
+        |l| !matches!(l, Some(Listed::Mrs(mrs)) if mrs.is_empty()),
+    )),
 };
 
 pub const PIPELINES: Policy<Vec<Pipeline>> = Policy {
@@ -32,6 +35,18 @@ pub const PIPELINES: Policy<Vec<Pipeline>> = Policy {
 pub const MR: Policy<Option<MergeRequest>> = Policy {
     fresh_for: Some(FRESH),
     poll: Some((Duration::from_secs(5 * 60), |_| true)),
+};
+
+pub const MR_DETAIL: Policy<MrDetail> = Policy {
+    fresh_for: Some(FRESH),
+    poll: Some((Duration::from_secs(5), |detail| {
+        detail.is_some_and(|detail| {
+            matches!(
+                detail.mr.blocking,
+                Some(Hold::Checking(_) | Hold::PipelineRuns(_))
+            ) || detail.mr.pipeline.as_ref().is_some_and(active)
+        })
+    })),
 };
 
 pub fn active(s: &PipelineStatus) -> bool {
@@ -116,11 +131,7 @@ pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resourc
     let key = format!("mr-detail\0{repo}\0{number}");
     let on = vec![On::MrRemote(repo.into()), On::Mrs(repo.into())];
     let repo = repo.to_string();
-    let policy = Policy {
-        fresh_for: None,
-        poll: None,
-    };
-    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
+    resource::named_for_view(cx, scope, key, MR_DETAIL, on, move |scope, cx| {
         scope.forge_read(cx, repo.clone(), ForgeRead::Mr(number), |view| match view {
             ForgeView::Mr(detail) => Some(detail),
             _ => None,

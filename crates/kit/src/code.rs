@@ -53,6 +53,7 @@ pub struct Code {
     words: Option<Words>,
     menu: Option<More>,
     demo_words: Option<Vec<Word>>,
+    file: SharedString,
 }
 
 /// The text of `state`, as large as its place, on the ground of that place and only to read. `name` is
@@ -69,10 +70,17 @@ pub fn code(name: impl Into<SharedString>, state: &Entity<EditorState>) -> Code 
         words: None,
         menu: None,
         demo_words: None,
+        file: SharedString::default(),
     }
 }
 
 impl Code {
+    /// Which file the text is of: one editor may show many.
+    pub fn file(mut self, file: impl Into<SharedString>) -> Self {
+        self.file = file.into();
+        self
+    }
+
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
         self
@@ -128,11 +136,12 @@ impl RenderOnce for Code {
         let c = colors(cx);
         let role = InputAccessibility::new(Some(Role::MultilineTextInput));
         let id = self.state.entity_id();
-        let indented = window.use_keyed_state(("indented", id), cx, |_, _| false);
-        // Once, as the first text may come later than the editor.
-        let is_new = !indented.read(cx) && self.state.read(cx).text().len() > 0;
+        let indented = window.use_keyed_state(("indented", id), cx, |_, _| None);
+        // Once for a file, as the first text may come later than the editor.
+        let is_new =
+            indented.read(cx).as_ref() != Some(&self.file) && self.state.read(cx).text().len() > 0;
         if is_new {
-            indented.write(cx, true);
+            indented.write(cx, Some(self.file.clone()));
         }
         PluginLayer::of(&self.state, cx).update(cx, |layer, cx| {
             layer.sync(&self.state, self.notes.as_ref(), cx);

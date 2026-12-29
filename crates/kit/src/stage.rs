@@ -29,6 +29,11 @@ impl Render for Stage {
 pub fn dress(cx: &mut App) {
     gpui_kit::init(cx);
     crate::init(cx);
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        FIND,
+        crate::find::Search,
+        Some(crate::find::CONTEXT),
+    )]);
     Theme::default().install(cx);
 }
 

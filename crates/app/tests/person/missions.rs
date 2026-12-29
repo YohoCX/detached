@@ -6,10 +6,11 @@ use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
 use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
+use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::common::mission::topic;
-use crate::hand::{Person, Place, everywhere};
+use crate::common::mission::{topic, workspace};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(
@@ -142,6 +143,45 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("2 repositories");
 });
 
+#[test]
+fn a_base_picked_for_one_mission_is_not_given_to_another() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let [api, docs, _web] = ["api", "docs", "web"].map(|name| common::pushed(sb, name));
+        let ws = workspace(sb);
+        let tree = |repo: &std::path::Path, branch: &str| {
+            let path = sb.path(branch).display().to_string();
+            sb.git(repo, &["worktree", "add", "-qb", branch, &path]);
+            path
+        };
+        let alpha = [tree(&api, "alpha")];
+        sessions::adopt(&sb.state, &ws, "Alpha", &alpha).unwrap();
+        let beta = [tree(&api, "beta-api"), tree(&docs, "beta-docs")];
+        sessions::adopt(&sb.state, &ws, "Beta", &beta).unwrap();
+    });
+    // Alpha can take docs and web, Beta only web: the first row of one and none of the other.
+    for repo in ["docs", "web"] {
+        me.press("Alpha");
+        me.menu_of("Alpha");
+        me.press("Add a repository…");
+        me.press(repo);
+        me.press("Options");
+        me.press("The main checkout");
+        me.cx.update(|w, cx| {
+            let sessions = Workspace::get(cx).sessions();
+            let beta = sessions.iter().find(|s| s.name == "Beta");
+            let beta = beta.unwrap().id.clone();
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(&beta, cx));
+            detached_app::actions::dispatch(w, cx, "session.addRepo");
+        });
+        common::settle(&me.cx);
+        me.press_line("origin/main");
+        me.press("web");
+        me.press("Options");
+        me.sees("The main checkout");
+        me.sees_no("origin/main");
+        me.press("Cancel");
+    }
+}
 everywhere!(
     a_worktree_that_is_being_made_is_not_told_as_a_fault,
     |place| {
@@ -343,6 +383,43 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+everywhere!(home_starts_once_a_worktree_recipe_is_accepted, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let recipe = api.join(".detached/recipes");
+        fs::create_dir_all(&recipe).unwrap();
+        fs::write(recipe.join(RECIPE), "base = 'main'\n").unwrap();
+    });
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.sees("Accept the worktree recipe");
+    me.cannot("Start");
+    me.press("Trust…");
+    me.press("Look");
+    me.press("Accept this version");
+    me.sees_no("waits for your yes");
+    me.key("escape");
+    me.sees_no("Accept the worktree recipe");
+    me.press("Start");
+    me.hears("Looked");
+});
+
+#[test]
+fn no_tip_comes_over_the_menu_of_a_mission() {
+    let me = &mut Person::at(Place::Here, |sb| _ = topic(sb, &["api"]));
+    let has_tip = |look: &Look| {
+        let is_tip = |words: &str| words.starts_with("Retry payments\n");
+        let mut texts = look.texts.iter();
+        texts.any(|t| t.visible() && is_tip(t.text()))
+    };
+    me.points_at("Retry payments");
+    me.comes_to("its tip", has_tip);
+    me.menu_of("Retry payments");
+    me.sees("Archive");
+    me.waits(1);
+    assert!(!has_tip(&Look::of(&mut me.cx)));
+}
 
 #[test]
 fn a_failed_check_in_add_repository_stops_checking_and_clears_when_mended() {

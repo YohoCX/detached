@@ -14,13 +14,15 @@ use detached_core::council::mode::Stage;
 use detached_core::council::record::{self, Ending, Event, State};
 use detached_core::council::run::{Over, Prepared, Start};
 use detached_core::error::Result;
+use detached_core::sessions::MAIN;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity};
 
-use crate::activity::{Activity, Level};
+use crate::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 use crate::blocking;
 use crate::calls::{CouncilRef, ScopeId};
+use crate::doc::Doc;
 use crate::session::Session;
 use crate::session::resources::Usage;
 use crate::workspace::Workspace;
@@ -271,8 +273,8 @@ pub struct Live {
     pub(super) prompted: bool,
     /// The resume failed: the next attempt starts over with its brief.
     restart: bool,
-    /// This attempt's session resumed an earlier one and already has the brief.
-    resumed: bool,
+    /// Its current session has already received its brief.
+    briefed: bool,
     /// Why the previous attempt failed, sent on the resumed retry prompt.
     retry_cause: Option<String>,
     reported: bool,
@@ -335,6 +337,7 @@ pub struct Council {
     pub live: Vec<Live>,
     /// Since when the network is unreachable, in ms.
     pub offline: Option<i64>,
+    offline_paused: bool,
     offline_providers: Vec<&'static Provider>,
     prepared: Option<Arc<Prepared>>,
     /// Trusted verifiers run in the sandbox.
@@ -390,6 +393,7 @@ impl Council {
             views: 0,
             _observe: None,
             offline: None,
+            offline_paused: false,
             offline_providers: vec![],
             prepared: None,
             sandboxed: false,
@@ -499,7 +503,32 @@ impl Council {
         };
         let title = summary::title_parts(&self.start.mode, &self.start.branch, over);
         let text = format!("{title} {how}");
-        Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
+        if agent_asked || matches!(ending, None | Some(Ending::Cancelled)) {
+            return Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
+        }
+        let open = ToastAction::Doc {
+            scope: self.scope.clone(),
+            session: self.start.session.clone().unwrap_or_else(|| MAIN.into()),
+            doc: Doc::Council {
+                repo: self.repo.clone(),
+                task: self.task.clone(),
+                round: self.run.clone(),
+            },
+        };
+        // What it found waits on Home, which tells of it.
+        let signal = match ending {
+            Some(Ending::Failed) => Some(ToastSignal::Fail),
+            _ if self.state.findings.is_empty() => Some(ToastSignal::Ready),
+            _ => None,
+        };
+        let notice = Notice {
+            level,
+            signal,
+            title: text,
+            action: Some(("Open Council".into(), open)),
+            ..Notice::default()
+        };
+        crate::activity::notify(notice, cx);
     }
 
     fn record_event(
@@ -675,7 +704,7 @@ fn live(
         read: 0,
         prompted: false,
         restart: false,
-        resumed: false,
+        briefed: false,
         retry_cause: None,
         reported: false,
         ran: None,

@@ -1,0 +1,122 @@
+# Council pause and brief state, and mission task transitions
+
+2026-12-29, mends for Council pause and prompt lifecycles and mission task scheduling, delivery, and questions.
+
+## Offline state stays separate from an owner pause
+
+A short network outage overwrote a budget, extra-usage, or three-waits pause, and returning online resumed the
+Council past its budget without Go on. Late probe, quote-check, and pinned-tree callbacks also mutated an ended run.
+
+Decided: track whether the network owns the standing pause in `Council::offline_paused`, leave an existing pause
+reason intact when going offline, and on return call `resume` only when `offline_paused` is set or a rate-limit timer
+expired while offline. Guard async callbacks (`failed`, `reprobe`, limit reset, quote check, pinned-tree read) on
+`Phase::Running`, and keep `OutOfExtraUsage` from overwriting a held owner pause.
+
+Why: one `state.paused` reason stays enough for the record once `offline_paused` and `until` decide whether a pause
+lifts by itself, keeping the event format unchanged.
+
+Rejected: replacing `state.paused` with a multi-cause record enum (changes persisted events and mirrors without need);
+lifting every pause on network return (spends past the budget).
+
+Holds it: `Council::failed`, `Council::tick`, and `Council::resume` in `crates/kernel/src/council/live/health.rs`,
+with phase guards in `participant.rs` and `stages.rs`.
+Watched by: `council::tests::a_short_outage_does_not_lift_a_budget_pause_and_lifts_an_expired_limit_wait` and
+`council::tests::a_late_reachability_probe_does_not_mutate_an_ended_council`.
+
+To look at: if `OutOfExtraUsage` arrives while `offline` is set and `offline_paused` was true, `pause()` leaves
+`told_paused` false while offline, so an agent asker gets no pause notice; the owner's pause still holds once online.
+
+## A participant receives its brief once and records its lenses
+
+Closing an unprompted idle session under a tight cap left `sid` set, so reopening sent `CONTINUE` without a brief.
+Resuming after a rate limit or extra-usage pause cleared `prompted` with `resumed` false and sent the full brief a
+second time. `ParticipantStarted` also wrote empty lenses, leaving per-lens token stats at zero.
+
+Decided: replace `Live::resumed` with `Live::briefed`, set once the first prompt goes out. `open()` resumes only a
+briefed session without `restart`, clears `sid` otherwise, and writes the seat's role lenses via `seat_lenses`.
+
+Why: whether a session has already received its assignment is the single fact both `open()` and `prompt_text()` need.
+
+Rejected: a multi-variant brief enum or reading transcripts from disk (more state than one flag beside `restart`).
+
+Holds it: `Council::open`, `Council::watch`, `Council::prompt_text`, and `seat_lenses` in
+`crates/kernel/src/council/live/participant.rs`.
+Watched by: `council::tests::a_resumed_participant_gets_its_brief_once_and_records_its_lenses`.
+
+To look at: six existing rate-limit and extra-usage tests in `council/tests.rs` and `council/tests/launch.rs` relied
+on the repeated brief and got `fake-resume:` mock scripts (all assertions unchanged).
+
+## Claiming a task clears Start now and retires a checkout from another repository
+
+Stopping, archiving, or deleting a Start now task immediately restarted it because `at_once` stayed true. Moving a
+task to another repository kept opening the old repository's worktree until delivery failed on an unknown commit.
+
+Decided: clear `task.at_once` in `tasks::claim`, `Run::pause`, and `Run::stuck`. When `claim` sees `run.home` differs
+from the new member checkout (canonical path) and still exists or matches another member, retire the old `Run` into
+`list.over`, clear `task.by`, and start a fresh `Run` preserving `notes` and `tries`.
+
+Why: clearing `at_once` on entry into `Now` lets Start now pass a paused list once without fighting Stop or Archive.
+Checking whether `run.home` exists or matches a member keeps a run when a workspace folder moves while retiring a
+changed repository and keeping unmerged work on its branch.
+
+Rejected: retiring `run` in `edit::define` (runs before member resolution); retiring on any path mismatch (loses work
+when a mission folder moves).
+
+Holds it: `tasks::claim` in `crates/core/src/sessions/tasks/claim.rs`.
+Watched by: `sessions::tasks::tests::a_started_task_does_not_restart_past_a_pause`,
+`session::plan::tests::a_start_now_task_stops_and_archives_cleanly`, and
+`sessions::tasks::tests::a_task_moved_to_another_repository_opens_a_fresh_worktree`.
+
+To look at: if the old repository was removed and its checkout deleted before reassigning the task to another
+repository, `run.home` neither exists nor matches a member, so the old worktree is not retired automatically.
+
+## Worker questions wait on the owner without a lead and re-ask after Stop
+
+A worker question in a leadless mission reached nobody and ran forever; stopping a task that had asked its lead
+cleared `task.why`, so Go on left it resting silently.
+
+Decided: in `Run::ask`, when `list.lead` is none, move the task to `State::Waiting` with `task.why = Some(question)`,
+clear `run.question`, and end the run. When a lead exists and a resumed task has `run.question` with `task.why` none,
+call `Run::ask` again to restore the reason and re-wake the lead.
+
+Why: `State::Waiting` reuses Home attention, Mission "Waits for you", the Answer UI, `keep_awake`, and `at_work` from
+one place.
+
+Rejected: special-casing `State::Now` with `run.question` across attention, UI, and keep-awake code.
+
+Holds it: `Run::ask` and `Run::execute` in `crates/kernel/src/session/plan/run.rs`.
+Watched by: `session::plan::tests::a_question_in_a_mission_without_a_lead_waits_for_the_owner` and
+`session::plan::tests::a_stopped_question_asks_the_lead_again_after_go_on`.
+
+To look at: a leadless task saved before this change in `State::Now` with `run.question` moves to `State::Waiting` on
+recovery and answers through `Edit::tell`.
+
+## Delivery receipts count retries and wait out active Git operations
+
+Go on after a failed check reset `attempts` to 0 and hit the cached failure receipt without re-running the check. An
+active rebase in the mission checkout failed `join` as a worker error and looped five turns into Stuck.
+
+Decided: add `Run::tries` (`serde(default)`), increment it in `edit::enter` when prior attempts or a report exist, and
+name gate receipts `t{id}r{tries}a{attempts}s{sha}`. Return `Delivery::Blocked` in `tree::deliver` when
+`status.in_progress` is set in the mission checkout.
+
+Why: a monotonic retry counter forces a fresh check after Stuck while keeping crash idempotency within an attempt;
+blocking delivery waits quietly until the Git operation ends.
+
+Rejected: disabling receipt reuse on failure (re-runs checks after a crash mid-delivery); matching `on_branch` error
+strings.
+
+Holds it: `edit::enter` in `crates/core/src/sessions/tasks/edit.rs` and `tree::deliver` in
+`crates/core/src/sessions/tasks/tree.rs`.
+Watched by: `sessions::tasks::tests::a_retried_check_runs_again_and_a_rebase_in_the_mission_waits`.
+
+To look at: `tree::open` (`crates/core/src/sessions/tasks/tree.rs:50`) still fails into Stuck if a Git operation is
+already active in the mission checkout before a task's worktree is first created.
+
+## Small ones
+
+- Call `session::plan::look` from `workset::publish` for local unarchived missions so tasks waiting on a worktree or
+  archived mission start when ready, with read-only early exits in `tasks::claim` and `tasks::idle_news`
+  (`session::plan::tests::a_waiting_task_starts_once_its_worktree_is_ready_or_mission_resumes`).
+- Add `Turn::Gone` in `plan::worker` when a starting task leaves `State::Now` so completing or removing it exits its
+  run without pausing the list (`session::plan::tests::closing_a_starting_task_does_not_pause_the_list`).

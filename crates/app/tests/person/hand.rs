@@ -87,7 +87,7 @@ pub struct Person {
     /// The disk the work is on.
     pub sb: Sandbox,
     /// The disk of the window, when the work is on another machine.
-    own: Option<Sandbox>,
+    pub own: Option<Sandbox>,
     host: Option<Host>,
     place: Place,
 }
@@ -202,7 +202,7 @@ impl Look {
 
     /// Whether the app says `words`; what stands in a field the person typed, and a script is
     /// for the fake agent.
-    fn says(&self, words: &str) -> bool {
+    pub(crate) fn says(&self, words: &str) -> bool {
         let has = |said: &str| said.split("fake:").next().unwrap().contains(words);
         let typed = |t: &TextSnapshot| {
             let mut fields = self.things.iter().filter(|e| field(e));
@@ -220,6 +220,11 @@ impl Look {
     /// whole words; of one in another the inner.
     pub fn called(&self, name: &str) -> Vec<&ElementSnapshot> {
         self.called_among(name, |_| true)
+    }
+
+    pub fn has_keyboard(&self, name: &str) -> bool {
+        let mut called = self.called(name).into_iter();
+        called.any(|e| e.focused() == Some(true))
     }
 
     fn called_among(
@@ -496,6 +501,15 @@ impl Person {
         no_free_thread(&mut self.cx)
     }
 
+    /// The app where the work is done has no free thread until what it gives is dropped.
+    pub fn work_waits(&mut self) -> impl Sized + use<> {
+        no_free_thread(
+            self.host
+                .as_mut()
+                .map_or(&mut self.cx, |host| &mut host.app),
+        )
+    }
+
     /// Nothing is saved until what it gives is dropped.
     pub fn saves_nothing(&mut self) -> impl Sized + use<> {
         let (go, gate) = std::sync::mpsc::channel::<()>();
@@ -555,12 +569,26 @@ impl Person {
         self.opens(next);
     }
 
+    /// The app falls over with all written that it had begun to write, and is started again.
+    pub fn falls_over(&mut self) {
+        let written = (self.cx).update(|_, cx| kernel::blocking::save(cx, || ()));
+        self.cx.foreground_executor().block_test(written);
+        let next = self.stops(false);
+        self.opens(next);
+    }
+
     /// Closes the app; gives where the next one opens.
     pub fn closes(&mut self) -> TestAppContext {
+        self.stops(true)
+    }
+
+    fn stops(&mut self, quits: bool) -> TestAppContext {
         let next = self.cx.new_app();
         let (window, core) =
             (self.cx).update(|window, cx| (window.window_handle(), kernel::core(cx).clone()));
-        self.cx.quit();
+        if quits {
+            self.cx.quit();
+        }
         self.cx.cx.update(kernel::end);
         while !core.ops.idle() {
             let tick = next.executor().timer(Duration::from_millis(5));
@@ -1007,6 +1035,23 @@ impl Person {
         common::settle(&self.cx);
     }
 
+    /// The keyboard is at `name`.
+    pub fn stands_at(&mut self, name: &str) {
+        let what = format!("the keyboard is not at {name:?}");
+        self.comes_to(&what, |look| look.has_keyboard(name));
+    }
+
+    /// Presses `key` until the keyboard is at `name`.
+    pub fn walks_to(&mut self, key: &str, name: &str) {
+        for _ in 0..80 {
+            if self.look().has_keyboard(name) {
+                return;
+            }
+            self.key(key);
+        }
+        panic!("{key} does not come to {name:?}");
+    }
+
     /// Types where the keyboard is.
     pub fn types(&mut self, text: &str) {
         self.cx.update(|w, cx| w.input(text, cx));
@@ -1111,7 +1156,10 @@ impl Person {
     #[track_caller]
     pub fn points_at(&mut self, name: &str) {
         let at = self.until(&format!("{name:?} is not there"), |look| {
-            Some(look.called(name).first()?.bounds().center())
+            let control = look.called(name).first().map(|e| e.bounds());
+            let mut texts = look.texts.iter().filter(|t| t.visible());
+            let words = || texts.find(|t| t.text() == name).map(|t| t.bounds());
+            Some(control.or_else(words)?.center())
         });
         self.cx.update(|w, cx| w.pointer_move(at, None, cx));
         common::settle(&self.cx);
@@ -1232,7 +1280,9 @@ impl Person {
     #[track_caller]
     pub fn press_item(&mut self, name: &str) {
         self.press_one(name, |look| {
-            look.called_among(name, |e| e.role() == Some(Role::MenuItem))
+            look.called_among(name, |e| {
+                matches!(e.role(), Some(Role::MenuItem | Role::MenuItemCheckBox))
+            })
         });
     }
 
@@ -1348,15 +1398,20 @@ impl Person {
 
     /// The app of the other machine quits and starts again.
     pub fn starts_anew_there(&mut self) {
-        self.begins_again_there(|_| true);
+        self.begins_again_there(false, |_| true);
+    }
+
+    /// It does, and tells nothing of the chats it opens until `news_comes`.
+    pub fn starts_anew_there_silently(&mut self) {
+        self.begins_again_there(true, |_| true);
     }
 
     /// The app of the other machine crashes before it has written `key` on the disk.
     pub fn crashes_there_without(&mut self, key: &str) {
-        self.begins_again_there(|kept| !kept.starts_with(key));
+        self.begins_again_there(false, |kept| !kept.starts_with(key));
     }
 
-    fn begins_again_there(&mut self, keeps: impl Fn(&str) -> bool) {
+    fn begins_again_there(&mut self, late: bool, keeps: impl Fn(&str) -> bool) {
         self.loses_the_line();
         self.over_there(|me| {
             let next = me.closes();
@@ -1368,7 +1423,7 @@ impl Person {
             me.opens(next);
         });
         let host = self.host.as_mut().unwrap();
-        host.line.late.set(false);
+        host.line.late.set(late);
         host.line.leads_to(&mut host.app);
         self.has_the_line_again();
     }
@@ -1400,6 +1455,12 @@ impl Person {
     #[track_caller]
     pub fn press_twice(&mut self, name: &str) {
         self.press(name);
+        self.clicks_second(name);
+    }
+
+    /// The second click of a double one falls on what is called `name` by now.
+    #[track_caller]
+    pub fn clicks_second(&mut self, name: &str) {
         let position = self.place_of(name);
         let (button, modifiers) = (MouseButton::Left, Modifiers::none());
         self.cx.simulate_event(MouseDownEvent {

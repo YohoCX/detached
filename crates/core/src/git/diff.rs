@@ -1,5 +1,6 @@
 //! Change lists and the content of one side of a diff.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -135,7 +136,16 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
         (None, None) => args.push("-R"),
     }
     args.push("--");
-    Ok(parse_name_status(&out(env, repo, &args, Kind::Read)?))
+    // Read before the diff, so a file added or committed meanwhile is in one of the two.
+    let mut new = match (from, to) {
+        (Rev { .. }, Worktree) => status::status(env, repo)?.changes,
+        _ => vec![],
+    };
+    new.retain(|c| c.conflicted || c.index == '?');
+    let changes = parse_name_status(&out(env, repo, &args, Kind::Read)?);
+    let known: HashSet<String> = new.iter().map(|c| c.path.clone()).collect();
+    new.extend(changes.into_iter().filter(|c| !known.contains(&c.path)));
+    Ok(new)
 }
 
 /// `X\0path\0` or, for renames and copies, `R100\0old\0new\0`. The letter goes in `index`.

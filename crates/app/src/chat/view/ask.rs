@@ -108,6 +108,29 @@ impl ChatView {
         out
     }
 
+    pub(super) fn takes_digits(&self, window: &Window, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        input.value().is_empty() && input.focus_handle(cx).is_focused(window)
+    }
+
+    /// Whether the keyboard was left in the field of an ask that waits no more.
+    pub(super) fn lost_field(&self, window: &Window, cx: &App) -> bool {
+        let focused = |of: &Entity<InputState>| of.read(cx).focus_handle(cx).is_focused(window);
+        let telling = self.telling.iter().filter(|t| focused(&t.input));
+        let own = self.picked.iter().filter(|(_, choices)| {
+            let mut fields = choices.iter().filter_map(|c| c.other.as_ref());
+            fields.any(|(input, _)| focused(input))
+        });
+        let mut asks = telling.map(|t| &t.ask).chain(own.map(|(id, _)| id));
+        asks.next().is_some_and(|id| {
+            let chat = self.session.read(cx);
+            !self.waiting(cx).into_iter().any(|(session, item)| {
+                let items = &chat.sessions[session].read(cx).items;
+                Asked::of(&items[item]).is_some_and(|asked| asked.id == id)
+            })
+        })
+    }
+
     /// A digit in the empty message box answers the question on screen.
     pub(super) fn digit(
         &mut self,
@@ -115,15 +138,13 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = self.input.read(cx);
-        if !input.value().is_empty() || !input.focus_handle(cx).is_focused(window) {
+        if !self.takes_digits(window, cx) {
             return;
         }
         let taken = match self.waiting(cx).first() {
             Some(&at) => self.own_digit(at, event, window, cx),
             None => {
-                let shown = self.waiting_ask.as_ref();
-                let entry = shown.and_then(|id| Waiting::get(cx).ask(id)).cloned();
+                let entry = Waiting::get(cx).ask(&self.waiting_ask.id).cloned();
                 entry.is_some_and(|entry| self.waiting_picks.digit(&entry, event, cx))
             }
         };
@@ -377,11 +398,38 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Words for an ask that is gone go on in the message box.
+    pub(super) fn keep_telling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let runs = &self.session.read(cx).sessions;
+        let waits = |ask: &str| {
+            runs.iter()
+                .any(|s| card::ask_item(s.read(cx), ask).is_some())
+        };
+        let Some(telling) = self.telling.take_if(|telling| !waits(&telling.ask)) else {
+            return;
+        };
+        let input = telling.input.read(cx);
+        let had_focus = input.focus_handle(cx).is_focused(window);
+        self.put_back(input.value().trim().into(), window, cx);
+        if had_focus {
+            self.focus(window, cx);
+        }
+    }
+
     /// Says no, and what to do instead at once.
     fn tell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(telling) = &self.telling else { return };
         let text = telling.input.read(cx).value().trim().to_owned();
         if text.is_empty() || self.send_blocked(cx).is_some() {
+            return;
+        }
+        if self.session.read(cx).is_worker(cx) {
+            let ask = telling.ask.clone();
+            let told = (self.session).update(cx, |chat, cx| chat.refuse(&ask, &text, cx));
+            match told {
+                Ok(()) => self.untell(window, cx),
+                Err(e) => kernel::activity::say(e.to_string(), true, cx),
+            }
             return;
         }
         let answer = AskAnswer::Permission(Answer::Rejected);

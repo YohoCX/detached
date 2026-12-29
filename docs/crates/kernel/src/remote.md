@@ -26,7 +26,8 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
   `Remote::forget(id, cx)` drops what is mirrored from one the host no longer has.
 - `Remote::scope()` is the route for calls; `state()`, `attempt()`, `retry()`, `last_seen()` and
   `LinkState` expose the link, including version mismatch and refused access.
-- `Remote::devices()` is the host's roster and pending knocks; `Remote::manage(command, cx)` sends a
+- `Remote::devices()` is the host's roster and pending knocks, each with the `invite_tag` of its code;
+  `Remote::repaired()` counts the known devices that paired anew. `Remote::manage(command, cx)` sends a
   device `Command`. On the host, `devices::local` runs one even with no client.
 - `remote::knock(pipe, code, name, cx)` submits an invitation; `Pairing::wait()` returns the decision.
 - `wait_for_settings(revision, cx)` waits, at most 12 s, until subscribers acknowledged a settings revision.

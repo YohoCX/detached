@@ -16,6 +16,13 @@ pub struct Rows {
     writes: u64,
 }
 
+impl Rows {
+    /// Moves with each change of any row.
+    pub fn writes(&self) -> u64 {
+        self.writes
+    }
+}
+
 impl Deref for Rows {
     type Target = Vec<Item>;
 

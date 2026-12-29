@@ -91,6 +91,19 @@ fn overrides_git_dir(env: &Env) -> bool {
         .any(|(k, _)| k.eq_ignore_ascii_case("GIT_DIR") || k.eq_ignore_ascii_case("GIT_COMMON_DIR"))
 }
 
+/// The nearest folder of `path` that exists.
+pub(crate) fn existing_dir(path: &Path) -> Option<PathBuf> {
+    let dir = path.ancestors().find(|dir| dir.is_dir())?;
+    crate::os::canonical(dir).ok()
+}
+
+/// The checkout that `path` is in, also inside its `.git`; the path itself may not exist.
+pub(crate) fn checkout_of(path: &Path) -> Option<PathBuf> {
+    let dir = existing_dir(path)?;
+    let root = dir.ancestors().find(|dir| dir.join(".git").exists())?;
+    Some(root.to_owned())
+}
+
 fn resolve_git_dir(env: &Env, repo: &Path) -> Option<PathBuf> {
     if overrides_git_dir(env) || !repo.is_absolute() {
         return None;

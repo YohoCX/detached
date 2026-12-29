@@ -1,12 +1,15 @@
 //! Opens a conversation that no chat shows, in the place the index gives it.
 
+use std::path::Path;
+
 use detached_core::adapters::{self, Provider};
 use detached_core::chat_index::{self, Home};
-use detached_core::sessions;
+use detached_core::sessions::{self, Member};
 use detached_core::state::AppState;
 use detached_core::types::RepoInfo;
 use gpui::{App, Context};
 
+use super::kept::QUEUE;
 use super::{Chat, registry};
 use crate::blocking;
 use crate::calls::ScopeId;
@@ -44,12 +47,15 @@ fn place(core: &AppState, id: &str) -> Option<Place> {
     } else if let Some((ws, set)) = sessions::chat_owner(core, &cwd) {
         (ws.to_owned(), set.to_owned())
     } else {
+        let real = |path: &str| detached_core::os::real(Path::new(path));
+        let here = real(&cwd);
         let mut owners = settings.workspaces.iter().flat_map(|ws| {
             sessions::list(core, &ws.id)
                 .into_iter()
                 .flat_map(|l| l.sets)
                 .filter(|s| {
-                    s.visible() && s.members.iter().any(|m| m.state.usable() && m.path == cwd)
+                    let at_work = |m: &Member| m.state.usable() && real(&m.path) == here;
+                    s.visible() && s.members.iter().any(at_work)
                 })
                 .map(|s| (ws.id.clone(), s.id))
         });
@@ -99,23 +105,31 @@ pub(crate) fn open_conductor(cx: &App, id: String) {
     });
 }
 
-/// Opens a conversation that was to go on by itself.
-pub(super) fn open_waiting(cx: &App, id: String) {
+/// Opens a conversation that was to go on by itself, and whose queue is kept under `key`.
+pub(super) fn open_waiting(cx: &App, key: String, id: String) {
     open(
         cx,
         id,
         |_, _| true,
-        |chat, _, _, _, cx| {
-            chat.rebind(cx);
-            chat.take_back(cx);
+        move |chat, provider, id, _, cx| {
+            if key != chat.ui_key(QUEUE) {
+                chat.shelve(&key, &id, cx);
+            }
+            match chat.shows(&id, cx) {
+                true => chat.take_back(cx),
+                false => chat.open_past(provider, id, cx),
+            }
         },
     );
 }
 
-type Then = fn(&mut Chat, &'static Provider, String, Option<Home>, &mut Context<Chat>);
-
 /// Finds or makes the chat of `id` for `then`, unless a session has it or it is not `wanted`.
-fn open(cx: &App, id: String, wanted: fn(&App, &str) -> bool, then: Then) {
+fn open(
+    cx: &App,
+    id: String,
+    wanted: fn(&App, &str) -> bool,
+    then: impl FnOnce(&mut Chat, &'static Provider, String, Option<Home>, &mut Context<Chat>) + 'static,
+) {
     let absent = move |cx: &App, id: &str| {
         wanted(cx, id) && !session::all(cx).any(|s| s.read(cx).id.as_deref() == Some(id))
     };

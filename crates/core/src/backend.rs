@@ -428,11 +428,11 @@ pub struct Caps {
     pub limits: bool,
     pub stop_task: bool,
     pub steer: bool,
+    pub hears_why: bool,
     pub blocks: &'static [&'static str],
 }
 
-/// What a session may load of the repo's and the user's settings; every kind has the host's MCP
-/// server alone.
+/// What a session may load of the repo's and the user's settings; its MCP server is the host's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     /// The chat, and a trusted subject's finders: the repo's settings once trusted.
@@ -460,7 +460,6 @@ pub enum Event {
 #[derive(Clone, Debug, Default)]
 pub struct Opened {
     pub id: String,
-    /// The agent's.
     pub version: String,
     pub config: Vec<Config>,
     /// What the user should know of this open, such as a CLI with known problems.
@@ -626,6 +625,7 @@ pub struct Model {
     pub label: String,
     pub auto: bool,
     pub efforts: Vec<String>,
+    pub images: Option<bool>,
 }
 
 impl Model {

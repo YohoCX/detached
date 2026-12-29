@@ -28,14 +28,10 @@ fn models_in_use(
     let mut models = Vec::new();
     for chat in kernel::chat::all(scope, cx) {
         let chat = chat.read(cx);
-        if chat.provider.id != provider || !chat.owner().is_none_or(|(_, id)| open(id)) {
+        if chat.agent().id != provider || !chat.owner().is_none_or(|(_, id)| open(id)) {
             continue;
         }
-        let raw = chat
-            .current()
-            .and_then(|s| s.read(cx).option("model"))
-            .or(chat.model.as_deref());
-        let resolved = raw
+        let resolved = (chat.works_on(cx).0)
             .and_then(|m| preset.resolve(provider, Some(m)))
             .or_else(|| preset.model(provider))
             .map(str::to_owned);

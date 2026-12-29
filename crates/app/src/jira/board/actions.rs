@@ -1,31 +1,50 @@
 //! Board keyboard navigation and optimistic status transitions.
 
-use detached_core::tracker::Transition;
-use gpui_kit::{Context, Window, point};
+use detached_core::tracker::{BoardData, Transition};
+use gpui_kit::{App, Context, ScrollHandle, Window, point};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView};
 use kit::controls::{Menu, item, menu, show_menu};
 use kit::tokens::space;
 
 use super::format::{column_for_issue, matching_transitions};
-use super::state::OptimisticStatus;
+use super::state::{OptimisticStatus, VisibleColumn};
 use crate::jira::transition_target;
 use crate::jira::view::{JiraView, ViewMode};
+use detached_core::tracker::TrackerSource;
+use kernel::calls::Scope;
+
+/// A card and the board it was dropped on, which the person may have left since.
+#[derive(Clone)]
+struct Card {
+    scope: Scope,
+    source: Option<TrackerSource>,
+    key: String,
+}
+
+fn card_pos(cols: &[VisibleColumn<'_>], key: &str) -> Option<(usize, usize)> {
+    cols.iter().enumerate().find_map(|(ci, col)| {
+        col.issues
+            .iter()
+            .position(|i| i.key == key)
+            .map(|ri| (ci, ri))
+    })
+}
 
 impl JiraView {
+    fn shows(&self, card: &Card) -> bool {
+        (self.scope.id(), &self.source) == (card.scope.id(), &card.source)
+    }
+
     pub(in super::super) fn board_step_card(&mut self, delta: isize, cx: &mut Context<Self>) {
         let Some(data) = self.board_data(cx) else {
             return;
         };
         let cols = self.visible_columns(&data, cx);
-        let current = self.selected_key.as_deref().and_then(|k| {
-            cols.iter().enumerate().find_map(|(ci, col)| {
-                col.issues
-                    .iter()
-                    .position(|i| i.key == k)
-                    .map(|ri| (ci, ri))
-            })
-        });
+        let current = self
+            .selected_key
+            .as_deref()
+            .and_then(|k| card_pos(&cols, k));
         let next_key = match current {
             Some((ci, ri)) => {
                 let len = cols[ci].issues.len();
@@ -48,14 +67,10 @@ impl JiraView {
             return;
         };
         let cols = self.visible_columns(&data, cx);
-        let current = self.selected_key.as_deref().and_then(|k| {
-            cols.iter().enumerate().find_map(|(ci, col)| {
-                col.issues
-                    .iter()
-                    .position(|i| i.key == k)
-                    .map(|ri| (ci, ri))
-            })
-        });
+        let current = self
+            .selected_key
+            .as_deref()
+            .and_then(|k| card_pos(&cols, k));
         let next_key = match current {
             Some((ci, ri)) => {
                 let mut idx = ci as isize + delta;
@@ -80,6 +95,21 @@ impl JiraView {
         }
     }
 
+    /// The marked card. When the filters hide it, marks the first of the others and gives none.
+    pub(in super::super) fn visible_selected(
+        &mut self,
+        data: &BoardData,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let marked = self.selected_key.clone();
+        let now = self.sync_board_selection(data, cx)?;
+        if marked.as_ref() == Some(&now) {
+            return marked;
+        }
+        self.select_board_card(now, cx);
+        None
+    }
+
     pub(in super::super) fn board_open_selected(
         &mut self,
         window: &mut Window,
@@ -88,7 +118,7 @@ impl JiraView {
         let Some(data) = self.board_data(cx) else {
             return;
         };
-        if let Some(key) = self.sync_board_selection(&data, cx) {
+        if let Some(key) = self.visible_selected(&data, cx) {
             crate::jira::open_issue(key, self.source.clone(), window, cx);
         }
     }
@@ -102,7 +132,7 @@ impl JiraView {
         let Some(data) = self.board_data(cx) else {
             return;
         };
-        let Some(key) = self.sync_board_selection(&data, cx) else {
+        let Some(key) = self.visible_selected(&data, cx) else {
             return;
         };
         let Some(raw) = data.issues.iter().find(|i| i.key == key) else {
@@ -119,7 +149,25 @@ impl JiraView {
         self.move_card_to_column(&key, target as usize, window, cx);
     }
 
+    pub(super) fn reveal_board_card(&mut self, key: &str, cx: &App) {
+        let Some(data) = self.board_data(cx) else {
+            return;
+        };
+        let cols = self.visible_columns(&data, cx);
+        let Some((ci, ri)) = card_pos(&cols, key) else {
+            return;
+        };
+        if self.board.col_scrolls.len() < cols.len() {
+            self.board
+                .col_scrolls
+                .resize_with(cols.len(), ScrollHandle::new);
+        }
+        self.board.columns.scroll_to_item(ci);
+        self.board.col_scrolls[ci].scroll_to_item(ri);
+    }
+
     pub(super) fn select_board_card(&mut self, key: String, cx: &mut Context<Self>) {
+        self.reveal_board_card(&key, cx);
         self.selected_key = Some(key);
         cx.notify();
     }
@@ -150,12 +198,15 @@ impl JiraView {
         }
         self.board.moving.insert(key.clone(), target_col.clone());
         cx.notify();
-        let scope = self.scope.clone();
-        let source = self.source.clone();
-        let fetch = scope.jira_read(
+        let card = Card {
+            scope: self.scope.clone(),
+            source: self.source.clone(),
+            key: key.clone(),
+        };
+        let fetch = card.scope.jira_read(
             cx,
             JiraRead::Transitions {
-                source: source.clone(),
+                source: card.source.clone(),
                 key: key.clone(),
             },
             |view| match view {
@@ -166,8 +217,10 @@ impl JiraView {
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = fetch.await;
             _ = this.update(cx, |this, cx| {
-                this.board.moving.remove(&key);
-                cx.notify();
+                if this.shows(&card) {
+                    this.board.moving.remove(&key);
+                    cx.notify();
+                }
             });
             this.update_in(cx, |this, window, cx| match result {
                 Ok(transitions) => {
@@ -188,13 +241,16 @@ impl JiraView {
                             );
                         }
                         [only] => {
-                            this.apply_board_transition(key, (*only).clone(), cx);
+                            this.apply_board_transition(card, (*only).clone(), cx);
                         }
-                        many if this.mode == ViewMode::Board => {
+                        many if this.mode == ViewMode::Board && this.shows(&card) => {
                             let name = format!("Move {key} to {}", target_col.name);
-                            this.choose(name, target_col_ix, &key, many, window, cx);
+                            this.choose(card, name, target_col_ix, many, window, cx);
                         }
-                        _ => {}
+                        _ => {
+                            let why = format!("{key} was not moved: its board was left too early");
+                            kernel::activity::say(why, true, cx);
+                        }
                     }
                 }
                 Err(e) => {
@@ -217,9 +273,9 @@ impl JiraView {
     /// Asks in the column the card goes to, which has several of its statuses.
     fn choose(
         &self,
+        card: Card,
         name: String,
         column: usize,
-        key: &str,
         among: &[&Transition],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -229,10 +285,10 @@ impl JiraView {
         let at = at.origin + point(columns.offset().x + space::MD, space::XL);
         let view = cx.weak_entity();
         let rows = among.iter().enumerate().map(|(i, tr)| {
-            let (view, key, tr) = (view.clone(), key.to_owned(), (*tr).clone());
+            let (view, card, tr) = (view.clone(), card.clone(), (*tr).clone());
             item(("jira.board.to", i), tr.name.clone()).on_click(move |_, cx| {
                 let go = |this: &mut Self, cx: &mut Context<Self>| {
-                    this.apply_board_transition(key.clone(), tr.clone(), cx);
+                    this.apply_board_transition(card.clone(), tr.clone(), cx);
                 };
                 _ = view.update(cx, go);
             })
@@ -240,34 +296,39 @@ impl JiraView {
         show_menu(rows.fold(menu().group(name), Menu::item), at, window, cx);
     }
 
-    fn apply_board_transition(&mut self, key: String, tr: Transition, cx: &mut Context<Self>) {
-        self.selected_key = Some(key.clone());
-        self.board.optimistic.insert(
-            key.clone(),
-            OptimisticStatus {
-                status_id: tr.to_status_id.clone(),
-                status: tr.to_status.clone(),
-                category: tr.to_category,
-                applied: false,
-            },
-        );
-        cx.notify();
-        let to = transition_target(self.source.as_ref(), &tr);
-        let done = self.scope.edit_jira(
+    fn apply_board_transition(&mut self, card: Card, tr: Transition, cx: &mut Context<Self>) {
+        let key = card.key.clone();
+        if self.shows(&card) {
+            self.selected_key = Some(key.clone());
+            self.board.optimistic.insert(
+                key.clone(),
+                OptimisticStatus {
+                    status_id: tr.to_status_id.clone(),
+                    status: tr.leads_to().to_owned(),
+                    category: tr.to_category,
+                    applied: false,
+                },
+            );
+            self.reveal_board_card(&key, cx);
+            cx.notify();
+        }
+        let to = transition_target(card.source.as_ref(), &tr);
+        let done = card.scope.edit_jira(
             cx,
             JiraEdit::Transition {
-                source: self.source.clone(),
+                source: card.source.clone(),
                 key: key.clone(),
                 to,
             },
         );
         let target_status_id = tr.to_status_id.clone();
-        let target_status = tr.to_status.clone();
+        let target_status = tr.leads_to().to_owned();
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
+                let here = this.shows(&card);
                 let same_opt = |opt: &OptimisticStatus| {
-                    opt.status_id == target_status_id && opt.status == target_status
+                    here && opt.status_id == target_status_id && opt.status == target_status
                 };
                 match result {
                     Ok(()) => {

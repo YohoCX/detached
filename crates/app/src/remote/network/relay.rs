@@ -69,6 +69,9 @@ fn parse(raw: &str) -> Result<(RelayUrl, String)> {
 
 impl Adding {
     fn check(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let (url, code) = match parse(&self.code.read(cx).value()) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -131,6 +134,7 @@ impl Render for Adding {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = button("network.relay.cancel", "Cancel")
             .quiet()
+            .disabled(self.busy)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)));
         let go = match self.found {
             Some(_) => button("network.relay.enroll", "Same words")
@@ -156,7 +160,7 @@ impl Render for Adding {
             .under(
                 column()
                     .w_full()
-                    .child(field("network.relay.code", &self.code, "Code"))
+                    .child(field("network.relay.code", &self.code, "Code").disabled(self.busy))
                     .children(words)
                     .children(
                         (self.fault.clone()).map(|e| said("network.relay.fault", e, Tone::Bad)),

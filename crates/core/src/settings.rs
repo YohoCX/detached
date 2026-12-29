@@ -15,7 +15,10 @@ use crate::sessions::finish::HISTORY;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
+mod kept;
 mod keymap;
+pub use kept::kept;
+use kept::{copy, put};
 pub mod remote_nat;
 pub mod repo_defaults;
 mod upgrade;
@@ -324,11 +327,11 @@ impl AppState {
         saved: impl FnOnce(),
     ) -> Result<Settings> {
         let core = guard.core;
-        let mut s = core.settings.lock().unwrap();
-        let mut next = Settings::load_or(&core.config_dir, || s.clone());
+        // Who only reads the settings does not wait for the disk.
+        let mut next = Settings::load_or(&core.config_dir, || core.get_settings());
         f(&mut next)?;
         next.save(&core.config_dir)?;
-        *s = next.clone();
+        *core.settings.lock().unwrap() = next.clone();
         saved();
         core.settings_changed();
         Ok(next)
@@ -504,14 +507,15 @@ impl AppState {
     }
 
     pub fn remove_folder(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
+        let trimmed = crate::any_path::trimmed(&path).to_owned();
         self.update(|s| {
             let w = s
                 .workspaces
                 .iter_mut()
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
-            w.folders.retain(|f| *f != path);
-            crate::knowledge::prune_folder(s, &id, &path);
+            w.folders.retain(|f| crate::any_path::trimmed(f) != trimmed);
+            crate::knowledge::prune_folder(s, &id, &trimmed);
             Ok(())
         })?;
         Ok(self.list_repos(&id))
@@ -530,6 +534,8 @@ impl AppState {
 
     /// Lists the repository at `to` in the place of the one at `from`, with what is set for it.
     pub fn relocate_repo(&self, id: String, from: String, to: String) -> Result<Vec<RepoInfo>> {
+        let from = crate::any_path::trimmed(&from).to_owned();
+        let to = crate::any_path::trimmed(&to).to_owned();
         let settings = lock(self)?;
         crate::secrets::copy_repo(self, &id, &from, &to)?;
         settings.update(|s| {
@@ -543,12 +549,19 @@ impl AppState {
             repo_defaults::copy_repo(s, &id, &from, &to);
             s.add_folder(index, to, read_only)?;
             let w = &mut s.workspaces[index];
-            if !w.folders.contains(&from) {
-                w.exclude(from);
-                return Ok(());
+            let before = w.folders.len();
+            w.folders.retain(|f| crate::any_path::trimmed(f) != from);
+            let was_folder = w.folders.len() < before;
+            let held_elsewhere = w
+                .folders
+                .iter()
+                .any(|f| crate::any_path::inside(&from, f).is_some());
+            if !was_folder || held_elsewhere {
+                w.exclude(from.clone());
             }
-            w.folders.retain(|f| *f != from);
-            crate::knowledge::prune_folder(s, &id, &from);
+            if was_folder {
+                crate::knowledge::prune_folder(s, &id, &from);
+            }
             Ok(())
         })?;
         drop(settings);
@@ -586,11 +599,14 @@ impl AppState {
         account_id: Option<String>,
     ) -> Result<Settings> {
         self.update_field("forgeAccounts", |s| {
-            let hosts = s.forge_accounts.entry(repo.clone()).or_default();
-            put(hosts, host, account_id);
-            if hosts.is_empty() {
-                s.forge_accounts.remove(&repo);
-            }
+            let own = kept::at(&s.forge_accounts, Path::new(&repo));
+            let mut hosts = own.cloned().unwrap_or_default();
+            match account_id {
+                Some(id) => hosts.insert(host, id),
+                None => hosts.remove(&host),
+            };
+            let hosts = Some(hosts).filter(|hosts| !hosts.is_empty());
+            put(&mut s.forge_accounts, repo, hosts);
         })
     }
 
@@ -698,11 +714,16 @@ fn check_block_name(name: &str) -> Result<()> {
 impl Settings {
     /// Adds the folder to the workspace; what was taken off the list in it is listed again.
     fn add_folder(&mut self, index: usize, path: String, read_only: bool) -> Result<()> {
+        let path = crate::any_path::trimmed(&path).to_owned();
         let w = &mut self.workspaces[index];
         let added = norm(Path::new(&path));
         w.excluded_repos
             .retain(|p| !norm(Path::new(p)).starts_with(&added));
-        if !w.folders.contains(&path) {
+        if !w
+            .folders
+            .iter()
+            .any(|f| crate::any_path::trimmed(f) == path)
+        {
             w.folders.push(path.clone());
         }
         let id = w.id.clone();
@@ -711,20 +732,6 @@ impl Settings {
             false => Ok(()),
         }
     }
-}
-
-/// Gives `to` what `from` has, unless it has its own.
-fn copy<T: Clone>(map: &mut BTreeMap<String, T>, from: &str, to: &str) {
-    if let Some(value) = map.get(from).cloned() {
-        map.entry(to.to_owned()).or_insert(value);
-    }
-}
-
-fn put<T>(map: &mut BTreeMap<String, T>, key: String, value: Option<T>) {
-    match value {
-        Some(v) => map.insert(key, v),
-        None => map.remove(&key),
-    };
 }
 
 #[cfg(test)]

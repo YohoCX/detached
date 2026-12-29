@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::git::branches::unheld;
 use crate::git::runner::{Kind, out};
 use crate::git::worktree::{self, Steps, all_linked, hookless, hookless_checkout};
-use crate::git::{arg, compare, locked, status};
+use crate::git::{arg, compare, locked, locked_pair, status};
 use crate::processes::{self, Agents, gate};
 use crate::sessions::worker_checkout;
 use crate::state::{AppState, Cancel};
@@ -294,7 +294,12 @@ pub enum Landed {
 pub fn land(core: &AppState, run: &Run, sha: &str) -> Result<Landed> {
     let (env, home) = (core.env(), Path::new(&run.home));
     for (branch, _) in targets(core, run)? {
-        let landed = locked(core, home, || {
+        let target_tree = all_linked(&env, home)?
+            .into_iter()
+            .find(|t| t.branch.as_ref() == Some(&branch))
+            .map(|t| t.path);
+        let other = target_tree.as_deref().unwrap_or(home);
+        let landed = locked_pair(core, home, other, || {
             let from = worktree::sha(&env, home, &format!("refs/heads/{branch}"))?;
             if from == sha {
                 return Ok(Landed::Yes);
@@ -303,7 +308,11 @@ pub fn land(core: &AppState, run: &Run, sha: &str) -> Result<Landed> {
                 return Ok(Landed::Moved);
             }
             let trees = all_linked(&env, home)?;
-            match trees.iter().find(|t| t.branch.as_ref() == Some(&branch)) {
+            let current = trees.iter().find(|t| t.branch.as_ref() == Some(&branch));
+            if current.map(|t| t.path.as_path()) != target_tree.as_deref() {
+                return Ok(Landed::Moved);
+            }
+            match current {
                 Some(tree) => forward(&env, &tree.path, &from, sha),
                 None => {
                     let name = format!("refs/heads/{branch}");
@@ -388,6 +397,13 @@ pub fn deliver(
     let summary = report.summary.trim().to_owned();
     loop {
         worktree::cancelled(cancel)?;
+        let home = Path::new(&run.home);
+        if status::status(&core.env(), home)?.in_progress.is_some() {
+            let name = home.file_name().unwrap_or_default().to_string_lossy();
+            return Ok(Delivery::Blocked(format!(
+                "Waits for the Git operation in {name} to end"
+            )));
+        }
         let sha = match join(core, run, &task.title, report) {
             Ok(Joined::Nothing) => return Ok(Delivery::Done(summary)),
             Ok(Joined::At(sha)) => sha,
@@ -397,7 +413,7 @@ pub fn deliver(
             Err(Stuck::Error(e)) if !matches!(e, Error::Other(_)) => return Err(e),
             Err(why) => return Ok(Delivery::Again(why)),
         };
-        let attempt = format!("t{}a{}s{sha}", task.id, run.attempts);
+        let attempt = format!("t{}r{}a{}s{sha}", task.id, run.tries, run.attempts);
         let checked = check(core, run, &sha, &attempt, cancel)?;
         if let Check::Failed { summary, log } = checked {
             return Ok(Delivery::Again(Stuck::Check { summary, log }));

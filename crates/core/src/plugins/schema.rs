@@ -434,13 +434,22 @@ pub struct ActionContext {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", from = "String")]
 pub enum NoticeLevel {
     #[default]
     Info,
-    #[serde(alias = "warning")]
     Warn,
     Error,
+}
+
+impl From<String> for NoticeLevel {
+    fn from(word: String) -> Self {
+        match word.to_ascii_lowercase().as_str() {
+            "warn" | "warning" => Self::Warn,
+            "error" => Self::Error,
+            _ => Self::Info,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

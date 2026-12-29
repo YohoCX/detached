@@ -16,6 +16,7 @@ use super::{
 };
 use crate::chat::menu::{AWAY, IN_TERMINAL, LED};
 use crate::chat::tabs::{Tab, chat_place, next_owned_number, place_in};
+use crate::chat::view::ChatView;
 use crate::dock;
 use crate::pages::{self, Page};
 use crate::util::first_line;
@@ -374,6 +375,13 @@ fn edit_history(of: ConversationHistory, window: &mut Window, cx: &mut App) {
         _ = cx.update(|window, cx| {
             if let Err(error) = result {
                 return kernel::activity::say(error.to_string(), true, cx);
+            }
+            if edit.archived != Some(false)
+                && let Some(chat) = tab.as_ref().and_then(|tab| tab.chat.as_ref())
+                && chat.read(cx).is_mirror()
+            {
+                let said = edit.archived.map(|_| edit.id.as_str());
+                ChatView::leave(chat, said, window, cx);
             }
             if edit.archived == Some(true) {
                 let title = "The conversation is archived".into();
