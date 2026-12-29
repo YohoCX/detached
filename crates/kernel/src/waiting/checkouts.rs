@@ -9,7 +9,7 @@ use super::{Entry, Kind, SEEN_COUNCILS, Waiting, council_seen_key};
 use crate::calls::{Scope, ScopeId};
 use crate::council::{self, Rounds};
 use crate::invalidate::RepoList;
-use crate::resource::Interest;
+use crate::resource::{Interest, Known};
 use crate::ui_state;
 use crate::workspace::Workspace;
 
@@ -94,8 +94,10 @@ fn pruned_seen(scope: &ScopeId, repo: &str, rounds: &Rounds, cx: &App) -> Option
 impl Waiting {
     pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
         let owner = &self.checkout(repo)?.owner;
-        let loaded = self.histories.get(owner)?.rounds.loaded(cx)?;
-        loaded.value.as_ref().filter(|_| loaded.error.is_none())
+        match self.histories.get(owner)?.rounds.known(cx) {
+            Known::Is(rounds, _) => Some(rounds),
+            Known::Reading | Known::Failed(_) => None,
+        }
     }
 
     pub(super) fn rebuild(&mut self, repo: &str, cx: &mut Context<Self>) {
@@ -137,21 +139,14 @@ impl Waiting {
         let Some(scope) = self.repos.get(repo).map(|c| c.scope.clone()) else {
             return false;
         };
-        let (entries, pruned) = self
-            .histories
-            .get(owner)
-            .and_then(|h| h.rounds.loaded(cx))
-            .filter(|r| r.error.is_none())
-            .and_then(|r| r.value.as_ref())
-            .map_or_else(
-                || (Vec::new(), None),
-                |r| {
-                    (
-                        build_entries(&scope, repo, r, cx),
-                        pruned_seen(&scope, repo, r, cx),
-                    )
-                },
-            );
+        let (entries, pruned) = match self.histories.get(owner).map(|h| h.rounds.known(cx)) {
+            Some(Known::Is(rounds, None)) => (
+                build_entries(&scope, repo, rounds, cx),
+                pruned_seen(&scope, repo, rounds, cx),
+            ),
+            Some(Known::Is(rounds, Some(_))) => (build_entries(&scope, repo, rounds, cx), None),
+            _ => (Vec::new(), None),
+        };
         if let Some(seen) = pruned {
             ui_state::set(SEEN_COUNCILS, seen, cx);
         }

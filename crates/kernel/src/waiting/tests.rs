@@ -270,3 +270,120 @@ fn seen_council_marks_survive_past_200_and_prune_only_when_gone_or_superseded(
     assert!(!has_mark(&repo, "task-0", "r1", cx));
     assert_eq!(waiting(cx), vec![("task-0".into(), "r2".into())]);
 }
+
+#[gpui::test]
+fn failed_rounds_refresh_keeps_waiting(cx: &mut gpui::TestAppContext) {
+    use std::collections::BTreeSet;
+
+    use detached_core::council::record::{End, Event};
+    use detached_core::council::track;
+    use detached_core::git::runner::{Kind as Git, out};
+
+    use super::*;
+    use crate::council::{self, Check, FixState};
+
+    let dir = crate::boot(cx);
+    let repo_path = dir.path().join("api");
+    std::fs::create_dir(&repo_path).unwrap();
+    let env = cx.read(|cx| crate::core(cx).env());
+    out(&env, &repo_path, &["init", "-q"], Git::Write).unwrap();
+    let repo = repo_path.to_string_lossy().into_owned();
+    let ws = cx.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    cx.update(|cx| set_checkouts(cx, vec![(RepoInfo::at(&repo), (ws, MAIN.into()))]));
+    crate::wait_until(cx, |cx| Waiting::get(cx).rounds(&repo, cx).is_some());
+
+    let done = Some(End::Done { gate: None });
+    let mut r_fix = council_round(&repo, Some("a.rs"), done.clone());
+    let fix_event = Event::Fix {
+        finding: "f1-1".into(),
+        branch: "fix/a".into(),
+        tree: repo.clone(),
+        base: "b".into(),
+    };
+    r_fix.apply(7, &fix_event);
+    let r_open = council_round(&repo, Some("b.rs"), done);
+    let mut rounds = council_rounds(
+        vec![
+            ("task-fix", vec![("r1", r_fix.clone())]),
+            ("task-open", vec![("r1", r_open)]),
+        ],
+        vec![],
+    );
+    let ready = BTreeSet::from(["r1/f1-1".into()]);
+    let fix_task = rounds.tasks.get_mut("task-fix").unwrap();
+    fix_task.track = Some(track::track(&[("r1", &r_fix)], &ready));
+    let check = Check {
+        task: "task-fix".into(),
+        run: "r2".into(),
+        recorded: true,
+        passed: Some(true),
+    };
+    fix_task.fixing.insert(
+        ("r1".into(), "f1-1".into()),
+        FixState {
+            commits: vec![["c1".into(), "me".into(), "Fix bug".into()]],
+            hooks: String::new(),
+            check: Some(check),
+            dirty: 0,
+        },
+    );
+
+    let entity = cx.update(|cx| council::rounds(cx, &repo));
+    entity.update(cx, |r, cx| {
+        r.value = Some(rounds);
+        r.error = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let waiting = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let (mut fixes, mut councils) = (vec![], vec![]);
+            for e in Waiting::get(cx).entries() {
+                match &e.kind {
+                    Kind::Fix { task, .. } => fixes.push(task.clone()),
+                    Kind::Council { task, .. } => councils.push(task.clone()),
+                    Kind::Ask { .. } => {}
+                }
+            }
+            (fixes, councils)
+        })
+    };
+    let has_mark = |t: &str, cx: &gpui::TestAppContext| {
+        cx.read(|cx| ui_state::has(SEEN_COUNCILS, &council_seen_key(&repo, t, "r1"), cx))
+    };
+    let reload = |cx: &mut gpui::TestAppContext| {
+        let before = entity.read_with(cx, |r, _| r.loads());
+        entity.update(cx, |r, cx| r.refresh(cx));
+        crate::wait_until(cx, |cx| entity.read(cx).loads() > before);
+        cx.run_until_parked();
+    };
+
+    let fix = vec!["task-fix".to_owned()];
+    let both = vec!["task-fix".to_owned(), "task-open".to_owned()];
+    assert_eq!(waiting(cx), (fix.clone(), both.clone()));
+    let gone = council_seen_key(&repo, "gone", "r1");
+    cx.update(|cx| ui_state::keep(SEEN_COUNCILS, &gone, true, cx));
+    assert!(has_mark("gone", cx));
+
+    let revmux = repo_path.join(".revmux");
+    std::fs::create_dir(&revmux).unwrap();
+    std::fs::write(revmux.join("tasks"), "not a directory").unwrap();
+    reload(cx);
+
+    assert!(entity.read_with(cx, |r, _| r.error.is_some()));
+    assert!(cx.read(|cx| Waiting::get(cx).rounds(&repo, cx).is_some()));
+    assert_eq!(waiting(cx), (fix.clone(), both));
+    assert!(has_mark("gone", cx));
+
+    cx.update(|cx| mark_council_seen(&repo, "task-open", "r1", cx));
+    assert_eq!(waiting(cx), (fix.clone(), fix));
+    assert!(has_mark("gone", cx));
+
+    std::fs::remove_dir_all(&revmux).unwrap();
+    reload(cx);
+
+    assert!(entity.read_with(cx, |r, _| r.error.is_none()));
+    assert_eq!(waiting(cx), (vec![], vec![]));
+    assert!(!has_mark("gone", cx));
+}
