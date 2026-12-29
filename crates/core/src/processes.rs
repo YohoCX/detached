@@ -301,6 +301,8 @@ pub fn check(def: &Definition) -> Result<()> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     Line(String),
+    /// The current line so far before its newline; a later `Open` or `Line` replaces it.
+    Open(String),
     /// A line matched the readiness pattern; once.
     Ready,
     /// The leader's code, None after a signal; once what it started has ended too, and after the
@@ -447,6 +449,7 @@ fn start_run(
     let lines = Lines {
         pending: vec![],
         skipping: false,
+        shown: false,
         redact: redactions(values.iter().map(|(_, v)| v.as_str())),
         ready,
     };

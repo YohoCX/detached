@@ -13,12 +13,16 @@ pub(super) struct Lines {
     pub(super) pending: Vec<u8>,
     /// The rest of a cut line, dropped up to its newline.
     pub(super) skipping: bool,
+    pub(super) shown: bool,
     pub(super) redact: Vec<String>,
     pub(super) ready: Option<Regex>,
 }
 
 impl Lines {
     pub(super) fn feed(&mut self, bytes: &[u8], out: &dyn Fn(Output)) {
+        if !bytes.is_empty() {
+            self.shown = false;
+        }
         self.pending.extend_from_slice(bytes);
         let window = LINE + self.redact.first().map_or(0, String::len);
         loop {
@@ -41,37 +45,60 @@ impl Lines {
         }
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        !self.pending.is_empty() && !self.skipping && !self.shown
+    }
+
+    pub(super) fn open(&mut self, out: &dyn Fn(Output)) {
+        if !self.has_pending() {
+            return;
+        }
+        self.shown = true;
+        let (line, ready) = self.prepare(&self.pending, false, false);
+        if !line.is_empty() || ready {
+            out(Output::Open(line));
+            if ready {
+                self.ready = None;
+                out(Output::Ready);
+            }
+        }
+    }
+
     pub(super) fn flush(&mut self, out: &dyn Fn(Output)) {
         let line = std::mem::take(&mut self.pending);
+        self.shown = false;
         if !line.is_empty() && !self.skipping {
             self.emit(&line, true, out);
         }
     }
 
-    /// `raw` redacted before and after its escapes go, since a value may hold an escape's place,
-    /// and only then trimmed. `whole` is false for a line's start, whose end may hold the start of
-    /// a value.
     fn emit(&mut self, raw: &[u8], whole: bool, out: &dyn Fn(Output)) {
-        let text = String::from_utf8_lossy(raw);
-        let ready = (self.ready.as_ref()).is_some_and(|r| r.is_match(&tidy(&strip(&text))));
-        let mut line = self.redacted(&strip(&self.redacted(&text)));
-        if !whole {
-            self.mask_tail(&mut line);
-        }
-        let mut line = tidy(&line);
-        if !whole || line.len() > LINE {
-            let mut cut = LINE.min(line.len());
-            while !line.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            line.truncate(cut);
-            line.push_str(" … (line cut)");
-        }
+        let (line, ready) = self.prepare(raw, whole, !whole);
         out(Output::Line(line));
         if ready {
             self.ready = None;
             out(Output::Ready);
         }
+    }
+
+    /// `raw` redacted before and after its escapes go, since a value may hold an escape's place,
+    /// and only then trimmed. `whole` is false when the end may hold the start of a value.
+    fn prepare(&self, raw: &[u8], whole: bool, cut: bool) -> (String, bool) {
+        let text = String::from_utf8_lossy(raw);
+        let ready = (self.ready.as_ref()).is_some_and(|r| r.is_match(&tidy(&strip(&text))));
+        let mut line = tidy(&self.redacted(&strip(&self.redacted(&text))));
+        if !whole {
+            self.mask_tail(&mut line);
+        }
+        if cut || line.len() > LINE {
+            let mut end = LINE.min(line.len());
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+            line.push_str(" … (line cut)");
+        }
+        (line, ready)
     }
 
     fn redacted(&self, text: &str) -> String {

@@ -318,8 +318,8 @@ fn from_dates_orders_reversed_dates_keeping_both_boundary_days() {
     };
     assert_eq!(day_key(start_ms), "2026-12-05");
     assert_eq!(day_key(end_ms), "2026-12-10");
-    assert_eq!(start_ms % DAY_MS, 0);
-    assert_eq!(end_ms % DAY_MS, DAY_MS - 1);
+    assert_eq!(day_key(start_ms - 1), "2026-12-04");
+    assert_eq!(day_key(end_ms + 1), "2026-12-11");
 }
 
 #[test]
@@ -857,4 +857,118 @@ fn an_older_hosts_report_counts_by_its_rows_without_the_estimate_it_got_wrong() 
     assert_eq!(turns(Period::Today, now), Some(2));
     assert_eq!(turns(Period::Today, now + DAY_MS), Some(0));
     assert_eq!(turns(Period::Days7, now), None);
+}
+
+#[test]
+fn usage_days_follow_local_time() {
+    const CHILD: &str = "DETACHED_TEST_USAGE_TZ";
+    fn ms(s: &str) -> i64 {
+        crate::utc::rfc3339_ms(s).unwrap()
+    }
+    let save = |sb: &Sandbox, entries: &[(&str, &str)]| {
+        let store = Store::open_global(&sb.state).unwrap();
+        for &(id, at) in entries {
+            let t = turn(
+                id,
+                "claude",
+                TurnKind::Chat,
+                None,
+                ms(at),
+                Some((100, 50)),
+                None,
+            );
+            store.save_turn(&t).unwrap();
+        }
+    };
+    #[cfg(unix)]
+    let check_dst = |cases: &[(&str, &str, &str, &str)]| {
+        for &(day, noon, start, end) in cases {
+            let (start_ms, end_ms) = (ms(start), ms(end));
+            assert_eq!(Period::Today.bounds(ms(noon)), Some((start_ms, end_ms)));
+            assert_eq!(
+                Period::from_dates(day, day).unwrap(),
+                Period::Custom { start_ms, end_ms }
+            );
+        }
+    };
+    match std::env::var(CHILD).ok().as_deref() {
+        None => {
+            crate::testutil::again(|cmd| _ = cmd.env(CHILD, "msk").env("TZ", "MSK-3"));
+            #[cfg(unix)]
+            for (tag, tz) in [
+                ("est", "EST5EDT,M3.2.0,M11.1.0"),
+                ("eet", "EET-2EEST,M3.5.0/0,M10.5.0/1"),
+            ] {
+                crate::testutil::again(|cmd| _ = cmd.env(CHILD, tag).env("TZ", tz));
+            }
+        }
+        Some("msk") => {
+            let now = ms("2026-12-06T22:00:00Z");
+            assert_eq!(day_key(now), "2026-12-07");
+            assert_eq!(day_key(ms("2026-12-06T20:30:00Z")), "2026-12-06");
+            let sb = Sandbox::new();
+            save(
+                &sb,
+                &[("y", "2026-12-06T20:30:00Z"), ("t", "2026-12-06T21:30:00Z")],
+            );
+            let rep = report_at(&sb.state, Period::Today, now).unwrap();
+            assert_eq!(rep.totals.turns, 1);
+            assert_eq!(rep.turns[0].id, "t");
+            assert_eq!(rep.by_day[0].day, "2026-12-07");
+            let week = report_at(&sb.state, Period::Days7, now).unwrap();
+            let days: Vec<_> = week.each_day().into_iter().map(|d| d.day).collect();
+            assert_eq!(days, ["2026-12-06", "2026-12-07"]);
+            assert_eq!(
+                Period::from_dates("2026-12-07", "2026-12-07").unwrap(),
+                Period::Custom {
+                    start_ms: ms("2026-12-06T21:00:00Z"),
+                    end_ms: ms("2026-12-07T20:59:59.999Z"),
+                }
+            );
+        }
+        #[cfg(unix)]
+        Some("est") => {
+            assert_eq!(day_key(ms("2026-01-15T00:30:00Z")), "2026-01-14");
+            assert_eq!(day_key(ms("2026-07-01T04:00:00Z")), "2026-07-01");
+            assert_eq!(day_key(ms("2026-07-01T03:59:59.999Z")), "2026-06-30");
+            check_dst(&[
+                (
+                    "2026-03-08",
+                    "2026-03-08T12:00:00Z",
+                    "2026-03-08T05:00:00Z",
+                    "2026-03-09T03:59:59.999Z",
+                ),
+                (
+                    "2026-11-01",
+                    "2026-11-01T12:00:00Z",
+                    "2026-11-01T04:00:00Z",
+                    "2026-11-02T04:59:59.999Z",
+                ),
+            ]);
+            let sb = Sandbox::new();
+            save(
+                &sb,
+                &[("a", "2026-01-15T00:30:00Z"), ("b", "2026-01-17T00:30:00Z")],
+            );
+            let rep = report_at(&sb.state, Period::All, ms("2026-01-17T12:00:00Z")).unwrap();
+            let days: Vec<_> = rep.each_day().into_iter().map(|d| d.day).collect();
+            assert_eq!(days, ["2026-01-14", "2026-01-15", "2026-01-16"]);
+        }
+        #[cfg(unix)]
+        Some("eet") => check_dst(&[
+            (
+                "2026-03-29",
+                "2026-03-29T12:00:00Z",
+                "2026-03-28T22:00:00Z",
+                "2026-03-29T20:59:59.999Z",
+            ),
+            (
+                "2026-10-25",
+                "2026-10-25T12:00:00Z",
+                "2026-10-24T21:00:00Z",
+                "2026-10-25T21:59:59.999Z",
+            ),
+        ]),
+        Some(other) => panic!("unexpected {CHILD}={other}"),
+    }
 }

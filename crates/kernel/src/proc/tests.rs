@@ -418,6 +418,27 @@ fn the_queue_keeps_the_last_lines_and_says_how_many_went() {
     assert_eq!(q.take(), [line(0)]);
 }
 
+#[test]
+fn the_queue_coalesces_open_output_and_keeps_ready_context() {
+    let mut q = Queue::default();
+    assert!(q.push(Output::Open("first".into())));
+    assert!(!q.push(Output::Open("second".into())));
+    assert!(!q.push(Output::Line("done".into())));
+    assert_eq!(q.take(), [Output::Line("done".into())]);
+
+    assert!(q.push(Output::Open("ready".into())));
+    assert!(!q.push(Output::Ready));
+    assert!(!q.push(Output::Line("ready now".into())));
+    assert_eq!(
+        q.take(),
+        [
+            Output::Open("ready".into()),
+            Output::Ready,
+            Output::Line("ready now".into()),
+        ]
+    );
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn quit_stops_running_defined_processes(cx: &mut gpui::TestAppContext) {
@@ -520,4 +541,52 @@ fn log_lines_notify_proc_without_waking_procs_global(cx: &mut gpui::TestAppConte
 
     done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
     assert!(global_hits.get() >= 1);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn output_without_a_line_end_is_shown_redacted_and_replaced_when_the_line_ends(
+    cx: &mut gpui::TestAppContext,
+) {
+    let secret = "S3CR3T-TOKEN-42";
+    let command = "printf 'Ok to proceed? S3CR3T-'; \
+        while [ ! -f go ]; do sleep 0.05; done; \
+        printf 'TOKEN-42 (y)\\n'; exec sleep 30";
+    let (dir, repo) = slow(cx, command);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    detached_core::secrets::save(&core, "dev", &[("T".into(), secret.into())]).unwrap();
+    let mut def = processes::get(&core, Path::new(&repo), "slow").unwrap();
+    def.profile = Some("dev".into());
+    def.ready = Some("Ok to proceed".into());
+    processes::save(&core, Path::new(&repo), &def).unwrap();
+
+    done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
+    let p = cx.read(|cx| get(cx, &repo, "slow").unwrap());
+    crate::wait_until(cx, |cx| {
+        let p = p.read(cx);
+        p.ready && !p.log.is_empty()
+    });
+    cx.read(|cx| {
+        let p = p.read(cx);
+        assert_eq!(p.log.len(), 1);
+        assert_eq!(p.log[0], "Ok to proceed? [redacted]");
+        assert_eq!(p.ready_line.as_deref(), Some("Ok to proceed? [redacted]"));
+    });
+
+    std::fs::write(dir.path().join("repo/go"), "").unwrap();
+    crate::wait_until(cx, |cx| {
+        p.read(cx).log.back().is_some_and(|l| l.ends_with("(y)"))
+    });
+    cx.read(|cx| {
+        let p = p.read(cx);
+        assert_eq!(
+            p.log.len(),
+            1,
+            "completed line replaces open row: {:?}",
+            p.log
+        );
+        assert_eq!(p.log[0], "Ok to proceed? [redacted] (y)");
+    });
+
+    done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
 }

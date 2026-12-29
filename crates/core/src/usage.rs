@@ -43,11 +43,20 @@ pub enum Period {
 
 impl Period {
     pub fn bounds(self, now_ms: i64) -> Option<(i64, i64)> {
-        let today = day_start_ms(now_ms);
+        let span = |days: i64| {
+            if let Some(today) = local_date(now_ms.div_euclid(1_000))
+                && let Some(start) = today.checked_sub(time::Duration::days(days))
+                && let Some(end) = today.next_day()
+            {
+                return (local_midnight_ms(start), local_midnight_ms(end) - 1);
+            }
+            let today = now_ms.div_euclid(DAY_MS) * DAY_MS;
+            (today - days * DAY_MS, today + DAY_MS - 1)
+        };
         match self {
-            Self::Today => Some((today, today + DAY_MS - 1)),
-            Self::Days7 => Some((today - 6 * DAY_MS, today + DAY_MS - 1)),
-            Self::Days30 => Some((today - 29 * DAY_MS, today + DAY_MS - 1)),
+            Self::Today => Some(span(0)),
+            Self::Days7 => Some(span(6)),
+            Self::Days30 => Some(span(29)),
             Self::All => None,
             Self::Custom { start_ms, end_ms } => Some((start_ms.min(end_ms), start_ms.max(end_ms))),
         }
@@ -60,8 +69,11 @@ impl Period {
         };
         let (d1, d2) = (parse(start)?, parse(end)?);
         let (first, last) = (d1.min(d2), d1.max(d2));
-        let start_ms = first.midnight().assume_utc().unix_timestamp() * 1_000;
-        let end_ms = last.midnight().assume_utc().unix_timestamp() * 1_000 + DAY_MS - 1;
+        let start_ms = local_midnight_ms(first);
+        let end_ms = last
+            .next_day()
+            .map_or(local_midnight_ms(last) + DAY_MS, local_midnight_ms)
+            - 1;
         Ok(Self::Custom { start_ms, end_ms })
     }
 
@@ -355,24 +367,24 @@ impl Report {
 
     /// Every day from the first with a turn to the last, those without one too.
     pub fn each_day(&self) -> Vec<DayRow> {
-        let at = |row: Option<&DayRow>| {
-            let day = crate::utc::parse_date(&row?.day)?;
-            Some(day.midnight().assume_utc().unix_timestamp() * 1_000)
-        };
-        let (Some(first), Some(last)) = (at(self.by_day.first()), at(self.by_day.last())) else {
+        let day = |row: Option<&DayRow>| crate::utc::parse_date(&row?.day);
+        let (Some(first), Some(last)) = (day(self.by_day.first()), day(self.by_day.last())) else {
             return vec![];
         };
         let mut rows = self.by_day.iter().peekable();
-        let days = (first..=last).step_by(DAY_MS as usize).map(day_key);
-        days.map(|day| {
+        let mut out = Vec::new();
+        let mut cur = Some(first);
+        while let Some(d) = cur.filter(|&d| d <= last) {
+            let day = crate::utc::format_date(d);
             let spent = rows.next_if(|row| row.day == day).cloned();
-            spent.unwrap_or(DayRow {
+            out.push(spent.unwrap_or(DayRow {
                 day,
                 by_provider: BTreeMap::new(),
                 totals: Totals::default(),
-            })
-        })
-        .collect()
+            }));
+            cur = d.next_day();
+        }
+        out
     }
 
     pub fn csv(&self, group: GroupBy) -> String {
@@ -613,8 +625,46 @@ fn turn_cost(rec: &TurnRecord, last: &mut HashMap<String, f64>) -> Option<f64> {
     Some(before.filter(|b| cost >= *b).map_or(cost, |b| cost - b))
 }
 
+fn date_from_tm(tm: &libc::tm) -> Option<time::Date> {
+    time::Date::from_calendar_date(
+        tm.tm_year + 1900,
+        time::Month::try_from(u8::try_from(tm.tm_mon + 1).ok()?).ok()?,
+        u8::try_from(tm.tm_mday).ok()?,
+    )
+    .ok()
+}
+
+fn local_date(secs: i64) -> Option<time::Date> {
+    date_from_tm(&crate::os::local(secs))
+}
+
+fn local_offset_secs(secs: i64) -> Option<i64> {
+    let tm = crate::os::local(secs);
+    let date = date_from_tm(&tm)?;
+    let time = time::Time::from_hms(
+        u8::try_from(tm.tm_hour).ok()?,
+        u8::try_from(tm.tm_min).ok()?,
+        u8::try_from(tm.tm_sec.min(59)).ok()?,
+    )
+    .ok()?;
+    Some(date.with_time(time).assume_utc().unix_timestamp() - secs)
+}
+
+fn local_midnight_ms(date: time::Date) -> i64 {
+    let utc = date.midnight().assume_utc().unix_timestamp();
+    let mut secs = utc - local_offset_secs(utc).unwrap_or(0);
+    let at = local_date(secs);
+    if at != Some(date) || local_date(secs - 1) == Some(date) {
+        let probe = if at == Some(date) { secs - 1 } else { secs };
+        secs = utc - local_offset_secs(probe).unwrap_or(0);
+    }
+    secs * 1_000
+}
+
+#[cfg(test)]
 fn day_start_ms(ms: i64) -> i64 {
-    ms.div_euclid(DAY_MS) * DAY_MS
+    local_date(ms.div_euclid(1_000))
+        .map_or_else(|| ms.div_euclid(DAY_MS) * DAY_MS, local_midnight_ms)
 }
 
 pub fn today_iso() -> String {
@@ -622,10 +672,7 @@ pub fn today_iso() -> String {
 }
 
 fn day_key(ms: i64) -> String {
-    crate::utc::from_millis(ms).map_or_else(
-        || "1970-01-01".into(),
-        |d| crate::utc::format_date(d.date()),
-    )
+    local_date(ms.div_euclid(1_000)).map_or_else(|| "1970-01-01".into(), crate::utc::format_date)
 }
 
 fn short_id(id: &str) -> String {

@@ -266,17 +266,18 @@ struct RoleHead {
 }
 
 /// `text`'s front matter and the rest.
-fn split(text: &str) -> Result<(&str, &str)> {
+fn split(text: &str) -> Result<(String, String)> {
     let bad =
         || Error::Other("A mode or role file starts with front matter between +++ lines".into());
+    let text = text.replace("\r\n", "\n");
     let rest = text.strip_prefix("+++").ok_or_else(bad)?;
     let end = rest.find("\n+++\n").ok_or_else(bad)?;
-    Ok((&rest[..end], rest[end + 5..].trim()))
+    Ok((rest[..end].into(), rest[end + 5..].trim().into()))
 }
 
 pub fn parse_mode(name: &str, text: &str) -> Result<Mode> {
     let (head, text) = split(text)?;
-    let h: Head = toml::from_str(head).map_err(|e| Error::Other(format!("{name}: {e}")))?;
+    let h: Head = toml::from_str(&head).map_err(|e| Error::Other(format!("{name}: {e}")))?;
     if h.graph.first() != Some(&Stage::Find) || h.seat.is_empty() {
         return Err(Error::Other(format!(
             "{name}: a mode starts with find and has seats"
@@ -293,17 +294,17 @@ pub fn parse_mode(name: &str, text: &str) -> Result<Mode> {
         verifiers: h.verifiers,
         later: vec![],
         block: h.block,
-        text: text.into(),
+        text,
     })
 }
 
 pub fn parse_role(name: &str, text: &str) -> Result<Role> {
     let (head, text) = split(text)?;
-    let h: RoleHead = toml::from_str(head).map_err(|e| Error::Other(format!("{name}: {e}")))?;
+    let h: RoleHead = toml::from_str(&head).map_err(|e| Error::Other(format!("{name}: {e}")))?;
     Ok(Role {
         name: name.into(),
         lenses: h.lenses,
-        text: text.into(),
+        text,
     })
 }
 
@@ -397,6 +398,20 @@ mod tests {
         assert_eq!(
             role(&sb.state, &repo, "bugs").unwrap().lenses,
             ["bugs", "impl"]
+        );
+    }
+
+    #[test]
+    fn modes_and_roles_with_windows_line_ends_parse() {
+        let mode_lf = BUILTIN.iter().find(|(n, _)| *n == "review").unwrap().1;
+        assert_eq!(
+            parse_mode("review", &mode_lf.replace('\n', "\r\n")).unwrap(),
+            parse_mode("review", mode_lf).unwrap()
+        );
+        let role_lf = BUILTIN.iter().find(|(n, _)| *n == "bugs").unwrap().1;
+        assert_eq!(
+            parse_role("bugs", &role_lf.replace('\n', "\r\n")).unwrap(),
+            parse_role("bugs", role_lf).unwrap()
         );
     }
 }

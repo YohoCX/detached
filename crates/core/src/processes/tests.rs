@@ -15,6 +15,7 @@ fn lines(values: &[(&str, &str)], ready: Option<&str>, chunks: &[&[u8]]) -> Vec<
     let mut lines = Lines {
         pending: vec![],
         skipping: false,
+        shown: false,
         redact: redactions(values.iter().map(|(_, v)| v.as_str())),
         ready: ready.map(|r| Regex::new(r).unwrap()),
     };
@@ -61,6 +62,49 @@ fn lines_are_redacted_and_readiness_fires_once_on_the_line_as_printed() {
             line("partial"),
         ]
     );
+}
+
+#[test]
+fn open_shows_pending_output_redacted_and_fires_ready_once() {
+    let got = Mutex::new(vec![]);
+    let out = |o: Output| got.lock().unwrap().push(o);
+    let mut lines = Lines {
+        pending: vec![],
+        skipping: false,
+        shown: false,
+        redact: redactions(["s3cr3t-token"]),
+        ready: Some(Regex::new("proceed").unwrap()),
+    };
+    assert!(!lines.has_pending());
+    lines.feed(b"Ok to proceed? s3cr3t-", &out);
+    assert!(lines.has_pending());
+    lines.open(&out);
+    assert!(!lines.has_pending());
+    lines.open(&out);
+    lines.feed(b"token (y)", &out);
+    assert!(lines.has_pending());
+    lines.open(&out);
+    lines.feed(b"\n", &out);
+    assert!(!lines.has_pending());
+    lines.feed(&[b'a'; LINE + 32], &out);
+    assert!(!lines.has_pending());
+    lines.open(&out);
+    lines.feed(b"tail", &out);
+    assert!(!lines.has_pending());
+    lines.flush(&out);
+
+    let mut got = got.into_inner().unwrap();
+    let cut = got.pop().unwrap();
+    assert_eq!(
+        got,
+        [
+            Output::Open("Ok to proceed? [redacted]".into()),
+            Output::Ready,
+            Output::Open("Ok to proceed? [redacted] (y)".into()),
+            Output::Line("Ok to proceed? [redacted] (y)".into()),
+        ]
+    );
+    assert!(matches!(cut, Output::Line(l) if l.ends_with(" … (line cut)")));
 }
 
 #[test]
@@ -113,7 +157,10 @@ fn printed(sb: &Sandbox, repo: &Path, def: &Definition) -> Vec<Output> {
     let (tx, rx) = mpsc::channel();
     let _run = start(&sb.state, repo, def, move |o| _ = tx.send(o)).unwrap();
     let mut got = vec![];
-    for o in rx.iter().filter(|o| *o != Output::Line(String::new())) {
+    for o in rx
+        .iter()
+        .filter(|o| !matches!(o, Output::Open(_)) && *o != Output::Line(String::new()))
+    {
         let exit = matches!(o, Output::Exit(_));
         got.push(o);
         if exit {

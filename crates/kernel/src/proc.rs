@@ -50,6 +50,7 @@ pub struct Proc {
     pub ready: bool,
     pub ready_line: Option<String>,
     pub log: VecDeque<String>,
+    open: bool,
     workspace: String,
     log_revision: u64,
     mirrored_running: Option<bool>,
@@ -73,6 +74,7 @@ impl Proc {
             ready: false,
             ready_line: None,
             log: VecDeque::new(),
+            open: false,
             workspace: String::new(),
             log_revision: 0,
             mirrored_running: None,
@@ -97,6 +99,20 @@ impl Proc {
         }
     }
 
+    fn push_log(&mut self, line: String, open: bool) {
+        self.log_revision += 1;
+        if std::mem::replace(&mut self.open, open)
+            && let Some(last) = self.log.back_mut()
+        {
+            *last = line;
+            return;
+        }
+        if self.log.len() == LOG {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+    }
+
     fn on(&mut self, batch: Vec<Output>, cx: &mut Context<Self>) {
         if batch.is_empty() {
             return;
@@ -104,13 +120,8 @@ impl Proc {
         let mut status = false;
         for o in batch {
             match o {
-                Output::Line(l) => {
-                    self.log_revision += 1;
-                    if self.log.len() == LOG {
-                        self.log.pop_front();
-                    }
-                    self.log.push_back(l);
-                }
+                Output::Line(l) => self.push_log(l, false),
+                Output::Open(l) => self.push_log(l, true),
                 Output::Ready => {
                     status = true;
                     self.ready = true;
@@ -118,8 +129,8 @@ impl Proc {
                 }
                 Output::Exit(code) => {
                     status = true;
-                    self.state = State::Exited(code);
-                    self.run = None;
+                    self.open = false;
+                    (self.state, self.run) = (State::Exited(code), None);
                 }
             }
         }
@@ -699,7 +710,7 @@ fn run(
         return Task::ready(Err(e));
     }
     p.update(cx, |p, cx| {
-        (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
+        (p.state, p.ready, p.ready_line, p.open) = (State::Starting, false, None, false);
         p.workspace = ws.clone();
         p.busy += 1;
         p.log.clear();
@@ -808,6 +819,11 @@ impl Queue {
     /// Whether it was empty, so the drain needs waking.
     fn push(&mut self, o: Output) -> bool {
         let woke = self.items.is_empty() && self.dropped == 0;
+        if matches!(o, Output::Open(_) | Output::Line(_))
+            && matches!(self.items.back(), Some(Output::Open(_)))
+        {
+            self.items.pop_back();
+        }
         self.lines += matches!(o, Output::Line(_)) as usize;
         self.items.push_back(o);
         if self.lines > LOG {
@@ -848,31 +864,15 @@ pub(crate) fn act_in(
     act.repo = Some(repo.path.clone());
     let name = act.name.as_str();
     let local_git = who.can.contains(&"report_step");
+    let ws = Some(scope.workspace.as_str());
     let (done, verb) = match act.op {
         Op::Start => (
-            start_with(
-                cx,
-                Some(&scope.workspace),
-                &repo.path,
-                name,
-                true,
-                local_git,
-            ),
+            start_with(cx, ws, &repo.path, name, true, local_git),
             "started",
         ),
-        Op::Stop => (
-            stop_with(cx, Some(&scope.workspace), &repo.path, name, true),
-            "stopped",
-        ),
+        Op::Stop => (stop_with(cx, ws, &repo.path, name, true), "stopped"),
         Op::Restart => (
-            restart_with(
-                cx,
-                Some(&scope.workspace),
-                &repo.path,
-                name,
-                true,
-                local_git,
-            ),
+            restart_with(cx, ws, &repo.path, name, true, local_git),
             "restarted",
         ),
     };

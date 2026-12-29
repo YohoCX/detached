@@ -1,10 +1,12 @@
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use super::{Lines, Output, Run, Stopper};
 use crate::error::{Error, Result};
 use crate::proc::pty;
+
+const OPEN_AFTER: Duration = Duration::from_millis(500);
 
 pub(super) fn drive(
     spawned: pty::Spawned,
@@ -40,7 +42,8 @@ pub(super) fn drive(
     thread("process read", move || {
         let mut buf = [0; 8192];
         loop {
-            match reader.read(&mut buf) {
+            let timeout = lines.has_pending().then_some(OPEN_AFTER);
+            match reader.read_timeout(&mut buf, timeout) {
                 Ok(0) => break,
                 Ok(n) => {
                     // ConPTY prints nothing until told its cursor, and ends once this input closes.
@@ -51,6 +54,7 @@ pub(super) fn drive(
                     }
                     lines.feed(&buf[..n], &*sink)
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => lines.open(&*sink),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
@@ -188,7 +192,7 @@ mod tests {
         loop {
             match rx.recv_timeout(timeout).unwrap() {
                 Output::Line(l) if l.trim() == "started" => break,
-                Output::Line(_) => {}
+                Output::Line(_) | Output::Open(_) => {}
                 other => panic!("unexpected output before started: {other:?}"),
             }
         }
@@ -205,7 +209,7 @@ mod tests {
         loop {
             match rx.recv_timeout(timeout).unwrap() {
                 Output::Exit(_) => break,
-                Output::Line(_) | Output::Ready => {}
+                Output::Line(_) | Output::Open(_) | Output::Ready => {}
             }
         }
     }

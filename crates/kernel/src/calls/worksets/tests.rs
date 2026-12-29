@@ -503,3 +503,31 @@ fn a_connected_host_sends_its_ledger_and_usage_and_erases_a_line(cx: &mut TestAp
     executor.block_test(erase).unwrap();
     assert_eq!(ids(cx), [live.id]);
 }
+
+#[gpui::test]
+fn remote_usage_sends_the_askers_local_day_bounds(cx: &mut TestAppContext) {
+    let (client, mut host) = crate::calls::Pipe::pair();
+    let client = std::cell::RefCell::new(Some(client));
+    let scope = Scope::remote("home".into(), "ws".into(), move || {
+        let pipe = client.borrow_mut().take().unwrap();
+        async move { Ok(pipe) }
+    });
+    let executor = cx.foreground_executor().clone();
+    let before = detached_core::os::now_ms() as i64;
+    let task = cx.read(|cx| scope.usage(cx, Period::Today));
+    let req: crate::calls::Request = executor.block_test(host.recv()).unwrap();
+    let after = detached_core::os::now_ms() as i64;
+    let crate::calls::Request::Start { call, .. } = req else {
+        panic!("expected Start request");
+    };
+    let Call::WorksetQuery(WorksetQuery::Usage(period)) = *call else {
+        panic!("expected usage query");
+    };
+    let bounds = |at| {
+        let (start_ms, end_ms) = Period::Today.bounds(at).unwrap();
+        Period::Custom { start_ms, end_ms }
+    };
+    assert!(period == bounds(before) || period == bounds(after));
+    drop(host);
+    assert!(executor.block_test(task).is_err());
+}
