@@ -133,7 +133,7 @@ fn resizing_the_panel_by_keys_does_not_panic_in_a_small_window() {
         ["alt-shift-left", "alt-shift-right"]
     };
     if !cfg!(target_os = "macos") {
-        me.key("f6"); // the message field takes these chords for its words
+        me.press_tab("Changes"); // the message field takes these chords for its words
     }
     let before = me.line("frame").at.center().x;
     me.key(left);
