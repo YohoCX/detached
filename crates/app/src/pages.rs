@@ -1,12 +1,14 @@
 //! The pages of the window. A feature registers its own; the menu opens them.
 
-use kernel::own::{set_own, take_own};
 use std::collections::HashMap;
 
+use detached_core::sessions::MAIN;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyView, App, Entity, EntityId, FocusHandle, Focusable, Global, SharedString, Window, WindowId,
 };
+use kernel::own::{set_own, take_own};
+use kernel::workspace::Workspace;
 use kit::basis::Icon;
 
 pub const TODAY: &str = "today";
@@ -271,15 +273,29 @@ fn resolve(page: Page, cx: &App) -> Page {
     if page.id == "events" {
         return Page::new(TODAY);
     }
-    if page.id != MISSION
-        && cx
-            .try_global::<Pages>()
-            .is_some_and(|pages| !pages.specs.is_empty())
+    if page.id == MISSION {
+        if page.of.is_none()
+            && let Some(w) = Workspace::try_get(cx)
+        {
+            return Page::of(MISSION, w.session_id().to_owned());
+        }
+        return page;
+    }
+    if cx
+        .try_global::<Pages>()
+        .is_some_and(|pages| !pages.specs.is_empty())
         && spec(&page.id, cx).is_none()
     {
         return Page::new(TODAY);
     }
     page
+}
+
+fn mission_alive(id: &str, cx: &App) -> bool {
+    let Some(w) = Workspace::try_get(cx) else {
+        return true;
+    };
+    id == MAIN || w.sessions().iter().any(|s| s.id == id && s.visible())
 }
 
 pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
@@ -451,15 +467,41 @@ pub(crate) fn gone_on(window: &Window, cx: &App) -> bool {
 
 /// Goes one page back or forward; false when there is none.
 pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
+    let page = loop {
+        let candidate = {
+            let open = opened(window, cx);
+            let from = match forward {
+                true => &mut open.forward,
+                false => &mut open.back,
+            };
+            from.pop()
+        };
+        let Some(page) = candidate else {
+            return false;
+        };
+        if page == current(window, cx) {
+            continue;
+        }
+        if page.id == MISSION
+            && let Some(id) = page.of.as_deref()
+            && !mission_alive(id, cx)
+        {
+            continue;
+        }
+        break page;
+    };
     let open = opened(window, cx);
-    let (from, to) = match forward {
-        true => (&mut open.forward, &mut open.back),
-        false => (&mut open.back, &mut open.forward),
-    };
-    let Some(page) = from.pop() else {
-        return false;
-    };
-    to.push(std::mem::replace(&mut open.now, page.clone()));
+    let was = std::mem::replace(&mut open.now, page.clone());
+    match forward {
+        true => open.back.push(was),
+        false => open.forward.push(was),
+    }
+    if page.id == MISSION
+        && let Some(id) = page.of.as_deref()
+        && Workspace::try_get(cx).is_some()
+    {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
+    }
     sync_seen(cx);
     notify_shown(&page, window, cx);
     to_page(window, cx);
@@ -516,13 +558,19 @@ pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {
     let view = opened(window, cx).views.get(&page).cloned();
     let focus = view.and_then(|view| focus_of(&page.id, &view, cx));
     let had_keys = focus.is_some_and(|focus| focus.contains_focused(window, cx));
+    let current_mission = Workspace::try_get(cx).map(|w| w.session_id().to_owned());
     let open = opened(window, cx);
     open.views.clear();
-    let is_here =
-        |page: &Page| (page.repo()).is_none_or(|repo| repos.iter().any(|r| r.path == repo));
+    let is_here = |page: &Page| {
+        page.id != MISSION && (page.repo()).is_none_or(|repo| repos.iter().any(|r| r.path == repo))
+    };
     open.back.retain(is_here);
     open.forward.retain(is_here);
-    if !is_here(&open.now) {
+    if open.now.id == MISSION {
+        if let Some(id) = current_mission {
+            open.now = Page::of(MISSION, id);
+        }
+    } else if !is_here(&open.now) {
         let of_requests = open.now.id == MERGE_REQUEST;
         open.now = Page::new(if of_requests {
             MERGE_REQUESTS

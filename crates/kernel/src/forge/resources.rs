@@ -7,7 +7,7 @@ use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
 use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope, ScopeId};
-use crate::resource::{self, On, Policy, Resource};
+use crate::resource::{self, On, Policy, Resource, When};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Listed {
@@ -248,25 +248,43 @@ pub fn default_branch(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource
     })
 }
 
+fn jobs_key(repo: &str, project: &Project, pipeline: u64) -> String {
+    format!(
+        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
+        project.host, project.path
+    )
+}
+
+pub fn loaded_jobs(
+    cx: &App,
+    scope: &ScopeId,
+    repo: &str,
+    project: &Project,
+    pipeline: u64,
+) -> Option<Entity<Resource<Vec<Stage>>>> {
+    resource::find_named(cx, scope, &jobs_key(repo, project, pipeline))
+}
+
 pub fn jobs(
     cx: &mut App,
     scope: Scope,
     repo: &str,
     project: &Project,
     pipeline: u64,
+    active: bool,
 ) -> Entity<Resource<Vec<Stage>>> {
-    let key = format!(
-        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
-        project.host, project.path
-    );
+    let key = jobs_key(repo, project, pipeline);
     let (repo, project) = (repo.to_string(), project.clone());
+    let poll = active.then_some((Duration::from_secs(5), (|_| true) as When<Vec<Stage>>));
     let policy = Policy {
         fresh_for: None,
-        poll: None,
+        poll,
     };
-    resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
+    let res = resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
         scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
-    })
+    });
+    res.update(cx, |r, cx| r.set_poll(poll, cx));
+    res
 }
 
 #[cfg(test)]

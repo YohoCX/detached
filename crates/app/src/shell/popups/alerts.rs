@@ -346,6 +346,10 @@ pub(crate) fn come_forward(
     then: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) {
+    let then = |cx: &mut App| {
+        crate::settings::close(cx);
+        then(cx);
+    };
     forward(scope.and_then(|s| Workspace::window_of(s, cx)), then, cx);
 }
 

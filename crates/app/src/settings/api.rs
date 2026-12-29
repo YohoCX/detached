@@ -203,6 +203,14 @@ fn moved(id: &'static str) -> &'static str {
 
 pub(crate) use crate::window::covered as shown;
 
+/// Whether Settings is open on `page` in `window`, with no floating sheet over it.
+pub(crate) fn shows_page(page: EntityId, window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    crate::window::covered_in(id, cx)
+        && crate::window::afloat(window, cx).is_none()
+        && crate::window::in_sight_in(page, id, cx)
+}
+
 fn ask(cx: &mut App, id: &'static str, target: Option<OpenTarget>) {
     let window = crate::window::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {

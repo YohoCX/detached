@@ -390,7 +390,9 @@ impl Page {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
         self.draft.take_if(|f| !f.busy);
-        window.focus(&self.focus, cx);
+        if super::shows_page(cx.entity_id(), window, cx) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -400,7 +402,9 @@ impl Page {
             self.draft = Some(form);
         }
         self.form = None;
-        window.focus(&self.focus, cx);
+        if super::shows_page(cx.entity_id(), window, cx) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 

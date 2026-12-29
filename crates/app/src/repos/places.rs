@@ -158,6 +158,7 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         return;
     }
     let Some(host) = remote::host_for(&target, cx) else {
+        kernel::activity::say("That machine is no longer connected", true, cx);
         return;
     };
     let next = link(&host, &target, cx);
@@ -265,6 +266,9 @@ fn finish_remote(remote: Entity<Remote>, target: &ScopeId, landing: &Landing, cx
 }
 
 fn apply_landing(landing: &Landing, window: &mut Window, cx: &mut App) {
+    if !matches!(landing, Landing::Stay) {
+        crate::settings::close(cx);
+    }
     match landing {
         Landing::Stay => {}
         Landing::Overview => shell::show_overview(window, cx),

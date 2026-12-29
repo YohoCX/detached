@@ -93,6 +93,15 @@ Tests: `begin_worktrees_retries_failed_members_skips_dropped_and_returns_cancell
 `rebase_assemble_persists_each_switched_repo_before_later_failure`.
 To look at: a dropped repo stays out of setup retries until explicitly added back via `assemble` or `add_existing`.
 
+## Pipeline jobs poll while active and surface load errors
+
+Running checks froze at 0 of N until the run ended, and a failed jobs load hid behind "A check failed" with Fix it
+making up a name. `forge::jobs` takes `active` for `Resource::set_poll` (5 s active, off when done); `loaded_jobs`
+peeks safely. `RepoFacts::refresh` reloads jobs; errors show "The checks could not be read" with Try again; `acts::fix`
+awaits `pipeline_jobs`. Rejected: manual view refresh loops. Tests: `pipeline_jobs_poll_only_while_active_and_held`,
+`running_checks_update_as_jobs_end_and_failed_jobs_recover_on_retry`. Held by: `forge::jobs`, `set_poll`, `RepoFacts`.
+To look at: a failing job shows Fix it mid-run; Checks hides empty repo headers until jobs load.
+
 ## Small ones
 
 - Relay accept loop (`server/src/main.rs`): log `listener.accept()` errors, sleep 100 ms and continue instead of
@@ -121,3 +130,11 @@ To look at: a dropped repo stays out of setup retries until explicitly added bac
   `commit_details_branches_and_load_errors_can_be_retried`.
 - Branch issue commits (`app/src/jira/chip.rs`): keep `loaded` and `subjects` on `own_commits` error, pause retries in
   `failed` until a workspace event clears it; `a_commit_issue_chip_recovers_after_a_lost_line_without_spinning`.
+- Merged worktrees (`repos/list.rs`, `rows.rs`, `git/compare.rs`): include main counts and fetch tick in `MergedKey`,
+  share `DEFAULT_BRANCHES` with `is_merged_into`; `merged_worktrees_show_after_fetch_without_pulling`.
+- Live History transcript (`archive/transcript.rs`, `chats.rs`): evict the last row's cached Markdown on growth and
+  wait while refreshing cached chats; `history_shows_new_words_in_the_last_message_of_a_live_chat`.
+- Plugin settings (`core/src/plugins.rs`): clear MCP tool disk cache in both `set_setting` branches;
+  `set_setting_clears_mcp_tool_cache_for_installed_and_dev_plugins`.
+- Markdown images (`kit/src/markdown.rs`, `prepare.rs`): key `kept` by URL, prune removed loaders and failed web loads
+  on `set_text`; `removed_images_drop_their_loaders_and_failed_web_images_retry_on_reload`.

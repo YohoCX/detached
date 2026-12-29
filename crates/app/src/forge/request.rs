@@ -95,6 +95,7 @@ pub(super) struct Form {
     suggested: Option<String>,
     jira: jira::JiraKeyCache,
     jira_move: Option<JiraMove>,
+    jira_error: Option<(String, String)>,
     pub pending: bool,
     _typed: [Subscription; 2],
     _workspace: Subscription,
@@ -207,6 +208,7 @@ impl Form {
             suggested,
             jira: jira::JiraKeyCache::default(),
             jira_move: None,
+            jira_error: None,
             pending: false,
             _typed: [
                 cx.subscribe(&title, move |this, _, e, cx| typed(this, e, cx)),
@@ -432,9 +434,10 @@ impl Form {
         for line in &mut self.lines {
             line.error = None;
         }
-        // It outlives its sheet until the requests are made.
+        // It outlives its sheet and its window until the requests are made.
         let form = cx.entity();
-        crate::spawn_entity_in(window, cx, async move |_, cx| {
+        let handle = window.window_handle();
+        kernel::spawn(cx, async move |cx| {
             let mut went: Vec<Opened> = Vec::new();
             for (repo, done) in made {
                 went.push((repo, done.await.map_err(|e| e.to_string())));
@@ -445,22 +448,35 @@ impl Form {
                     all.map(|repo| (repo, Err(e.to_string()))).collect()
                 }));
             }
-            _ = form.update_in(cx, |form, window, cx| form.landed(went, window, cx));
+            cx.update(|cx| {
+                let shown = handle
+                    .update(cx, |_, window, cx| {
+                        window::afloat(window, cx) == Some(FORM) && !form.read(cx).stale(cx)
+                    })
+                    .unwrap_or(false);
+                let ok = form.update(cx, |form, cx| form.landed(&went, shown, cx));
+                if ok && shown {
+                    _ = handle.update(cx, |_, window, cx| {
+                        window::sink(window, cx);
+                        if let [(repo, Ok(mr))] = &went[..] {
+                            show_mr(cx, window, repo.clone(), mr.number);
+                        }
+                    });
+                }
+            });
         })
         .detach();
         cx.notify();
     }
 
-    fn landed(&mut self, went: Vec<Opened>, window: &mut Window, cx: &mut Context<Self>) {
+    fn landed(&mut self, went: &[Opened], shown: bool, cx: &mut Context<Self>) -> bool {
         self.pending = false;
-        let shown = window::afloat(window, cx) == Some(FORM);
-        let stale = self.stale(cx);
         let failed = went.iter().any(|(_, went)| went.is_err());
         let several = went.len() > 1;
         if went.iter().any(|(_, went)| went.is_ok()) {
             self.move_issue(cx);
         }
-        for (repo, went) in &went {
+        for (repo, went) in went {
             match went {
                 Ok(mr) => {
                     self.lines.retain(|line| line.repo != *repo);
@@ -472,23 +488,18 @@ impl Form {
                     if let Some(line) = self.lines.iter_mut().find(|line| line.repo == *repo) {
                         line.error = Some(why.clone());
                     }
-                    if !shown || stale {
-                        failed_to_create(why, cx);
+                    if !shown {
+                        failed_to_create(&self.scope, repo, several, why, cx);
                     }
                 }
             }
         }
         cx.notify();
         if failed {
-            return;
+            return false;
         }
         ui_state::remove(&self.key, cx);
-        if shown {
-            window::sink(window, cx);
-            if let [(repo, Ok(mr))] = &went[..] {
-                show_mr(cx, window, repo.clone(), mr.number);
-            }
-        }
+        true
     }
 
     /// Moves the issue on, as it was asked to, and remembers where for the next request.
@@ -546,15 +557,24 @@ impl Form {
         let scope = self.scope.clone();
         let Some((key, chip)) = self.jira.key_for(&scope, of, cx) else {
             self.jira_move = None;
+            self.jira_error = None;
             return;
         };
         if self.jira_move.as_ref().is_some_and(|to| to.key == key) {
+            self.jira_error = None;
             return;
         }
         self.jira_move = None;
-        let Some(detail) = chip.detail.filter(|d| !d.transitions.is_empty()) else {
+        self.jira_error = None;
+        let Some(detail) = chip.detail else {
             return;
         };
+        if detail.transitions.is_empty() {
+            if let Some(err) = detail.transitions_error {
+                self.jira_error = Some((key, err));
+            }
+            return;
+        }
         let project = detail.issue.project.clone();
         let last = Settings::in_scope(cx, scope.id())
             .and_then(|s| core_jira::remembered_mr_transition(s, &project));
@@ -570,12 +590,15 @@ impl Form {
     }
 }
 
-fn failed_to_create(why: &str, cx: &mut App) {
-    failed(
-        "Could not create merge request",
-        &Error::Other(why.into()),
-        cx,
-    );
+fn failed_to_create(scope: &Scope, repo: &str, several: bool, why: &str, cx: &mut App) {
+    let title = match several {
+        true => format!(
+            "Could not create merge request in {}",
+            Workspace::get(cx).name_of_in(scope.id(), repo)
+        ),
+        false => "Could not create merge request".into(),
+    };
+    failed(&title, &Error::Other(why.into()), cx);
 }
 
 fn created(
@@ -589,7 +612,7 @@ fn created(
     let number = super::mr::number(mr);
     let w = Workspace::get(cx);
     let place = match several {
-        true => format!(" in {}", w.name_of(repo)),
+        true => format!(" in {}", w.name_of_in(scope.id(), repo)),
         false => String::new(),
     };
     let doc = Doc::Mr {

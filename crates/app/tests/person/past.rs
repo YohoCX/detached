@@ -1090,3 +1090,48 @@ fn going_on_in_a_new_mission_twice_tells_instead_of_dropping() {
     me.comes_to("the other workspace", |l| l.buttons("Other") > 0);
     me.sees("How do we ship it?");
 }
+
+everywhere!(
+    history_shows_new_words_in_the_last_message_of_a_live_chat,
+    |place| {
+        let words = "Watch it\nfake: show first; wait more";
+        let me = &mut begins_over(place, words, "{}", |sb, _| {
+            fs::write(sb.path("claude/first"), "First part").unwrap();
+        });
+        let find_log = |projects: &Path| {
+            fs::read_dir(projects)
+                .ok()?
+                .flatten()
+                .flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten())
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        };
+        let projects = me.sb.path("claude/projects");
+        me.comes_to("first part is saved", |_| {
+            find_log(&projects)
+                .and_then(|p| fs::read_to_string(p).ok())
+                .is_some_and(|s| s.contains("First part"))
+        });
+        me.goes_to("History");
+        me.press_by("Live", "More");
+        me.press("Read its chats");
+        me.comes_to("first part is rendered", |look| {
+            look.texts
+                .iter()
+                .any(|t| t.visible() && t.text().contains("First part"))
+        });
+        let file = find_log(&projects).unwrap();
+        let kept = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            kept.replace("First part", "First part and second part"),
+        )
+        .unwrap();
+        fs::write(me.sb.path("claude/more"), "").unwrap();
+        me.comes_to("grown last message is rendered", |look| {
+            look.texts
+                .iter()
+                .any(|t| t.visible() && t.text().contains("second part"))
+        });
+    }
+);

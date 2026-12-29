@@ -113,24 +113,29 @@ pub(crate) fn shows(view: EntityId, inside: Vec<EntityId>, cx: &mut App) {
     }
 }
 
+/// Whether `view` is a sheet, Settings or the page of `window`, or stands in one.
+pub(crate) fn in_sight_in(view: EntityId, id: WindowId, cx: &App) -> bool {
+    let inside = cx.try_global::<Inside>();
+    let settings = cx
+        .try_global::<Covered>()
+        .and_then(|all| all.0.get(&id).copied());
+    let page = settings.or_else(|| float::peeked(id, cx).or_else(|| pages::shown_in(id, cx)));
+    let mut all = float::sheets(id, cx);
+    all.extend(page);
+    while let Some(one) = all.pop() {
+        if one == view {
+            return true;
+        }
+        all.extend(inside.and_then(|all| all.0.get(&one)).into_iter().flatten());
+    }
+    false
+}
+
 /// Whether `view` is a sheet, Settings or the page of a window, or stands in one.
 pub(crate) fn in_sight(view: EntityId, cx: &App) -> bool {
-    let inside = cx.try_global::<Inside>();
-    let settings = cx.try_global::<Covered>();
-    cx.windows().iter().any(|window| {
-        let id = window.window_id();
-        let settings = settings.and_then(|all| all.0.get(&id).copied());
-        let page = settings.or_else(|| float::peeked(id, cx).or_else(|| pages::shown_in(id, cx)));
-        let mut all = float::sheets(id, cx);
-        all.extend(page);
-        while let Some(one) = all.pop() {
-            if one == view {
-                return true;
-            }
-            all.extend(inside.and_then(|all| all.0.get(&one)).into_iter().flatten());
-        }
-        false
-    })
+    cx.windows()
+        .iter()
+        .any(|window| in_sight_in(view, window.window_id(), cx))
 }
 
 pub(crate) fn covered_in(id: WindowId, cx: &App) -> bool {

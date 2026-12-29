@@ -1,9 +1,10 @@
 //! What a plugin's tab shows: its rows, the one picked beside them, or its terminal.
 
 use gpui_kit::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, IntoElement, ParentElement, Render,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
+use kernel::doc::Doc;
 use kit::basis::{Icon, column, divider, row, scroll, tiny};
 use kit::controls::{Button, MenuButton, button, icon_button};
 use kit::patterns::{banner, empty};
@@ -19,13 +20,29 @@ impl View {
         if self.readonly {
             return None;
         }
-        let this = cx.weak_entity();
-        let pick = move |next, window: &mut Window, cx: &mut _| {
-            if let RepoScope::Pinned(cwd) = next {
-                this.update(cx, |v, cx| v.switch_cwd(cwd, window, cx)).ok();
-            }
+        let scope = if self.cwd().is_empty() {
+            RepoScope::Follow
+        } else {
+            RepoScope::Pinned(self.cwd().to_owned())
         };
-        crate::repos::repo_menu("plugin.repo", &self.repo_scope, false, pick, cx)
+        let this = cx.weak_entity();
+        let pick = move |next, window: &mut Window, cx: &mut App| {
+            let RepoScope::Pinned(cwd) = next else {
+                return;
+            };
+            let Some(view) = this.upgrade() else {
+                return;
+            };
+            let mut doc = view.read(cx).doc.clone();
+            if let Doc::Plugin { cwd: at, .. } = &mut doc {
+                if *at == cwd {
+                    return;
+                }
+                *at = cwd;
+            }
+            super::set_view_doc(view.entity_id(), doc, window, cx);
+        };
+        crate::repos::repo_menu("plugin.repo", &scope, false, pick, cx)
     }
 
     /// Why the tab has nothing to show, and where its plugin is turned on.

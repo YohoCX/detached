@@ -125,6 +125,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     nav::bind_keys(cx);
     let opener = cx.new(|_| Opener);
     cx.set_global(GlobalOpener(opener));
+    cx.set_global(crate::notices::LeaveSettings(close));
     window::overlay(cx, host::layer);
     register_page(
         cx,

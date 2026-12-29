@@ -38,8 +38,8 @@ pub(crate) fn open_usage(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
-    crate::window::enter_session(window, cx);
     Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
+    crate::window::enter_session(window, cx);
 }
 
 /// Goes to the mission `id` with its tabs back, so that something can be opened there at once.

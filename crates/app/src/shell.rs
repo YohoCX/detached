@@ -50,7 +50,9 @@ pub(crate) use crate::window::{active_view, main_active};
 pub(crate) use controls::{
     current_view, enter_session, label_key, menu_shown, set_menu, show_overview,
 };
-use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
+use controls::{
+    hide_narrow_menu, menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel,
+};
 
 fn register_hosts(cx: &mut App) {
     actions::set_gate(cx, |w, cx| actions::GateState {
@@ -421,27 +423,10 @@ impl Shell {
         cx.defer(dock::sync_chat_visibility);
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        crate::owner::clear_stay(cx);
-        crate::appearance::init(cx);
-        appearance::follow(window, cx);
+    fn subscriptions(window: &mut Window, cx: &mut Context<Self>) -> Vec<Subscription> {
         let workspace = Workspace::global(cx);
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        controls::set_app_active(window.is_window_active(), cx);
-        popups::alerts::came(cx);
-        dock::new_window(window, cx);
-        let scope = workspace.read(cx).view(cx).scope().clone();
-        let plugins_interest = Interest::observe_view(
-            kernel::plugins::list(cx, scope.clone()),
-            true,
-            |this: &mut Self, _| this.synced = None,
-            cx,
-        );
-        let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
-        let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope.clone()), cx);
         let hosts = crate::remote::Hosts::global(cx);
-        let subscriptions = vec![
+        vec![
             // The app's chords need focus inside the shell's key context.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.observe_pending_input(window, |this, window, _| {
@@ -496,7 +481,28 @@ impl Shell {
             cx.observe_window_visibility(window, |_, v, _, cx| {
                 dock::set_visible(v.is_visible(), cx);
             }),
-        ];
+        ]
+    }
+
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::owner::clear_stay(cx);
+        crate::appearance::init(cx);
+        appearance::follow(window, cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        controls::set_app_active(window.is_window_active(), cx);
+        popups::alerts::came(cx);
+        dock::new_window(window, cx);
+        let scope = Workspace::get(cx).scope().clone();
+        let plugins_interest = Interest::observe_view(
+            kernel::plugins::list(cx, scope.clone()),
+            true,
+            |this: &mut Self, _| this.synced = None,
+            cx,
+        );
+        let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
+        let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope.clone()), cx);
+        let subscriptions = Self::subscriptions(window, cx);
         window::set_active_view(ShellView::Overview, cx);
         let mut slots = window::slots(cx);
         slots.foot.sort_by_key(|(_, order, _)| *order);
