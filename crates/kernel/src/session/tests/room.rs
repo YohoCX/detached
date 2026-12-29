@@ -1817,15 +1817,14 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
     let act = json!({"action": "finish_session", "args": {}});
     let from = chat.read_with(cx, |s, _| s.items.len());
     chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
-    // No stop ends this task: the clock runs ahead of the wait for it.
-    for _ in 0..3000 {
-        if state(&chat, cx) != State::Running {
-            break;
-        }
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(500));
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let log = f.dir.path().join("claude-config/fake.log");
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&log).is_ok_and(|log| log.contains("stop_task"))
+    });
+    // The agent knows no such task, so the wait for its end runs out.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    wait_until(cx, |cx| chat.read(cx).state != State::Running);
     let refused = said(&chat, from, cx);
     assert!(refused.contains("background task"), "{refused}");
     assert!(Path::new(&checkout).exists());

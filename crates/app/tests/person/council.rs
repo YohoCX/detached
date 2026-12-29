@@ -56,12 +56,11 @@ everywhere!(
             sb.git(&topic.trees[1], &["checkout", "-qb", "sums"]);
         });
         me.press("Retry payments");
+        // The sheet starts with the first repository that is known to have changes.
+        me.sees("2 repositories, 2 files");
         me.press("Start a Council");
-        // The page behind has controls of these names too, and a press beside the sheet closes it.
-        me.comes_to("no repository is asked for", |look| {
-            look.buttons("api") == 1
-        });
         me.press_by("What to review", "api");
+        // The page behind has a control called "web" too.
         let menu = |e: &ElementSnapshot| e.role() == Some(Role::Menu);
         me.comes_to("no menu opens", |look| look.things.iter().any(menu));
         me.press_by("api", "web");
