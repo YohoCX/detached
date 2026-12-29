@@ -296,4 +296,9 @@ pub fn close_workspace(workspace: &str, cx: &mut App) {
     for c in &chats {
         close(c, cx);
     }
+    if cx.has_global::<Chats>() {
+        let all = cx.global_mut::<Chats>();
+        all.chats.remove(&scope);
+        all.numbers.retain(|(s, _), _| s != &scope);
+    }
 }

@@ -225,7 +225,9 @@ pub(super) fn edit_workspace(
             let (id, list) = done.await?;
             cx.update(|cx| {
                 if let Some(ws) = removed_ws {
+                    let scope = ScopeId::local(ws.clone());
                     crate::chat::close_workspace(&ws, cx);
+                    crate::resource::input(cx, crate::resource::Input::Revoked(&scope));
                     crate::session::history_changed(cx);
                 }
                 if let Some(list) = list {
@@ -457,5 +459,34 @@ mod tests {
         assert!(api::list_repos(&core, &first).is_empty());
         host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(first.as_str())));
         cx.read(|cx| assert!(api::get_settings(crate::core(cx)).workspaces.is_empty()));
+    }
+
+    #[gpui::test]
+    fn removing_a_local_workspace_revokes_its_retained_resources(cx: &mut TestAppContext) {
+        use crate::resource::{self, Policy};
+
+        let _dir = crate::boot(cx);
+        let ws = cx.read(|cx| api::save_workspace(crate::core(cx), "Temp".into(), None).unwrap());
+        let scope = Scope::local(ws.clone());
+        let id = scope.id().clone();
+        let res = cx.update(|cx| {
+            resource::named(
+                cx,
+                scope.clone(),
+                "retained.test".into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![],
+                |_, _| Task::ready(Ok(1usize)),
+            )
+        });
+        drop(res);
+        assert!(cx.read(|cx| resource::find_named::<usize>(cx, &id, "retained.test").is_some()));
+
+        let removed = cx.read(|cx| scope.edit_workspace(cx, WorkspaceEdit::Remove(ws.clone())));
+        cx.foreground_executor().block_test(removed).unwrap();
+        assert!(cx.read(|cx| resource::find_named::<usize>(cx, &id, "retained.test").is_none()));
     }
 }

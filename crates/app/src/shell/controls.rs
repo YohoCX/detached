@@ -134,3 +134,29 @@ pub(super) fn toggle_chat_alone(window: &mut Window, cx: &mut App) {
         dock::hide_panel(window, cx);
     }
 }
+
+#[derive(Default)]
+struct AppActive(bool);
+
+impl gpui_kit::Global for AppActive {}
+
+pub(super) fn set_app_active(active: bool, cx: &mut App) {
+    if active {
+        cx.set_global(AppActive(true));
+    }
+}
+
+/// Fires app-wide activation transitions only when leaving or returning to Detached as a whole.
+pub(super) fn app_activation(active: bool, cx: &mut App) {
+    if !active {
+        cx.defer(|cx| {
+            if !crate::window::main_active(cx)
+                && std::mem::replace(&mut cx.default_global::<AppActive>().0, false)
+            {
+                kernel::invalidate::deactivated(cx);
+            }
+        });
+    } else if !std::mem::replace(&mut cx.default_global::<AppActive>().0, true) {
+        kernel::invalidate::activated(cx);
+    }
+}

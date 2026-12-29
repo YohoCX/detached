@@ -1532,3 +1532,67 @@ fn stopping_the_lead_pauses_a_list_whose_tasks_wait_in_next(cx: &mut TestAppCont
     m.until(1, TaskState::Done, cx);
     assert!(m.has("a.txt"));
 }
+
+#[gpui::test]
+fn policy_and_step_by_step_holds_do_not_poll_and_wake_on_change(cx: &mut TestAppContext) {
+    use detached_core::settings::WorkLimit;
+
+    let m = mission("true", cx);
+    m.chat
+        .update(cx, |s, _| s.set(Setting::Mode(Mode::Ask.as_str().into())))
+        .unwrap();
+    wait_until(cx, |cx| !m.chat.read(cx).free());
+
+    m.track(
+        json!({"items": [item("Ask held", "a.txt", "write a.txt a; commit a; report-step Done")]}),
+        cx,
+    );
+    wait_until(cx, |cx| {
+        m.task(1)
+            .why
+            .as_deref()
+            .is_some_and(|w| w.contains("step by step"))
+            && plans(cx).passes.is_empty()
+    });
+    cx.read(|cx| {
+        assert!(!plans(cx).held.contains(&m.owner));
+        assert!(plans(cx).parked.contains(&m.owner));
+    });
+    cx.executor().advance_clock(LOOK * 3);
+    cx.run_until_parked();
+    assert_eq!(m.task(1).state, TaskState::Next);
+    assert!(!cx.read(|cx| plans(cx).held.contains(&m.owner)));
+
+    m.chat
+        .update(cx, |s, _| s.set(Setting::Mode(Mode::Auto.as_str().into())))
+        .unwrap();
+    m.until(1, TaskState::Done, cx);
+    m.idle(cx);
+    assert!(m.has("a.txt"));
+
+    WorkLimit::None.save(&m.f.core).unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| work::policy(cx).is_err());
+
+    m.track(
+        json!({"items": [item("Policy held", "b.txt", "write b.txt b; commit b; report-step Two")]}),
+        cx,
+    );
+    wait_until(cx, |cx| {
+        m.task(2).why.is_some() && plans(cx).passes.is_empty()
+    });
+    cx.read(|cx| {
+        assert!(!plans(cx).held.contains(&m.owner));
+        assert!(plans(cx).parked.contains(&m.owner));
+    });
+    cx.executor().advance_clock(LOOK * 3);
+    cx.run_until_parked();
+    assert_eq!(m.task(2).state, TaskState::Next);
+    assert!(!cx.read(|cx| plans(cx).held.contains(&m.owner)));
+
+    WorkLimit::NoLimit.save(&m.f.core).unwrap();
+    cx.update(crate::settings::refresh);
+    m.until(2, TaskState::Done, cx);
+    m.idle(cx);
+    assert!(m.has("b.txt"));
+}

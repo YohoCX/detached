@@ -1146,3 +1146,67 @@ fn a_commit_issue_chip_recovers_after_a_lost_line_without_spinning() {
     me.has_the_line_again();
     me.sees("DET-101 In Progress");
 }
+
+#[test]
+fn arrow_steps_in_the_issue_list_load_only_where_selection_rests() {
+    let (me, tracker) = &mut issues(Place::Here, |seed| {
+        for n in 1..=4 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Row {n}"));
+            more.updated = format!("2026-12-14T14:0{n}:00.000+0000");
+            more.description_adf = json!({
+                "version": 1,
+                "type": "doc",
+                "content": [{
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": format!("Body of row {n}") }]
+                }]
+            });
+            seed.issues.push(more);
+        }
+    });
+    me.sees("Raise timeout");
+    me.stands_still();
+    let issue_reads = |tracker: &Forge| {
+        tracker
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.contains("/issue/"))
+            .map(|r| r.path)
+            .collect::<Vec<_>>()
+    };
+    let before = issue_reads(tracker).len();
+
+    for _ in 0..4 {
+        me.key("down");
+        let _ = crate::hand::Look::of(&mut me.cx);
+    }
+    let look = crate::hand::Look::of(&mut me.cx);
+    assert!(
+        look.called("Row 3")
+            .into_iter()
+            .next()
+            .is_some_and(|row| row.selected() == Some(true)),
+        "selection should mark the target row immediately{}",
+        look.describe()
+    );
+    assert_eq!(
+        issue_reads(tracker).len(),
+        before,
+        "stepping rapidly with arrows must not load intermediate issues"
+    );
+
+    me.waits(1);
+    me.sees("Body of row 3");
+    let loaded = &issue_reads(tracker)[before..];
+    assert!(
+        loaded.iter().any(|p| p.contains("/issue/DET-203")),
+        "resting issue did not load: {loaded:?}"
+    );
+    for skipped in ["DET-102", "DET-201", "DET-202"] {
+        assert!(
+            !loaded.iter().any(|p| p.contains(skipped)),
+            "skipped issue {skipped} was fetched: {loaded:?}"
+        );
+    }
+}

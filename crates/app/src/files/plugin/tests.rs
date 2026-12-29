@@ -322,3 +322,46 @@ fn environment_select_tip_shows_read_error_or_reading_instead_of_empty_hint(
         Some("Add an environment in Settings or http-client.env.json")
     );
 }
+
+#[gpui_kit::test]
+fn late_plugin_reads_stop_after_ten_retries(cx: &mut TestAppContext) {
+    let (_dir, mut window, plugin, path, repo) = boot_plugin(cx);
+    let late = ReadResult {
+        late: true,
+        ..ReadResult::default()
+    };
+    window.update(|_, cx| {
+        plugin.update(cx, |p, cx| {
+            p.file = Some(File {
+                scope: Scope::local("ws".into()),
+                path: path.clone(),
+                repo: Some(repo.clone()),
+            });
+            p.chosen = Some(taker());
+            for i in 0..10 {
+                p.read_task = Task::ready(());
+                p.take_read(Ok(late.clone()), p.edits, cx);
+                assert!(
+                    !p.read_task.is_ready(),
+                    "late read {} should schedule a retry",
+                    i + 1
+                );
+            }
+            p.read_task = Task::ready(());
+            p.take_read(Ok(late.clone()), p.edits, cx);
+            assert!(
+                p.read_task.is_ready(),
+                "late reads past the cap must not keep polling"
+            );
+
+            p.take_read(Ok(ReadResult::default()), p.edits, cx);
+            p.read_task = Task::ready(());
+            p.take_read(Ok(late), p.edits, cx);
+            assert!(
+                !p.read_task.is_ready(),
+                "a non-late read should reset the retry budget"
+            );
+            p.read_task = Task::ready(());
+        });
+    });
+}

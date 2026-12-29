@@ -25,6 +25,8 @@ use crate::{clock, forge, proc};
 const POLL: Duration = Duration::from_secs(10);
 /// How long a watch waits for a pipeline to come, in ms.
 const PATIENCE: u64 = 60 * 60 * 1000;
+/// How long a watch waits for a running pipeline to finish, in ms.
+const MAX_RUN: u64 = 12 * PATIENCE;
 /// How the ID of its message starts.
 pub(super) const WATCH: &str = "watch:";
 
@@ -280,7 +282,8 @@ fn watch_pipeline(cx: &mut App, n: u64, w: Watched) -> Result<String> {
     let active = RefCell::new(w.active.clone());
     let last_load = Cell::new(None);
     let failures = Cell::new(0);
-    let until = w.since + PATIENCE;
+    let until = w.since.saturating_add(PATIENCE);
+    let max_until = w.since.saturating_add(MAX_RUN);
     let runs = watched.clone();
     let check = move |cx: &App| {
         let watched = runs.read(cx);
@@ -338,7 +341,19 @@ fn watch_pipeline(cx: &mut App, n: u64, w: Watched) -> Result<String> {
                 "{what} came in {repo} within an hour, so it is no longer watched."
             ));
         }
+        let running = wanted.iter().max_by_key(|p| p.id).copied();
         wanted.retain(|p| !forge::active(&p.status));
+        if wanted.is_empty() {
+            if let Some(p) = running
+                && clock::now(cx) >= max_until
+            {
+                let (id, on) = (p.id, &p.ref_);
+                return Some(format!(
+                    "Pipeline {id} on {on} in {repo} did not finish within 12 hours, so it is no longer watched."
+                ));
+            }
+            return None;
+        }
         let p = wanted.into_iter().max_by_key(|p| p.id)?;
         let status = format!("{:?}", p.status).to_lowercase();
         let (id, on) = (p.id, &p.ref_);

@@ -45,6 +45,8 @@ pub(super) struct Plans {
     passes: HashMap<Owner, bool>,
     /// The missions looked at again after `LOOK`.
     held: HashSet<Owner>,
+    /// The missions waiting on a setting or their lead's mode.
+    parked: HashSet<Owner>,
     /// A repository takes one finished task at a time.
     lands: HashMap<String, Arc<Mutex<()>>>,
     /// One mission at a time takes places under the owner's limit.
@@ -266,13 +268,13 @@ struct Seen {
     list: List,
     changed: bool,
     started: Vec<u32>,
-    /// Something waits for memory, a limit or a setting.
+    /// Something waits for memory, a limit or a place.
     held: bool,
+    /// Something waits for a setting or the lead's mode.
+    parked: bool,
     idle: Option<String>,
     /// What to tell the lead of tasks that wait for a limit now.
     limited: Option<String>,
-    /// The work of closed tasks that did not come in.
-    stays: Vec<String>,
 }
 
 async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
@@ -289,62 +291,46 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             let mine = s.spec.session_chat && s.who.workset.as_ref() == Some(owner);
             mine.then(|| s.free())
         });
-        let open: HashSet<String> = (plans(cx).runs.values())
-            .filter_map(|c| c.tree.clone())
-            .collect();
         let (ws, id) = owner.clone();
         blocking::run(cx, move || {
             let before = tasks::list(&core, &ws, &id)?;
-            let held = Cell::new(false);
+            let (held, parked) = (Cell::new(false), Cell::new(false));
             let hold = |list: &List, task: &Entry| {
-                let why = policy
+                if let Some(why) = policy
                     .clone()
-                    .or_else(|| (!task.at_once).then(|| step_by_step(list, led)).flatten());
-                let why = why.map(Why::from).or_else(|| {
-                    let (provider, model) = worker::runs_on(&core, list, task);
-                    let running = list.running().next().is_some();
-                    (!task.at_once).then(|| {
+                    .or_else(|| (!task.at_once).then(|| step_by_step(list, led)).flatten())
+                {
+                    parked.set(true);
+                    return Some(Why::from(why));
+                }
+                let why = (!task.at_once)
+                    .then(|| {
+                        let (provider, model) = worker::runs_on(&core, list, task);
+                        let running = list.running().next().is_some();
                         tasks::short(&core, &provider, model.as_deref(), running, machine)
-                    })?
-                });
-                let why = why.or_else(|| match free.get() {
-                    0 => Some(full.clone()),
-                    n => {
-                        free.set(n - 1);
-                        None
-                    }
-                });
+                    })
+                    .flatten()
+                    .or_else(|| match free.get() {
+                        0 => Some(full.clone()),
+                        n => {
+                            free.set(n - 1);
+                            None
+                        }
+                    });
                 held.set(held.get() || why.is_some());
                 why
             };
             let (list, started) = tasks::claim(&core, &ws, &id, hold)?;
-            let limited = limit_waits(&before, &list);
+            let limited = run::limit_waits(&before, &list);
             let idle = tasks::idle_news(&core, &ws, &id)?;
-            let (mut gone, mut stays) = (vec![], vec![]);
-            for run in list.over.iter().filter(|run| !open.contains(&run.tree)) {
-                let Ok(kept) = tasks::tree::remove(&core, run) else {
-                    continue;
-                };
-                let id = run.branch.rsplit('/').next().and_then(|id| id.parse().ok());
-                let title = id.and_then(|id| Some(list.task(id)?.title.as_str()));
-                let title = title.unwrap_or("A task");
-                stays.extend(kept.iter().map(|branch| tasks::tree::stays(title, branch)));
-                gone.push(run.clone());
-            }
-            if !gone.is_empty() {
-                tasks::change(&core, &ws, &id, |list| {
-                    list.over.retain(|run| !gone.contains(run));
-                    Ok(())
-                })?;
-            }
             Ok(Seen {
                 changed: list != before,
                 list,
                 started: started.iter().map(|t| t.id).collect(),
                 held: held.get(),
+                parked: parked.get(),
                 idle,
                 limited,
-                stays,
             })
         })
     });
@@ -373,14 +359,15 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             let placed = seen.started.contains(&task.id);
             run::start(cx, owner.clone(), task, seen.list.lead.as_ref(), placed);
         }
-        for text in &seen.stays {
-            crate::activity::say(text.clone(), false, cx);
-        }
         if let Some(lead) = &seen.list.lead {
-            let stays = (!seen.stays.is_empty()).then(|| seen.stays.join("\n"));
-            for text in seen.limited.into_iter().chain(seen.idle).chain(stays) {
+            for text in seen.limited.into_iter().chain(seen.idle) {
                 wake(cx, owner, &lead.id, text);
             }
+        }
+        if seen.parked {
+            plans_mut(cx).parked.insert(owner.clone());
+        } else {
+            plans_mut(cx).parked.remove(owner);
         }
         if seen.held {
             look_later(cx, owner.clone());
@@ -393,25 +380,10 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             tell(cx, owner, task);
         }
     });
-    Ok(())
-}
-
-/// What to tell the lead of the tasks that began to wait for a usage limit.
-fn limit_waits(before: &List, list: &List) -> Option<String> {
-    fn why(t: &Entry) -> Option<&Why> {
-        let waits = t.state == TaskState::Next && matches!(t.why, Some(Why::Limit(_)));
-        t.why.as_ref().filter(|_| waits)
+    if !seen.list.over.is_empty() {
+        run::clean_over(cx, owner, seen.list).await?;
     }
-    let new = |t: &&Entry| before.task(t.id).and_then(why).is_none();
-    let lines: Vec<_> = (list.tasks.iter().filter(new))
-        .filter_map(|t| Some(format!("Task {}, {}: {}.", t.id, t.title, why(t)?)))
-        .collect();
-    (!lines.is_empty()).then(|| {
-        format!(
-            "{}\n\nWait, or give another agent or model with `track`.",
-            lines.join("\n")
-        )
-    })
+    Ok(())
 }
 
 /// A mission that goes step by step starts nothing without the owner.
@@ -563,6 +535,7 @@ fn pause_led(cx: &mut App, ids: &[String], workers: &[EntityId]) {
     let mut owners: BTreeSet<Owner> = plans(cx)
         .held
         .iter()
+        .chain(&plans(cx).parked)
         .chain(plans(cx).passes.keys())
         .cloned()
         .collect();
@@ -658,12 +631,39 @@ fn halt_those(cx: &mut App, hit: impl Fn(&Key, &Control, &App) -> bool) {
 
 /// Stops the tasks of a mission that goes.
 pub(crate) fn stop_mission(cx: &mut App, session: &str) {
+    plans_mut(cx).parked.retain(|(_, id)| id != session);
     let hit: Vec<Key> = (plans(cx).runs.keys())
         .filter(|(id, _)| id == session)
         .cloned()
         .collect();
     for key in hit {
         stop(cx, &key);
+    }
+}
+
+/// Wakes missions waiting on a setting or a place when work settings change.
+pub(crate) fn settings_changed(cx: &mut App) {
+    if cx.try_global::<Sessions>().is_none() {
+        return;
+    }
+    let owners: BTreeSet<Owner> = plans(cx)
+        .parked
+        .iter()
+        .chain(&plans(cx).held)
+        .cloned()
+        .collect();
+    owners.into_iter().for_each(|owner| look(cx, owner));
+}
+
+/// Wakes a mission whose tasks waited on its lead's mode.
+pub(super) fn lead_mode_changed(s: &Session, cx: &mut App) {
+    if !s.spec.session_chat || s.is_mirror() || !s.free() {
+        return;
+    }
+    if let Some(owner) = s.who.workset.clone()
+        && plans(cx).parked.contains(&owner)
+    {
+        look(cx, owner);
     }
 }
 

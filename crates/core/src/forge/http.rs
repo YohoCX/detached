@@ -106,6 +106,29 @@ pub struct Api {
     cache: Arc<super::Cache>,
 }
 
+pub(super) struct Agents {
+    normal: Agent,
+    log: Agent,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            normal: agent(false),
+            log: agent(true),
+        }
+    }
+}
+
+impl Agents {
+    fn get(&self, log: bool) -> &Agent {
+        match log {
+            true => &self.log,
+            false => &self.normal,
+        }
+    }
+}
+
 pub(crate) fn agent(log: bool) -> Agent {
     let ten = Some(Duration::from_secs(if cfg!(test) { 3 } else { 10 }));
     let c = Agent::config_builder()
@@ -188,7 +211,7 @@ impl Api {
         };
         let req = req.body(data).map_err(|e| Error::Other(e.to_string()))?;
         let fail = |e: ureq::Error| unread(url, &e);
-        let mut resp = agent(log).run(req).map_err(|e| {
+        let mut resp = cache.agents.get(log).run(req).map_err(|e| {
             let mut heard = cache.heard.lock().unwrap();
             let heard = heard.entry(self.base.clone()).or_default();
             // One slow page is no silence while others got their answers.
@@ -365,7 +388,7 @@ impl Api {
             )));
         }
         let fail = |e: ureq::Error| unread(to, &e);
-        let mut req = agent(true).get(to);
+        let mut req = self.cache.agents.get(true).get(to);
         if let Some(hdr) = range_header(range) {
             req = req.header("Range", &hdr);
         }
@@ -587,5 +610,68 @@ mod tests {
             read_tail(Chunked(b"0123456789abcdefghijklmn", 4), 10).unwrap(),
             (b"efghijklmn".to_vec(), 24, true)
         );
+    }
+
+    #[test]
+    fn shared_agents_reuse_keep_alive_connections_per_timeout() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let (acc, stop) = (Arc::clone(&accepts), Arc::clone(&done));
+        let server = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                acc.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        while !line.trim().is_empty() {
+                            line.clear();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                        }
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}";
+                        if stream.write_all(resp.as_bytes()).is_err() || stream.flush().is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let cache = Arc::new(super::super::Cache::default());
+        let account = Account {
+            id: "a".into(),
+            provider: Provider::GitlabSelfHosted,
+            base_url: format!("http://{addr}/gitlab"),
+            username: "me".into(),
+            label: "Local".into(),
+        };
+        let api = Api::new(account, "tok".into(), Arc::clone(&cache));
+        api.get("/ping").unwrap();
+        api.get("/pong").unwrap();
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+        api.log_range("/log", 0, 10).unwrap();
+        api.log_range("/log", 0, 10).unwrap();
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+
+        drop(api);
+        drop(cache);
+        done.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        server.join().unwrap();
     }
 }
