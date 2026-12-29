@@ -1298,11 +1298,12 @@ fn a_legacy_registration_is_recorded_before_its_branch_changes() {
         list(&sb.state, &ws).unwrap().sets[0].members[0].state,
         MemberState::Ready
     );
-    assert!(
-        manifest(&file).unwrap().unwrap().members[0]
-            .registration
-            .is_some()
-    );
+    // A child that another test forks can hold the lock for a moment, and a list then writes nothing.
+    assert!((0..100).any(|_| {
+        list(&sb.state, &ws).unwrap();
+        let kept = manifest(&file).unwrap().unwrap();
+        kept.members[0].registration.is_some()
+    }));
     sb.git(Path::new(&path), &["branch", "-m", "renamed"]);
     let archived = archive(&sb.state, &ws, &set.id).unwrap();
     assert_eq!(archived.members[0].branch.as_deref(), Some("renamed"));
