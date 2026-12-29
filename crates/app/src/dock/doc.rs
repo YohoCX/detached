@@ -235,16 +235,28 @@ impl DocTab {
         cx: &mut App,
     ) -> Entity<DocTab> {
         let w = Workspace::get(cx);
-        let workspace = w.id().map(String::from);
-        let machine = w.scope().id().machine.clone();
-        let session = Some(w.session_id().into());
+        let scope = w.scope().id().clone();
+        let session = w.session_id().to_owned();
+        Self::new_in(&scope, &session, doc, kind, open, cx)
+    }
+
+    pub(super) fn new_in(
+        scope: &ScopeId,
+        session: &str,
+        doc: Doc,
+        kind: Rc<dyn DocKind>,
+        open: super::panes::Open,
+        cx: &mut App,
+    ) -> Entity<DocTab> {
+        let workspace = (!scope.workspace.is_empty()).then(|| scope.workspace.clone());
+        let machine = scope.machine.clone();
         let archived = open == super::panes::Open::Archived;
         let keep = open != super::panes::Open::Preview || !kind.preview();
         cx.new(|cx| DocTab {
             doc,
             machine,
             workspace,
-            session,
+            session: Some(session.into()),
             archived,
             keep,
             kind,

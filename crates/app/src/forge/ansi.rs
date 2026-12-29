@@ -118,8 +118,8 @@ fn dot(s: &str) -> usize {
 }
 
 /// GitLab's `section_start|end:<ts>:<name>[<options>]\r` and an optional `\e[0K` at the start of
-/// `s`: its length, whether it starts a section, and whether that starts collapsed.
-fn section(s: &str) -> Option<(usize, bool, bool)> {
+/// `s`: its length, whether it starts a section, whether that starts collapsed, and its name.
+fn section(s: &str) -> Option<(usize, bool, bool, &str)> {
     let r = s.strip_prefix("section_")?;
     let (start, r) = match r.strip_prefix("start:") {
         Some(r) => (true, r),
@@ -127,20 +127,21 @@ fn section(s: &str) -> Option<(usize, bool, bool)> {
     };
     let ts = r.bytes().take_while(u8::is_ascii_digit).count();
     let r = r[ts..].strip_prefix(':').filter(|_| ts > 0)?;
-    let name = r
+    let name_len = r
         .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b));
-    let name = name.count();
-    let mut r = &r[name..];
+        .take_while(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
+        .count();
+    let name = &r[..name_len];
+    let mut r = &r[name_len..];
     let mut collapsed = false;
     if let Some(o) = r.strip_prefix('[') {
         let end = o.find(']')?;
         collapsed = o[..end].contains("collapsed=true");
         r = &o[end + 1..];
     }
-    let r = r.strip_prefix('\r').filter(|_| name > 0)?;
+    let r = r.strip_prefix('\r').filter(|_| name_len > 0)?;
     let r = r.strip_prefix("\x1b[0K").unwrap_or(r);
-    Some((s.len() - r.len(), start, collapsed))
+    Some((s.len() - r.len(), start, collapsed, name))
 }
 
 /// The length of the time GitHub puts before a line.
@@ -181,21 +182,28 @@ fn expand_tabs(spans: &mut [Span]) {
     }
 }
 
+type Open = (usize, Option<String>);
+
 #[derive(Default)]
 pub struct LogParser {
     pub lines: Vec<Line>,
     rest: String,
     style: Style,
-    open: Vec<usize>,
+    open: Vec<Open>,
     /// The line count, style and open sections before the shown partial last line, which the next
     /// push parses again.
-    saved: Option<(usize, Style, Vec<usize>)>,
+    saved: Option<(usize, Style, Vec<Open>)>,
 }
 
 impl LogParser {
     pub fn push(&mut self, text: &str, done: bool) {
         if let Some((n, style, open)) = self.saved.take() {
             self.lines.truncate(n);
+            for &(h, _) in &open {
+                if let Some(head) = self.lines[h].head.as_mut() {
+                    head.end = None;
+                }
+            }
             (self.style, self.open) = (style, open);
         }
         let mut all = std::mem::take(&mut self.rest) + text;
@@ -215,45 +223,75 @@ impl LogParser {
         }
     }
 
-    fn close(&mut self) {
+    fn close(&mut self, name: Option<&str>) {
         let last = self.lines.len().saturating_sub(1);
-        if let Some(h) = self.open.pop().and_then(|h| self.lines[h].head.as_mut()) {
-            h.end = Some(last);
+        let at = match name {
+            Some(name) => self
+                .open
+                .iter()
+                .rposition(|(_, open)| open.as_deref() == Some(name)),
+            None => self.open.len().checked_sub(1),
+        };
+        let Some(at) = at else {
+            return;
+        };
+        let closed: Vec<_> = self.open.drain(at..).collect();
+        for (h, _) in closed {
+            if !self.open.iter().any(|(other, _)| *other == h)
+                && let Some(head) = self.lines[h].head.as_mut()
+            {
+                head.end = Some(last);
+            }
         }
     }
 
     fn line(&mut self, raw: &str) {
-        let (mut head, mut marked) = (None, false);
+        let (mut same_line, mut marked) = (Vec::<(Head, Option<String>)>::new(), false);
         let (mut kept, mut rest) = (String::with_capacity(raw.len()), raw);
         while let Some(i) = rest.find("section_") {
             kept.push_str(&rest[..i]);
             rest = &rest[i..];
-            let Some((n, start, collapsed)) = section(rest) else {
+            let Some((n, start, collapsed, name)) = section(rest) else {
                 kept.push_str("section_");
                 rest = &rest["section_".len()..];
                 continue;
             };
             marked = true;
-            match start {
-                true => {
-                    head = Some(Head {
+            if start {
+                same_line.push((
+                    Head {
                         end: None,
                         open: !collapsed,
-                    })
-                }
-                false => self.close(),
+                    },
+                    Some(name.into()),
+                ));
+            } else if let Some(at) = same_line
+                .iter()
+                .rposition(|(_, open)| open.as_deref() == Some(name))
+            {
+                same_line.truncate(at);
+            } else {
+                self.close(Some(name));
             }
             rest = &rest[n..];
         }
         kept.push_str(rest);
         let mut raw = kept.as_str();
         match group(raw) {
-            Some((_, false)) => return self.close(),
+            Some((_, false)) => {
+                if same_line.pop().is_none() {
+                    self.close(None);
+                }
+                return;
+            }
             Some((n, true)) => {
-                head = Some(Head {
-                    end: None,
-                    open: false,
-                });
+                same_line.push((
+                    Head {
+                        end: None,
+                        open: false,
+                    },
+                    None,
+                ));
                 raw = &raw[n..];
             }
             None => {}
@@ -282,16 +320,18 @@ impl LogParser {
         if raw.contains('\t') {
             expand_tabs(&mut spans);
         }
+        let head = same_line.first().map(|(h, _)| *h);
         if marked && head.is_none() && spans.is_empty() {
             return;
         }
+        let this = self.lines.len();
         self.lines.push(Line {
             spans,
             depth: self.open.len(),
             head,
         });
-        if head.is_some() {
-            self.open.push(self.lines.len() - 1);
+        for (_, name) in same_line {
+            self.open.push((this, name));
         }
     }
 
@@ -589,5 +629,61 @@ mod tests {
         let silent: String = (0..20).map(|n| format!("line {n}\n\n")).collect();
         assert_eq!(told(&silent), (8..20).map(|n| n * 2).collect::<Vec<_>>());
         assert_eq!(told(""), [0; 0]);
+    }
+
+    #[test]
+    fn same_line_and_partial_line_section_markers_keep_fold_bounds() {
+        let s = |k: &str, name: &str| format!("\x1b[0Ksection_{k}:1700000000:{name}\r\x1b[0K");
+
+        // Same-line start + end inside an outer section must not close the outer or leak open.
+        let mut lines = parse(&[
+            &format!("{}Outer\n", s("start", "outer")),
+            &format!("{}Inline{}\n", s("start", "inline"), s("end", "inline")),
+            &format!("{}{}\n", s("start", "empty"), s("end", "empty")),
+            "inside\n",
+            &format!("{}\n", s("end", "outer")),
+            "after\n",
+        ]);
+        assert_eq!(texts(&lines), ["Outer", "Inline", "inside", "after"]);
+        let depths: Vec<_> = lines.iter().map(|l| l.depth).collect();
+        assert_eq!(depths, [0, 1, 1, 0]);
+        assert_eq!(
+            lines[0].head,
+            Some(Head {
+                end: Some(2),
+                open: true
+            })
+        );
+        assert_eq!(lines[1].head, None);
+        lines[0].head.as_mut().unwrap().open = false;
+        let shown: Vec<_> = visible(&lines).into_iter().map(|i| &lines[i]).collect();
+        assert_eq!(texts(shown), ["Outer", "after"]);
+
+        // Rolling back a partial line that closed a section must restore head.end to None.
+        let mut p = LogParser::default();
+        p.push("##[group]Outer\nline1\n##[endgroup]", false);
+        assert_eq!(
+            p.lines[0].head,
+            Some(Head {
+                end: Some(1),
+                open: false
+            })
+        );
+        p.push(&format!("{}\nline2\n", s("start", "inner")), false);
+        assert_eq!(
+            p.lines[0].head,
+            Some(Head {
+                end: None,
+                open: false
+            })
+        );
+        p.push("##[endgroup]\n", true);
+        assert_eq!(
+            p.lines[0].head,
+            Some(Head {
+                end: Some(2),
+                open: false
+            })
+        );
     }
 }

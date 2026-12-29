@@ -5,7 +5,9 @@ use detached_core::backend::{self, Tool};
 use detached_core::forge as core_forge;
 use detached_core::host::{ForgeAct, ForgeOp};
 use detached_core::state::AppState;
-use detached_core::types::{CreateMr, MergeMethod, MrAction, MrState, Project, RunPipeline};
+use detached_core::types::{
+    CreateMr, MergeMethod, MergeRequest, MrAction, MrState, Project, RunPipeline,
+};
 use serde_json::{Value, json};
 
 use super::{ACT_KIND, Prepared};
@@ -32,10 +34,11 @@ fn deploy(core: &AppState, repo: &str, name: &str) -> Option<Danger> {
     })
 }
 
-fn method_name(m: &MergeMethod) -> &'static str {
+fn method_name(mr: &MergeRequest, m: &MergeMethod) -> &'static str {
     match m {
         MergeMethod::Merge => "merge",
         MergeMethod::Squash => "squash",
+        MergeMethod::Rebase if super::is_gitlab(&mr.provider) => "fast-forward",
         MergeMethod::Rebase => "rebase",
     }
 }
@@ -418,7 +421,7 @@ pub(super) fn merge(
             "mr": format!("#{mr}"),
             "title": m.title,
             "branches": format!("{} → {}", m.source_branch, m.target_branch),
-            "method": method_name(&method),
+            "method": method_name(&m, &method),
             "delete_source_branch": delete_source_branch,
             "head_sha": m.head_sha,
         }),

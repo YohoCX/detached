@@ -414,7 +414,8 @@ fn said(id: &'static str, words: String) -> impl IntoElement {
 
 impl Render for Find {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.open {
+        // hide on the closing frame before the global observer clears self.open
+        if !self.open || !owned::<Search>(cx).is_some_and(|s| s.find) {
             return div();
         }
         let repo_scope = scope(cx);

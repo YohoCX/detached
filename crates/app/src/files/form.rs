@@ -55,6 +55,7 @@ pub(super) struct Form {
     /// By the lines of their marks.
     last: HashMap<u32, Last>,
     running: Option<Running>,
+    waiting: Option<SharedString>,
     at: usize,
     over: Option<usize>,
     /// Code shown whole, by its card and its number there.
@@ -82,6 +83,7 @@ impl Form {
             environments: Vec::new(),
             last: HashMap::new(),
             running: None,
+            waiting: None,
             at: 0,
             over: None,
             unfolded: HashSet::new(),
@@ -147,8 +149,17 @@ impl Form {
         cx.notify();
     }
 
+    pub(super) fn wait(&mut self, question: Option<String>, cx: &mut Context<Self>) {
+        let question = question.map(Into::into);
+        if self.waiting != question {
+            self.waiting = question;
+            cx.notify();
+        }
+    }
+
     pub(super) fn rest(&mut self, cx: &mut Context<Self>) {
         self.running = None;
+        self.waiting = None;
         self.tick = Task::ready(());
         cx.notify();
     }

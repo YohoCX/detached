@@ -30,10 +30,11 @@ fn running(mr: &MergeRequest) -> bool {
     mr.pipeline.as_ref().is_some_and(active)
 }
 
-fn label(m: &MergeMethod) -> &'static str {
+fn label(mr: &MergeRequest, m: &MergeMethod) -> &'static str {
     match m {
         MergeMethod::Merge => "Merge commit",
         MergeMethod::Squash => "Squash",
+        MergeMethod::Rebase if is_gitlab(mr) => "Fast-forward",
         MergeMethod::Rebase => "Rebase",
     }
 }
@@ -207,7 +208,7 @@ impl MergeWidget {
 
     fn choices(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> Vec<AnyElement> {
         let methods = mr.merge_methods.clone();
-        let names: Vec<_> = methods.iter().map(label).collect();
+        let names: Vec<_> = methods.iter().map(|m| label(mr, m)).collect();
         let at = methods.iter().position(|m| *m == self.method(mr));
         let page = cx.weak_entity();
         let method = (names.len() > 1).then(|| {

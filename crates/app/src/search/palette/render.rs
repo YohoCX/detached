@@ -103,7 +103,8 @@ impl Palette {
 
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(mode) = self.mode else {
+        // hide on the closing frame before the global observer clears self.mode
+        let Some(mode) = self.mode.filter(|_| super::mode(cx).is_some()) else {
             return div();
         };
         let rows = Rc::new(self.rows(window, cx));

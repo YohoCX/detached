@@ -9,8 +9,8 @@ use kit::tokens::space;
 
 use super::format::{column_for_issue, matching_transitions};
 use super::state::{OptimisticStatus, VisibleColumn};
-use crate::jira::transition_target;
 use crate::jira::view::{JiraView, ViewMode};
+use crate::jira::{transition_label, transition_target};
 
 /// A card and the board it was dropped on, which the person may have left since.
 #[derive(Clone)]
@@ -295,7 +295,7 @@ impl JiraView {
         let view = cx.weak_entity();
         let rows = among.iter().enumerate().map(|(i, tr)| {
             let (view, card, tr) = (view.clone(), card.clone(), (*tr).clone());
-            item(("jira.board.to", i), tr.name.clone()).on_click(move |_, cx| {
+            item(("jira.board.to", i), transition_label(&tr)).on_click(move |_, cx| {
                 run_board_transition(view.clone(), card.clone(), tr.clone(), cx);
             })
         });

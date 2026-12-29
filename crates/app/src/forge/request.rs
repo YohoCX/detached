@@ -510,14 +510,12 @@ impl Form {
         let Some(transition) = to.transitions.get(to.to) else {
             return;
         };
-        let name = transition.name.clone();
         let edit = JiraEdit::RememberMrTransition {
             project: to.project,
-            transition_name: Some(name.clone()),
+            transition_name: Some(transition.name.clone()),
         };
         self.scope.edit_jira(cx, edit).detach();
-        let id = jira::transition_target(to.source.as_ref(), transition);
-        jira::apply_transition(self.scope.clone(), to.source, to.key, id, name, cx);
+        jira::apply_transition(self.scope.clone(), to.source, to.key, transition, cx);
     }
 
     /// Asks what a ticked repository needs, and takes the title and the issue from the first.

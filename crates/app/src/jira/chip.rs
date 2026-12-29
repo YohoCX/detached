@@ -22,7 +22,7 @@ use kit::colors;
 use kit::controls::{Menu, item, menu, tag_menu, tip};
 use kit::tokens::{ICON_SMALL, height, space, width};
 
-use super::{apply_transition, open_in_browser, open_issue, transition_target};
+use super::{apply_transition, open_in_browser, open_issue, transition_label};
 
 #[derive(Clone, Default)]
 pub(crate) struct JiraChipState {
@@ -221,12 +221,10 @@ pub(super) fn move_items(
     transitions: &[Transition],
 ) -> Menu {
     (transitions.iter().enumerate()).fold(all, |all, (i, tr)| {
-        let (scope, source, key) = (scope.clone(), source.cloned(), key.to_owned());
-        let (to, name) = (transition_target(source.as_ref(), tr), tr.name.clone());
+        let (scope, source, key, tr) = (scope.clone(), source.cloned(), key.to_owned(), tr.clone());
         all.item(
-            item(("issue.move", i), tr.name.clone()).on_click(move |_, cx| {
-                let (scope, source) = (scope.clone(), source.clone());
-                apply_transition(scope, source, key.clone(), to.clone(), name.clone(), cx);
+            item(("issue.move", i), transition_label(&tr)).on_click(move |_, cx| {
+                apply_transition(scope.clone(), source.clone(), key.clone(), &tr, cx);
             }),
         )
     })

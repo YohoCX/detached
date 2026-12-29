@@ -221,6 +221,9 @@ pub(crate) fn init(cx: &mut App) {
 
 /// Checks now and then daily, retrying sooner after a failure; waits by the wall clock.
 pub fn start(cx: &mut App) {
+    if serving_host(cx) {
+        return;
+    }
     let update = Update::global(cx);
     clock::daily(cx, move |cx| update.update(cx, Update::check_task));
 }
@@ -246,7 +249,7 @@ impl Update {
             self.state,
             State::Idle | State::UpToDate | State::Offered | State::Failed(_)
         );
-        self.install.is_some() && self.installed.is_none() && idle
+        self.host.is_none() && self.install.is_some() && self.installed.is_none() && idle
     }
 
     /// Notes a newer packaged build started beside this running process.

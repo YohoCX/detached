@@ -254,10 +254,10 @@ fn run(launch: Launch) {
             kernel::spawn(cx, async |cx| cx.update(|cx| cx.quit())).detach();
         } else {
             run_startup_chores(cx);
-            kernel::update::start(cx);
             kernel::agents::start(cx);
             kernel::session::probe::start(cx).detach();
             if !headless {
+                kernel::update::start(cx);
                 detached_app::today::welcome(cx);
             }
         }

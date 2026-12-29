@@ -14,12 +14,13 @@ use kit::code::{card as code_card, lines};
 use kit::controls::{button, chip, dot, icon_button, tip};
 use kit::fmt::{count, took};
 use kit::highlight::Language;
-use kit::patterns::list_row;
+use kit::patterns::{banner, list_row};
 use kit::tokens::{height, space, width};
 use kit::{ElementExt, TestSupportExt};
 
 use super::variables::{card_at, find, holds, tip as variable_tip};
 use super::{Form, FormEvent, Last, Running};
+use crate::files::result::{WAITING, waiting_words};
 
 /// Longer code is folded to as many lines.
 const SHORT: usize = 8;
@@ -77,6 +78,18 @@ impl Form {
         let codes: Vec<_> = codes.map(|(n, code)| self.code(ix, n, code, cx)).collect();
         let steps = steps(&self.read, card);
         let last = self.last.get(&line).map(|last| result(line, last, cx));
+        let waiting = self
+            .running
+            .as_ref()
+            .filter(|r| r.line == line)
+            .and(self.waiting.as_deref())
+            .map(|question| {
+                banner(
+                    SharedString::from(format!("plugin.form.waiting.{line}")),
+                    waiting_words(question),
+                )
+                .tone(Tone::Waits)
+            });
         raised(cx)
             .id(SharedString::from(format!("plugin.form.{line}")))
             .test_support()
@@ -95,6 +108,7 @@ impl Form {
                 }),
             )
             .child(top)
+            .children(waiting)
             .children(head)
             .children(part(rows, cx))
             .children(codes)
@@ -131,7 +145,7 @@ impl Form {
             .child(
                 // Its words change and the seconds go on in one place.
                 row().min_w(width::letters(14)).justify_end().child(
-                    button(id, running.words())
+                    button(id, running.words(self.waiting.is_some()))
                         .busy(true)
                         .shrinks(width::tag())
                         .aside(running.seconds(cx)),
@@ -293,7 +307,10 @@ fn result(line: u32, last: &Last, cx: &mut Context<Form>) -> AnyElement {
 }
 
 impl Running {
-    fn words(&self) -> SharedString {
+    fn words(&self, waiting: bool) -> SharedString {
+        if waiting {
+            return WAITING.into();
+        }
         match &self.first {
             Some(title) => format!("{title}…").into(),
             None => "Sending…".into(),

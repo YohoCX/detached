@@ -15,6 +15,11 @@ pub(super) fn board_state_keys(scope: &ScopeId, source: Option<&TrackerSource>) 
     [scope.ui_key("jira.board", &[&suffix]), old]
 }
 
+/// Where the tracker picked in this workspace is kept.
+pub(in super::super) fn source_state_key(scope: &ScopeId) -> String {
+    scope.ui_key("jira.source", &[])
+}
+
 pub(super) fn column_for_issue(columns: &[BoardColumn], issue: &Issue) -> Option<usize> {
     if !issue.status_id.is_empty()
         && let Some(ix) = columns

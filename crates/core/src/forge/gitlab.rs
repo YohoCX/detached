@@ -180,11 +180,17 @@ impl GitLab {
             approvals_required,
             has_conflicts,
             blocking: blocking.map(Hold::from),
-            merge_methods: match project["squash_option"].as_str() {
-                Some("always") => vec![Squash],
-                Some("never") => vec![Merge],
-                Some("default_on") => vec![Squash, Merge],
-                _ => vec![Merge, Squash],
+            merge_methods: {
+                let plain = match project["merge_method"].as_str() {
+                    Some("ff") => Rebase,
+                    _ => Merge,
+                };
+                match project["squash_option"].as_str() {
+                    Some("always") => vec![Squash],
+                    Some("never") => vec![plain],
+                    Some("default_on") => vec![Squash, plain],
+                    _ => vec![plain, Squash],
+                }
             },
             squash: v["squash"] == true,
             delete_source_branch: v["force_remove_source_branch"] == true,

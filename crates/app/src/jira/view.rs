@@ -35,7 +35,7 @@ use kit::frame::split;
 use kit::patterns::{empty, said};
 use kit::tokens::{space, width};
 
-use super::board::{BoardState, VIEW_STATE_KEY};
+use super::board::{BoardState, VIEW_STATE_KEY, source_state_key};
 use crate::actions::{self, Registration};
 use crate::settings;
 use crate::sizes;
@@ -250,6 +250,10 @@ impl JiraView {
         }
         if self.sources_loading(cx) {
             if scope_changed {
+                self.source = None;
+                self.selected_key = None;
+                self.left = true;
+                self.active_jql.clear();
                 self.search = None;
                 (self.detail, self.detail_wait) = (None, None);
                 self.board.reset_account();
@@ -260,12 +264,16 @@ impl JiraView {
         }
         let sources = self.sources(cx);
         let prev_source = self.source.clone();
-        if self
-            .source
-            .as_ref()
-            .is_none_or(|src| !sources.iter().any(|info| info.source == *src))
+        if scope_changed
+            || self
+                .source
+                .as_ref()
+                .is_none_or(|src| !sources.iter().any(|info| info.source == *src))
         {
-            self.source = sources.first().map(|info| info.source.clone());
+            let saved: Option<TrackerSource> =
+                ui_state::get(&source_state_key(self.scope.id()), cx);
+            let kept = saved.filter(|src| sources.iter().any(|info| info.source == *src));
+            self.source = kept.or_else(|| sources.first().map(|info| info.source.clone()));
         }
         let source_changed = self.source != prev_source;
         let left = source_changed && prev_source.is_some();
@@ -424,6 +432,7 @@ impl JiraView {
         if self.source.as_ref() == Some(&src) {
             return;
         }
+        ui_state::set(&source_state_key(self.scope.id()), &src, cx);
         self.active_jql = Self::default_query_for(Some(&src));
         (self.left, self.source) = (true, Some(src));
         self.reset_page();
