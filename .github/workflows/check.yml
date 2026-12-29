@@ -69,7 +69,8 @@ jobs:
       # The repo's five tests at a time are for a 10-core Mac; a runner's shells need its own core count.
       - run: echo "RUST_TEST_THREADS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
 
-      - run: make check
+      # All but the screens (`person`): those run on our own computers before a release.
+      - run: make check TARGETS="--lib --bins --test '[!p]*'"
 
       - name: Smoke
         # The app alone unifies features unlike the workspace's tests, so its deps build again here.

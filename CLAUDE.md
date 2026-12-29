@@ -189,7 +189,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Tests and agents never touch the real config directory: `Sandbox` has a temp one and `make smoke`
   sets a temp `DETACHED_CONFIG_DIR`; run the app yourself only that way, never through `make app`.
 - No sleeps for timing; wait on state with the fixtures' `settle`/`wait_until`.
-- Tests run on macOS, Linux and Windows CI. A test that can only work on Unix is `#[cfg(unix)]` and
+- Tests run on macOS, Linux and Windows: the screens (`--test person`) on our own computers, the rest in CI too. A test that can only work on Unix is `#[cfg(unix)]` and
   listed in docs/TECHDEBT.md.
 - Windows fix loop: a push to `win/<name>` runs win.yml, `make check` and `make smoke` on Windows; a
   `WIN_TESTS` file narrows it (format in win.yml) and goes before merge.
