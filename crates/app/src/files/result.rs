@@ -656,8 +656,10 @@ mod tests {
             gpui_kit::open_window(opts, cx, |_, _| pane).unwrap().0
         });
         let mut vcx = VisualTestContext::from_window(window, cx);
+        // activation resets the pointer to (0, 0), so finish it before hovering
+        vcx.update(|w, _| w.activate_window());
+        vcx.run_until_parked();
         vcx.update(|w, cx| {
-            w.activate_window();
             w.render_frame(cx);
             w.render_frame(cx);
         });
@@ -671,6 +673,7 @@ mod tests {
         };
         assert_eq!(count(&mut vcx), 1);
         vcx.update(|w, cx| w.hover("plugin.result.cell.0.0.1", cx));
+        vcx.run_until_parked();
         vcx.executor().advance_clock(Duration::from_secs(1));
         vcx.run_until_parked();
         vcx.update(|w, cx| {

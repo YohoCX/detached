@@ -1,18 +1,20 @@
 //! The terminal strip under the chat: one or more shells, up to two side by side.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::{App, Entity, Focusable, Global, Window};
-use kernel::calls::HostedPty;
+use kernel::calls::{HostedPty, ScopeId};
 use kernel::doc::Doc;
-use kernel::own::{own, owned};
+use kernel::own::{each, own, owned};
 use kernel::pty::Shell;
 use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
 use super::held;
 use super::{
-    DocTab, Layouts, Panel, PanelId, PanelState, PanelView, doc, doc_kind, layout_key, panes,
+    DocKind, DocTab, Layouts, Panel, PanelId, PanelState, PanelView, doc, doc_kind, layout_key,
+    panes,
 };
 
 #[derive(Default)]
@@ -174,16 +176,53 @@ pub(crate) fn seen(now: Seen, cx: &mut App) -> Option<Option<Seen>> {
     Some(strip.seen.replace(now))
 }
 
+fn new_tab(
+    place: Option<(&ScopeId, &str)>,
+    doc: Doc,
+    kind: Rc<dyn DocKind>,
+    cx: &mut App,
+) -> Entity<DocTab> {
+    let number = matches!(doc, Doc::Terminal { id: 0, .. });
+    let tab = match place {
+        Some((scope, session)) => DocTab::new_in(scope, session, doc, kind, panes::Open::Keep, cx),
+        None => DocTab::new(doc, kind, panes::Open::Keep, cx),
+    };
+    if number {
+        tab.update(cx, DocTab::number);
+    }
+    tab
+}
+
 /// Puts a shell at the end of the strip, which stays as it is.
 pub(crate) fn add(doc: Doc, cx: &mut App) {
     let Some(kind) = doc_kind(doc.kind(), cx) else {
         return;
     };
-    let tab = DocTab::new(doc, kind, panes::Open::Keep, cx);
-    tab.update(cx, DocTab::number);
+    let tab = new_tab(None, doc, kind, cx);
     let key = layout_key(cx);
     let strip = own::<Layouts>(cx).terminals.entry(key).or_default();
     strip.tabs.push(tab);
+}
+
+/// Puts a shell at the end of a mission's strip, if a window still holds it; false otherwise.
+pub(crate) fn add_in(scope: &ScopeId, session: &str, doc: Doc, cx: &mut App) -> bool {
+    let Some(kind) = doc_kind(doc.kind(), cx) else {
+        return false;
+    };
+    let key = scope.ui_key("session", &[session, "layout"]);
+    let mut added = false;
+    each::<Layouts>(cx, |cx| {
+        if added || owned::<Layouts>(cx).is_none_or(|l| !l.terminals.contains_key(&key)) {
+            return;
+        }
+        let tab = new_tab(Some((scope, session)), doc.clone(), kind.clone(), cx);
+        if let Some(strip) = own::<Layouts>(cx).terminals.get_mut(&key) {
+            strip.tabs.push(tab);
+            super::persist_key(&key, cx);
+            added = true;
+        }
+    });
+    added
 }
 
 /// The tab numbered `of` has got its shell.

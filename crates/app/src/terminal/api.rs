@@ -124,7 +124,7 @@ impl Terminals {
         self.docked.push(session.clone());
     }
 
-    fn forget(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
+    pub(super) fn forget(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         self.subscriptions.remove(&session.entity_id());
         if let Some(i) = self.docked.iter().position(|s| s == session) {
             self.docked.remove(i);
@@ -257,7 +257,11 @@ pub(crate) async fn run_command(
     let start = window
         .update(cx, |_, _, cx| {
             let ptys = Ptys::get(cx);
-            let workspace = Workspace::get(cx).local_id().workspace.clone();
+            let workspace = if since.scope().is_local() {
+                since.scope().workspace.clone()
+            } else {
+                Workspace::get(cx).local_id().workspace.clone()
+            };
             let core = kernel::core(cx).clone();
             kernel::blocking::run(cx, move || {
                 session::start_command(ptys, workspace, folder, command, core.display())
@@ -266,21 +270,27 @@ pub(crate) async fn run_command(
         .map_err(|e| e.to_string())?;
     let started = start.await.map_err(|e| e.to_string())?;
     let exited = started.exited.clone();
-    let session = cx.update(|cx| cx.new(|cx| Session::new(started, cx)));
-    let shown = window.update(cx, |_, window, cx| {
-        Terminals::global(cx).update(cx, |t, cx| t.track(&session, cx));
+    let shown = match window.update(cx, |_, window, cx| {
+        let session = cx.new(|cx| Session::new(started, cx));
         if since.quiet(window, cx) {
+            Terminals::global(cx).update(cx, |t, cx| t.track(&session, cx));
             show_tab(&session, cwd, window, cx);
+            true
+        } else if add_tab(since.scope(), since.session(), &session, cwd, cx) {
+            Terminals::global(cx).update(cx, |t, cx| t.track(&session, cx));
+            cx.refresh_windows();
+            true
         } else {
-            let w = Workspace::get(cx);
-            if w.scope().id() == since.scope() && w.session_id() == since.session() {
-                add_tab(&session, cwd, cx);
-            }
+            session.update(cx, |s, cx| s.close(cx));
+            false
         }
-    });
-    drop(session);
+    }) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("The mission is no longer open.".into()),
+        Err(e) => Err(e.to_string()),
+    };
     let _ = exited.await;
-    shown.map_err(|e| e.to_string())
+    shown
 }
 
 /// The shells of this machine in the folders `paths`.
