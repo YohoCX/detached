@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -15,6 +16,7 @@ use crate::state::Cancel;
 use crate::types::*;
 
 const BATCH: usize = 500;
+const FLUSH: Duration = Duration::from_millis(200);
 const CAP: usize = 100_000;
 
 /// Streams `query`'s rows in batches, then `Done` (or `Error`).
@@ -40,15 +42,77 @@ pub fn log(
     });
 }
 
-/// Whether the cap cut the history short.
-fn stream(
+struct Batch<'a> {
+    query_id: u64,
+    hash: Option<String>,
+    graph: Option<Graph>,
+    rows: Vec<LogRow>,
+    read: usize,
+    cap: usize,
+    flush_after: Duration,
+    truncated: bool,
+    last: Instant,
+    cancel: &'a Cancel,
+    emit: &'a (dyn Fn(LogEvent) + Sync),
+}
+
+impl Batch<'_> {
+    fn push(&mut self, line: &[u8]) -> bool {
+        if self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        if let Some(h) = &self.hash
+            && !line.starts_with(h.as_bytes())
+        {
+            self.flush_if_due();
+            return true;
+        }
+        if self.read == self.cap {
+            self.truncated = true;
+            return false;
+        }
+        let Some(mut row) = parse(line) else {
+            return true;
+        };
+        self.read += 1;
+        if let Some(g) = &mut self.graph {
+            g.place(&mut row);
+        }
+        self.rows.push(row);
+        if self.rows.len() >= BATCH || self.last.elapsed() >= self.flush_after {
+            self.flush();
+        }
+        !self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn flush_if_due(&mut self) {
+        if !self.rows.is_empty()
+            && !self.truncated
+            && self.last.elapsed() >= self.flush_after
+            && !self.cancel.load(Ordering::SeqCst)
+        {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.rows.is_empty() {
+            let rows = std::mem::take(&mut self.rows);
+            self.last = Instant::now();
+            (self.emit)(LogEvent::Rows {
+                query_id: self.query_id,
+                rows,
+            });
+        }
+    }
+}
+
+fn log_args(
     env: &Env,
     repo: &Path,
     q: &LogQuery,
-    query_id: u64,
     cancel: &Cancel,
-    emit: &(dyn Fn(LogEvent) + Sync),
-) -> Result<bool> {
+) -> Result<(Vec<String>, Option<usize>, Option<String>)> {
     let mut args = vec![
         "log".into(),
         "--date-order".into(),
@@ -139,41 +203,57 @@ fn stream(
         args.push("--".into());
         args.extend(q.path.clone());
     }
+    Ok((args, head, hash))
+}
 
+/// Whether the cap cut the history short.
+fn stream(
+    env: &Env,
+    repo: &Path,
+    q: &LogQuery,
+    query_id: u64,
+    cancel: &Cancel,
+    emit: &(dyn Fn(LogEvent) + Sync),
+) -> Result<bool> {
+    stream_with(env, repo, q, query_id, cancel, (CAP, FLUSH), emit)
+}
+
+fn stream_with(
+    env: &Env,
+    repo: &Path,
+    q: &LogQuery,
+    query_id: u64,
+    cancel: &Cancel,
+    (cap, flush_after): (usize, Duration),
+    emit: &(dyn Fn(LogEvent) + Sync),
+) -> Result<bool> {
+    let (args, head, hash) = log_args(env, repo, q, cancel)?;
+    let ranged = matches!(&q.refs, LogRefs::Lines { .. });
+    let text = q.text.as_deref().filter(|t| !ranged && !t.is_empty());
+    let author = q.author.as_deref().filter(|a| !ranged && !a.is_empty());
     let graph = (!ranged && text.is_none() && author.is_none()).then(Graph::default);
-    let st = Mutex::new((graph, Vec::new(), 0, false));
-    let on_line = |l: &[u8]| {
-        let (graph, batch, read, truncated) = &mut *st.lock().unwrap();
-        if *read == CAP {
-            *truncated = true;
-            return false;
-        }
-        let Some(mut row) = parse(l) else {
-            return true;
-        };
-        *read += 1;
-        if hash.as_ref().is_some_and(|h| !row.sha.starts_with(h)) {
-            return true;
-        }
-        if let Some(g) = graph {
-            g.place(&mut row);
-        }
-        batch.push(row);
-        if batch.len() < BATCH {
-            return true;
-        }
-        if cancel.load(Ordering::SeqCst) {
-            return false;
-        }
-        let rows = std::mem::take(batch);
-        emit(LogEvent::Rows { query_id, rows });
-        true
-    };
+    let st = Mutex::new(Batch {
+        query_id,
+        hash,
+        graph,
+        rows: Vec::new(),
+        read: 0,
+        cap,
+        flush_after,
+        truncated: false,
+        last: Instant::now(),
+        cancel,
+        emit,
+    });
+    let on_line = |l: &[u8]| st.lock().unwrap().push(l);
+    let on_tick = || st.lock().unwrap().flush_if_due();
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
     let run_log = |args: &[&str]| -> Result<()> {
         let opts = Opts {
             cancel: Some(cancel),
             lines: Some(&on_line),
+            tick: Some(&on_tick),
+            read_limit: Some(Duration::MAX),
             ..Default::default()
         };
         let output = run(env, repo, args, Kind::Read, opts)?;
@@ -183,8 +263,14 @@ fn stream(
         output.ok().map(drop)
     };
     if let Err(error) = run_log(&args) {
+        let flush_err = |err: Error| {
+            if !matches!(err, Error::Cancelled) {
+                st.lock().unwrap().flush();
+            }
+            Err(err)
+        };
         let Some(head) = head.filter(|_| !cancel.load(Ordering::SeqCst)) else {
-            return Err(error);
+            return flush_err(error);
         };
         let unborn = out(
             env,
@@ -199,20 +285,20 @@ fn stream(
         )
         .is_ok_and(|status| status.lines().any(|line| line == "# branch.oid (initial)"));
         if !unborn {
-            return Err(error);
+            return flush_err(error);
         }
         if matches!(q.refs, LogRefs::Head) {
             return Ok(false);
         }
         // An unborn checkout can still have other local or remote refs.
         args.remove(head);
-        run_log(&args)?;
+        if let Err(error) = run_log(&args) {
+            return flush_err(error);
+        }
     }
-    let (_, rows, _, truncated) = st.into_inner().unwrap();
-    if !rows.is_empty() {
-        emit(LogEvent::Rows { query_id, rows });
-    }
-    Ok(truncated)
+    let mut batch = st.into_inner().unwrap();
+    batch.flush();
+    Ok(batch.truncated)
 }
 
 /// One `LOG_FORMAT` line.

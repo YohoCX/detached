@@ -129,7 +129,7 @@ pub(crate) fn holds(id: &str, query: &str) -> bool {
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
-    const NAV: &str = "Settings && !Input && !DrawnMenu && !SettingsBody";
+    const NAV: &str = "Settings && !Input && !Menu && !SettingsBody";
     const FILTER: &str = "SettingsFilter > Input";
     cx.bind_keys([
         KeyBinding::new("j", NextPage, Some(NAV)),

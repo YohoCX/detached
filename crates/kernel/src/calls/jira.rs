@@ -22,6 +22,8 @@ pub type JiraIssueDetail = IssueDetail;
 pub struct JiraBoards {
     pub boards: Vec<Board>,
     pub me: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub me_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,7 +153,13 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
     let ws = (!workspace.is_empty()).then_some(workspace);
     let view = match read {
         JiraRead::Verify(id) => JiraView::Verify(jira::verify_account(core, &id)?),
-        JiraRead::Sources => JiraView::Sources(tracker::sources(core, ws)),
+        JiraRead::Sources => {
+            let sources = tracker::sources(core, ws);
+            if sources.is_empty() {
+                detached_core::plugins::list(core, ws)?;
+            }
+            JiraView::Sources(sources)
+        }
         JiraRead::Projects => JiraView::Projects(tracker::project_sources_checked(core, ws)?),
         JiraRead::Search {
             source,
@@ -176,8 +184,15 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
                 None => tracker::resolve_source(core, ws, None)?.source,
             };
             let boards = tracker::open(core, ws, &src)?.boards(project.as_deref())?;
-            let me = tracker::verified_user(core, ws, &src);
-            JiraView::Boards(JiraBoards { boards, me })
+            let (me, me_error) = match tracker::verified_user(core, ws, &src) {
+                Ok(user) => (Some(user), None),
+                Err(e) => (None, Some(e.to_string())),
+            };
+            JiraView::Boards(JiraBoards {
+                boards,
+                me,
+                me_error,
+            })
         }
         JiraRead::BoardData {
             source,

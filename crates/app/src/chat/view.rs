@@ -88,6 +88,7 @@ pub struct ChatView {
     found: Option<At>,
     finding: bool,
     suggest: Option<Suggest>,
+    dismissed_suggest: Option<String>,
     /// Lines of work that show their steps, by the first of them.
     open_work: HashSet<(EntityId, usize)>,
     /// Long messages of mine that show whole.
@@ -195,6 +196,7 @@ impl ChatView {
             found: None,
             finding: false,
             suggest: None,
+            dismissed_suggest: None,
             open_work: HashSet::new(),
             open_said: HashSet::new(),
             act: None,
@@ -296,7 +298,7 @@ impl ChatView {
                 if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
                     this.put_back(prompt, window, cx);
                 } else {
-                    this.refresh_slash(cx);
+                    this.refresh_slash(window, cx);
                 }
                 this.send_unsent(window, cx);
                 cx.notify();
@@ -326,21 +328,42 @@ impl ChatView {
                     );
                 }
             }),
-            cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
-                this.refresh_slash(cx);
-                cx.notify();
+            cx.observe_in(
+                &Settings::global(cx),
+                window,
+                |this: &mut ChatView, _, window, cx| {
+                    this.refresh_slash(window, cx);
+                    cx.notify();
+                },
+            ),
+            cx.observe(input, |this, _, cx| {
+                if this.drop_stale_suggest(cx) {
+                    cx.notify();
+                }
             }),
-            cx.subscribe(input, |this, _, e: &InputEvent, cx| match e {
-                InputEvent::Change => this.composer_changed(cx),
-                InputEvent::Focus | InputEvent::Blur => cx.notify(),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                input,
+                window,
+                |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => this.composer_changed(window, cx),
+                    InputEvent::Blur => {
+                        this.drop_suggest();
+                        cx.notify();
+                    }
+                    InputEvent::Focus => cx.notify(),
+                    _ => {}
+                },
+            ),
         ];
         if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
-            subscriptions.push(cx.observe(&settings, |this: &mut ChatView, _, cx| {
-                this.refresh_slash(cx);
-                cx.notify();
-            }));
+            subscriptions.push(cx.observe_in(
+                &settings,
+                window,
+                |this: &mut ChatView, _, window, cx| {
+                    this.refresh_slash(window, cx);
+                    cx.notify();
+                },
+            ));
         }
         subscriptions
     }

@@ -211,24 +211,23 @@ pub fn tracker_transitions(
     Err(err.unwrap_or_else(|| Error::Other(format!("Issue {key} not found"))))
 }
 
-pub fn verified_user(state: &AppState, ws: Option<&str>, source: &TrackerSource) -> Option<String> {
+pub fn verified_user(state: &AppState, ws: Option<&str>, source: &TrackerSource) -> Result<String> {
     let key = source_cache_key(state, ws, source);
     if let Some(ref k) = key
         && let Some(user) = state.jira_cache.user(k)
     {
-        return Some(user);
+        return Ok(user);
     }
-    let Ok(VerifyResult::Ok { user }) = tracker::open(state, ws, source).and_then(|p| p.verify())
-    else {
-        return None;
-    };
-    if user.is_empty() {
-        return None;
+    match tracker::open(state, ws, source)?.verify()? {
+        VerifyResult::Ok { user } if !user.is_empty() => {
+            if let Some(k) = key {
+                state.jira_cache.set_user(k, user.clone());
+            }
+            Ok(user)
+        }
+        VerifyResult::Ok { .. } => Err(Error::Other("It is not known who you are here".into())),
+        VerifyResult::Failed { error, .. } => Err(Error::Other(error.to_string())),
     }
-    if let Some(k) = key {
-        state.jira_cache.set_user(k, user.clone());
-    }
-    Some(user)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

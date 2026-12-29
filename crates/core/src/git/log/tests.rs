@@ -424,3 +424,102 @@ fn line_history_is_of_the_text_that_a_checkout_shows() {
     let head = r.sb.git(&r.path, &["rev-parse", "HEAD"]);
     assert_eq!(shas(&rows(&r.sb, &r.path, &q).0)[0], head.trim(), "{sha:?}");
 }
+
+#[test]
+fn hash_search_finds_commits_past_the_row_cap() {
+    let sb = Sandbox::new();
+    let repo = many(&sb, 10);
+    let all = rows(&sb, &repo, &query(LogRefs::All)).0;
+    let oldest = all.last().unwrap().sha.clone();
+    let env = sb.state.env();
+
+    let found = Mutex::new(vec![]);
+    let q = LogQuery {
+        text: Some(oldest[..8].into()),
+        ..query(LogRefs::All)
+    };
+    let truncated = stream_with(&env, &repo, &q, 7, &Cancel::default(), (3, FLUSH), &|e| {
+        if let LogEvent::Rows { rows, .. } = e {
+            found.lock().unwrap().extend(rows);
+        }
+    })
+    .unwrap();
+    assert!(!truncated);
+    assert_eq!(shas(&found.into_inner().unwrap()), [oldest]);
+
+    let capped = Mutex::new(vec![]);
+    let truncated = stream_with(
+        &env,
+        &repo,
+        &query(LogRefs::All),
+        7,
+        &Cancel::default(),
+        (3, FLUSH),
+        &|e| {
+            if let LogEvent::Rows { rows, .. } = e {
+                capped.lock().unwrap().extend(rows);
+            }
+        },
+    )
+    .unwrap();
+    assert!(truncated);
+    assert_eq!(capped.into_inner().unwrap().len(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn slow_log_streams_by_time_and_keeps_rows_before_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("slow");
+    let got_first = sb.path("got-first");
+    let fake_git = sb.path("fake-git");
+    let first_sha = "1".repeat(40);
+    let second_sha = "2".repeat(40);
+    let row = |sha: &str, subject: &str| {
+        format!(
+            "printf '%s\\037\\037Ann\\037a@e\\037%s\\037\\037%s\\n' '{sha}' '1700000000' '{subject}'"
+        )
+    };
+    let script = format!(
+        "#!/bin/sh\n\
+         {r1}\n\
+         n=0\n\
+         while [ ! -f '{flag}' ] && [ \"$n\" -lt 200 ]; do sleep 0.05; n=$((n+1)); done\n\
+         {r2}\n\
+         echo 'fatal: corrupt object' >&2\n\
+         exit 1\n",
+        r1 = row(&first_sha, "First"),
+        r2 = row(&second_sha, "Second"),
+        flag = got_first.display(),
+    );
+    fs::write(&fake_git, script).unwrap();
+    fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut env = sb.state.env();
+    env.git = fake_git;
+    let q = query(LogRefs::Branch {
+        name: "main".into(),
+    });
+    let seen = Mutex::new(vec![]);
+    log(&env, &repo, &q, 9, &Cancel::default(), &|e| {
+        if matches!(&e, LogEvent::Rows { rows, .. } if rows.iter().any(|r| r.sha == first_sha)) {
+            fs::write(&got_first, "").unwrap();
+        }
+        seen.lock().unwrap().push(e);
+    });
+    let seen = seen.into_inner().unwrap();
+    assert!(got_first.exists(), "first row must flush before git exits");
+    let [
+        LogEvent::Rows { rows: r1, .. },
+        LogEvent::Rows { rows: r2, .. },
+        LogEvent::Error { error, .. },
+    ] = &seen[..]
+    else {
+        panic!("unexpected events: {seen:?}");
+    };
+    assert_eq!(shas(r1), [first_sha]);
+    assert_eq!(shas(r2), [second_sha]);
+    assert!(error.contains("corrupt object"), "{error}");
+}

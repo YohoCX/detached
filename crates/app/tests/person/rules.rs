@@ -471,7 +471,8 @@ fn whatever_opens_in_settings_keeps_everything_in_its_place() {
 #[test]
 fn whatever_opens_in_a_mission_keeps_everything_in_its_place() {
     let open = |me: &mut Person, mission: &str| {
-        me.sizes(WIDE.0, WIDE.1);
+        // large text grows the panel's thresholds and needs a wider window
+        me.sizes(WIDE.0 * 1.4, WIDE.1);
         // Home has cards of the missions too.
         me.cx.update(|w, cx| pages::open(pages::PORTS, w, cx));
         me.press(mission);

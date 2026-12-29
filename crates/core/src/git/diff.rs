@@ -226,6 +226,7 @@ pub fn file_diff(
 }
 
 pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result<Content> {
+    let path = path.trim_end_matches('/');
     if !super::files::relative_path(Path::new(path)) {
         return Ok(Content::Missing);
     }
@@ -285,6 +286,7 @@ pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result
     };
     match meta.split_whitespace().collect::<Vec<_>>()[..] {
         ["160000", _, sha, ..] => Ok(Content::Submodule { commit: sha.into() }),
+        [_, "tree", ..] => Ok(Content::Folder),
         [_, "blob", _, size] => match size.parse::<u64>() {
             Ok(size) if size > MAX_SIZE => Ok(Content::TooLarge { size }),
             _ => blob(state, repo, rev, &format!("{rev}:{path}")),
@@ -436,6 +438,9 @@ fn classify(bytes: Vec<u8>) -> Content {
 /// A file outside any repo: UTF-8 text, else binary.
 pub fn loose(path: &Path) -> Result<Content> {
     let meta = fs::metadata(path)?;
+    if meta.is_dir() {
+        return Ok(Content::Folder);
+    }
     if !meta.is_file() {
         return Err(Error::Other(format!("Not a file: {}", path.display())));
     }
@@ -571,13 +576,13 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
     if meta.is_dir() {
         // Without its own `.git`, rev-parse would answer for the parent repo.
         if !full.join(".git").exists() {
-            return Ok(Content::Missing);
+            return Ok(Content::Folder);
         }
         return Ok(match out(env, &full, &["rev-parse", "HEAD"], Kind::Read) {
             Ok(sha) => Content::Submodule {
                 commit: sha.trim().into(),
             },
-            Err(_) => Content::Missing,
+            Err(_) => Content::Folder,
         });
     }
     if meta.is_symlink() {

@@ -431,3 +431,56 @@ fn max_stdout_stops_git_without_reading_a_big_blob() {
     .unwrap_err();
     assert!(matches!(over, Error::OutputLimit { limit: 7 }), "{over:?}");
 }
+
+#[test]
+#[cfg(unix)]
+fn read_timeout_is_in_plain_words_and_unlimited_read_can_be_cancelled() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    let started = sb.path("started");
+    let slow_git = sb.path("slow-git");
+    let script = format!("#!/bin/sh\n: > '{}'\nexec sleep 60\n", started.display());
+    std::fs::write(&slow_git, script).unwrap();
+    std::fs::set_permissions(&slow_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = sb.state.env();
+    env.git = slow_git;
+
+    let err = run(
+        &env,
+        &work,
+        &["log", "--date-order", "--format=%H"],
+        Kind::Read,
+        Opts {
+            read_limit: Some(Duration::from_millis(200)),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    let text = err.to_string();
+    assert_eq!(text, "Git did not finish in time");
+    assert!(!text.contains("--format") && !text.contains("git log"));
+
+    let _ = std::fs::remove_file(&started);
+    let cancel = Cancel::default();
+    let (c, s) = (cancel.clone(), started.clone());
+    let stopper = thread::spawn(move || {
+        crate::testutil::eventually("slow read runs", || s.exists());
+        c.store(true, Ordering::SeqCst);
+    });
+    let err = run(
+        &env,
+        &work,
+        &["log"],
+        Kind::Read,
+        Opts {
+            cancel: Some(&cancel),
+            read_limit: Some(Duration::MAX),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    stopper.join().unwrap();
+    assert!(matches!(err, Error::Cancelled), "{err:?}");
+}

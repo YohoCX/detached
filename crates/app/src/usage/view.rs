@@ -9,11 +9,13 @@ use detached_core::usage::{
     BLOCK, Period, Pricing, Report, SessionRow, load_remote_report, merge_reports,
     save_remote_report, today_iso,
 };
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::blocking;
@@ -64,6 +66,10 @@ enum Target {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum MachineNote {
+    Counting {
+        name: SharedString,
+        saved_at_ms: Option<i64>,
+    },
     AsOf {
         name: SharedString,
         saved_at_ms: i64,
@@ -91,6 +97,7 @@ pub struct UsageView {
     mission_scopes: HashMap<String, Scope>,
     error: Option<String>,
     generation: u64,
+    load: Option<Task<()>>,
     loading: bool,
     /// Turns ended since the report was asked for.
     stale: bool,
@@ -141,6 +148,7 @@ impl UsageView {
             mission_scopes: HashMap::new(),
             error: None,
             generation: 0,
+            load: None,
             loading: false,
             stale: false,
             body: ScrollHandle::new(),
@@ -342,10 +350,19 @@ impl UsageView {
         self.loading = true;
         self.stale = false;
         let period = self.period;
-        let requests: Vec<_> = targets
-            .iter()
-            .map(|m| (m.clone(), m.scope.usage(cx, period)))
-            .collect();
+        let mut pending = FuturesUnordered::new();
+        let mut slots = Vec::with_capacity(targets.len());
+        let mut scopes = Vec::with_capacity(targets.len());
+        for (idx, m) in targets.into_iter().enumerate() {
+            let task = m.scope.usage(cx, period);
+            let host_id = match &m.scope.id().machine {
+                CallMachine::Local => None,
+                CallMachine::Host(id) => Some(id.clone()),
+            };
+            scopes.push(m.scope);
+            slots.push((idx, host_id, m.name, Slot::Pending));
+            pending.push(async move { (idx, task.await) });
+        }
         let core = kernel::core(cx).clone();
         // Those that its button "Prices" opens.
         let prices = Settings::in_scope(cx, Workspace::get(cx).scope().id())
@@ -354,62 +371,57 @@ impl UsageView {
         self.generation += 1;
         let generation = self.generation;
         self.error = None;
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let results = futures::future::join_all(
-                requests
-                    .into_iter()
-                    .map(|(m, task)| async move { (m, task.await) }),
-            )
-            .await;
-            let scopes: Vec<Scope> = results.iter().map(|(m, _)| m.scope.clone()).collect();
-            let raw: Vec<_> = results
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (m, res))| {
-                    let host_id = match &m.scope.id().machine {
-                        CallMachine::Local => None,
-                        CallMachine::Host(id) => Some(id.clone()),
-                    };
-                    let res = res.map_err(|e| {
-                        let away = matches!(e, detached_core::error::Error::Link(_))
-                            || (host_id.is_some() && !m.scope.is_connected());
-                        (away, e.to_string())
-                    });
-                    (idx, host_id, m.name, res)
-                })
-                .collect();
-            let merged = cx
-                .update(|cx| {
-                    blocking::run(cx, move || combine_reports(&core, period, raw, &prices))
-                })
-                .await;
-            _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
+        self.load = Some(kernel::spawn_entity(cx, async move |this, cx| {
+            while let Some((idx, res)) = pending.next().await {
+                let connected = scopes[idx].is_connected();
+                let has_host = slots[idx].1.is_some();
+                slots[idx].3 = Slot::Done(res.map_err(|e| {
+                    let away = matches!(e, detached_core::error::Error::Link(_))
+                        || (has_host && !connected);
+                    (away, e.to_string())
+                }));
+                let more = !pending.is_empty();
+                let (core, snapshot, prices) = (core.clone(), slots.clone(), prices.clone());
+                let merged = cx
+                    .update(|cx| {
+                        blocking::run(cx, move || {
+                            combine_reports(&core, period, snapshot, idx, &prices)
+                        })
+                    })
+                    .await;
+                let ok = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return false;
+                    }
+                    this.loading = more;
+                    match merged {
+                        Ok(Some((report, notes, session_idx, mission_idx))) => {
+                            this.error = None;
+                            this.report = Some(Rc::new(report));
+                            this.notes = notes;
+                            this.session_scopes = session_idx
+                                .into_iter()
+                                .filter_map(|(k, i)| Some((k, scopes.get(i)?.clone())))
+                                .collect();
+                            this.mission_scopes = mission_idx
+                                .into_iter()
+                                .filter_map(|(k, i)| Some((k, scopes.get(i)?.clone())))
+                                .collect();
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            this.notes.clear();
+                            this.error = Some(e);
+                        }
+                    }
+                    cx.notify();
+                    true
+                });
+                if !ok.unwrap_or(false) {
                     return;
                 }
-                this.loading = false;
-                match merged {
-                    Ok((report, notes, session_idx, mission_idx)) => {
-                        this.report = Some(Rc::new(report));
-                        this.notes = notes;
-                        this.session_scopes = session_idx
-                            .into_iter()
-                            .filter_map(|(k, i)| Some((k, scopes.get(i)?.clone())))
-                            .collect();
-                        this.mission_scopes = mission_idx
-                            .into_iter()
-                            .filter_map(|(k, i)| Some((k, scopes.get(i)?.clone())))
-                            .collect();
-                    }
-                    Err(e) => {
-                        this.notes.clear();
-                        this.error = Some(e);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+        }));
         cx.notify();
     }
 
@@ -509,12 +521,15 @@ impl UsageView {
                     });
                 })
         });
-        let no_export = match &self.report {
-            Some(r) if r.totals.turns > 0 => None,
-            Some(_) => Some("Nothing was spent"),
-            None if self.loading => Some("Counting…"),
-            None if self.error.is_some() || self.fault.is_some() => Some("Usage could not be read"),
-            None => Some("Counting…"),
+        let no_export = if self.error.is_some() || self.fault.is_some() {
+            Some("Usage could not be read")
+        } else {
+            match &self.report {
+                Some(r) if r.totals.turns > 0 => None,
+                Some(_) if self.loading => Some("Counting…"),
+                Some(_) => Some("Nothing was spent"),
+                None => Some("Counting…"),
+            }
         };
         let export = button("usage.export", "Save as CSV")
             .quiet()
@@ -607,7 +622,11 @@ impl UsageView {
             return empty("Counting…").into_any_element();
         };
         if report.totals.turns == 0 {
-            let none = empty("No agent worked in this period.").id("usage.none");
+            let text = match self.loading {
+                true => "Counting…",
+                false => "No agent worked in this period.",
+            };
+            let none = empty(text).id("usage.none");
             return column()
                 .child(none)
                 .children(chart::machines(&self.notes))
@@ -619,11 +638,13 @@ impl UsageView {
                 column()
                     .gap(space::SM)
                     .child(
-                        div()
+                        row()
                             .id("usage.scope")
                             .test_support()
                             .aria_label("Work done in Detached")
-                            .child(tiny("Work done in Detached").faint()),
+                            .justify_between()
+                            .child(tiny("Work done in Detached").faint())
+                            .children(self.loading.then(|| tiny("Counting…").faint())),
                     )
                     .child(chart::sums(&report.totals, &self.notes, cx)),
             )
@@ -680,12 +701,13 @@ impl Render for UsageView {
     }
 }
 
-type RawResult = (
-    usize,
-    Option<String>,
-    SharedString,
-    Result<Report, (bool, String)>,
-);
+#[derive(Clone)]
+enum Slot {
+    Pending,
+    Done(Result<Report, (bool, String)>),
+}
+
+type RawSlot = (usize, Option<String>, SharedString, Slot);
 type Combined = (
     Report,
     Vec<MachineNote>,
@@ -696,24 +718,39 @@ type Combined = (
 fn combine_reports(
     core: &detached_core::state::AppState,
     period: Period,
-    raw: Vec<RawResult>,
+    raw: Vec<RawSlot>,
+    arrived: usize,
     prices: &Pricing,
-) -> Result<Combined, String> {
+) -> Result<Option<Combined>, String> {
     let now_ms = detached_core::os::now_ms() as i64;
     let mut reports = Vec::new();
     let mut notes = Vec::new();
     let mut session_idx = HashMap::new();
     let mut mission_idx = HashMap::new();
     let mut first_err = None;
-    for (idx, host_id, name, res) in raw {
-        let rep = match res {
-            Ok(report) => {
-                if let Some(id) = &host_id {
+    let mut any_pending = false;
+    for (idx, host_id, name, slot) in raw {
+        let rep = match slot {
+            Slot::Pending => {
+                any_pending = true;
+                let cached = host_id
+                    .as_deref()
+                    .and_then(|id| load_remote_report(core, id, period, now_ms));
+                notes.push(MachineNote::Counting {
+                    name,
+                    saved_at_ms: cached.as_ref().map(|c| c.saved_at_ms),
+                });
+                cached.map(|c| c.report)
+            }
+            Slot::Done(Ok(report)) => {
+                if idx == arrived
+                    && let Some(id) = &host_id
+                {
                     let _ = save_remote_report(core, id, period, &report, now_ms);
                 }
                 Some(report)
             }
-            Err((away, err)) => {
+            Slot::Done(Err((away, err))) => {
                 let cached = host_id
                     .as_deref()
                     .and_then(|id| load_remote_report(core, id, period, now_ms));
@@ -748,13 +785,16 @@ fn combine_reports(
             reports.push(report);
         }
     }
-    if reports.is_empty()
-        && let Some(err) = first_err
-    {
-        return Err(err);
+    if reports.is_empty() {
+        if any_pending {
+            return Ok(None);
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
     }
     let report = merge_reports(&reports, prices);
-    Ok((report, notes, session_idx, mission_idx))
+    Ok(Some((report, notes, session_idx, mission_idx)))
 }
 
 #[cfg(test)]

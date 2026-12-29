@@ -226,7 +226,7 @@ impl Loose {
         };
         let previous = self.preview.as_ref().map(|_| self.code.read(cx).text(cx));
         let observed = observed.as_ref().map(|text| text.as_deref());
-        self.code.update(cx, |c, cx| {
+        let gone = self.code.update(cx, |c, cx| {
             c.set_editable(self.editable, cx);
             c.set_file(
                 self.editable
@@ -237,9 +237,20 @@ impl Loose {
             } else if let Some(text) = observed {
                 c.set(&self.path, text, true, window, cx);
             }
+            if matches!(observed, Some(None)) && !c.unsaved() {
+                c.leave(cx);
+                return true;
+            }
             let repo = self.repo.as_ref().map(|r| r.to_string_lossy().into_owned());
             c.attach_plugin(self.scope.clone(), self.path.clone(), repo, cx);
+            false
         });
+        if gone {
+            return self.show_body(
+                Body::Placeholder(content::describe(&Content::Missing).into()),
+                cx,
+            );
+        }
         self.body = Body::Text;
         let edits = self.is_markdown() && reading::edits_markdown(cx);
         self.code.update(cx, |c, cx| c.open(edits, cx));

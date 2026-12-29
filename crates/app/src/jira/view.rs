@@ -18,16 +18,17 @@ use gpui_kit::{
 };
 use kernel::calls::Scope;
 use kernel::jira as kernel_jira;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, column, filter_keys, list_keys, row, scroll, title};
 use kit::controls::{
     FieldEvent, FieldState, button, icon_button, item, menu, menu_button, search, segmented,
 };
 use kit::frame::split;
-use kit::patterns::empty;
+use kit::patterns::{empty, said};
 use kit::tokens::{space, width};
 
 use super::board::{BoardState, VIEW_STATE_KEY};
@@ -50,6 +51,16 @@ pub(super) fn tagged(id: impl Into<ElementId>) -> ObservedElement<Stateful<Div>>
 pub(super) fn framed(inner: impl IntoElement) -> Div {
     let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
     row().w_full().justify_center().px(space::XL).child(inner)
+}
+
+pub(super) fn stale_error(id: &'static str, error: String) -> AnyElement {
+    div()
+        .flex_none()
+        .w_full()
+        .px(space::MD)
+        .pb(space::XS)
+        .child(said(id, error, Tone::Bad))
+        .into_any_element()
 }
 
 /// What is typed as a query: words are looked for in the text, a key and a query are taken as they are.
@@ -200,7 +211,7 @@ impl JiraView {
     fn sources_loading(&self, cx: &App) -> bool {
         self.sources_res
             .as_ref()
-            .is_some_and(|(s, _)| s.read(cx).value.is_none() && s.read(cx).loading())
+            .is_none_or(|(s, _)| matches!(s.read(cx).known(), Known::Reading))
     }
 
     pub(super) fn is_jira_source(&self) -> bool {
@@ -554,6 +565,59 @@ impl JiraView {
             .child(split("jira.split", size, detail, list, sizes::keep(LIST_WIDTH)).first())
             .into_any_element()
     }
+
+    fn render_body(&mut self, cx: &mut Context<Self>) -> (Vec<TrackerInfo>, AnyElement) {
+        let sources_state = self
+            .sources_res
+            .as_ref()
+            .map(|(s, _)| match s.read(cx).known() {
+                Known::Reading => Ok(None),
+                Known::Failed(err) => Err(err.to_owned()),
+                Known::Is(list, why) => Ok(Some((list.clone(), why.map(str::to_owned)))),
+            });
+        match sources_state {
+            None | Some(Ok(None)) => (
+                Vec::new(),
+                scroll(
+                    "jira.empty",
+                    framed(empty("Loading trackers…").id("jira.loading")).pb(space::XL),
+                )
+                .into_any_element(),
+            ),
+            Some(Err(err)) => {
+                let retry = button("jira.retry", "Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+                (
+                    Vec::new(),
+                    scroll(
+                        "jira.empty",
+                        framed(empty(err).id("jira.error").button(retry)).pb(space::XL),
+                    )
+                    .into_any_element(),
+                )
+            }
+            Some(Ok(Some((sources, stale)))) => {
+                let content = if sources.is_empty() {
+                    self.render_setup()
+                } else if self.mode == ViewMode::Board {
+                    self.render_board(cx)
+                } else {
+                    self.render_list_split(cx)
+                };
+                let body = match stale {
+                    Some(err) => column()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_0()
+                        .child(stale_error("jira.sources.stale", err))
+                        .child(content)
+                        .into_any_element(),
+                    None => content,
+                };
+                (sources, body)
+            }
+        }
+    }
 }
 
 impl Focusable for JiraView {
@@ -578,20 +642,7 @@ impl Render for JiraView {
             });
         }
         let view = cx.entity();
-        let sources = self.sources(cx);
-        let body = if sources.is_empty() && self.sources_loading(cx) {
-            scroll(
-                "jira.empty",
-                framed(empty("Loading trackers…").id("jira.loading")).pb(space::XL),
-            )
-            .into_any_element()
-        } else if sources.is_empty() {
-            self.render_setup()
-        } else if self.mode == ViewMode::Board {
-            self.render_board(cx)
-        } else {
-            self.render_list_split(cx)
-        };
+        let (sources, body) = self.render_body(cx);
         let root = column()
             .id("jira.view")
             .test_support()
@@ -647,7 +698,11 @@ impl Render for JiraView {
         } else {
             root
         };
-        filter_keys(root, &self.jql_input, &self.focus)
+        let (filter, back) = match self.mode {
+            ViewMode::Board => (&self.board.filter_input, &self.board.focus),
+            ViewMode::List => (&self.jql_input, &self.focus),
+        };
+        filter_keys(root, filter, back)
     }
 }
 

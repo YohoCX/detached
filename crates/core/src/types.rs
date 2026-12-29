@@ -252,6 +252,7 @@ pub enum Content {
         size: u64,
     },
     Missing,
+    Folder,
     Submodule {
         commit: String,
     },
