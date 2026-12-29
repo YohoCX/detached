@@ -1165,6 +1165,7 @@ fn a_repository_that_is_only_read_is_read_and_not_written() {
 }
 
 /// What an agent does all day, on any computer.
+#[cfg(unix)]
 const ORDINARY: &[&str] = &[
     "git add -A && git commit -m 'Release: deploy to production'",
     "git commit -m \"$(cat <<'EOF'\nFix `git push origin main` (deploy)\nEOF\n)\"",
