@@ -403,3 +403,33 @@ fn settings_lock_serializes_concurrent_writes() {
     assert_eq!(saved.block::<u32>("first"), Some(1));
     assert_eq!(saved.block::<u32>("second"), Some(2));
 }
+
+#[test]
+fn malformed_forge_and_appearance_blocks_are_reported() {
+    for (raw, block) in [
+        (serde_json::json!({"forge": "bad"}), "forge"),
+        (
+            serde_json::json!({"forge": {"deleteSourceBranch": "yes"}}),
+            "forge",
+        ),
+        (serde_json::json!({"appearance": 7}), "appearance"),
+        (
+            serde_json::json!({"appearance": {"textSize": "big"}}),
+            "appearance",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), raw.to_string()).unwrap();
+        assert!(
+            Settings::load(dir.path()).invalid_blocks().contains(&block),
+            "{raw}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let valid = serde_json::json!({
+        "forge": {"deleteSourceBranch": true},
+        "appearance": {"font": "Inter", "textSize": 120},
+    });
+    std::fs::write(dir.path().join(FILE), valid.to_string()).unwrap();
+    assert!(Settings::load(dir.path()).invalid_blocks().is_empty());
+}

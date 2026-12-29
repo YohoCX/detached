@@ -11,9 +11,10 @@ Reads a repo's docs in the layout of docs/decisions/2026-11-12-docs-mechanism.md
 tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: agents write docs.
 
 ## Public API
-- `Docs::read(repo)`: `index` (whether `docs/INDEX.md` exists) and `all`: index docs in order
-  (`Kind::Module`), `docs/plans/*.md` (`Kind::Plan`), `docs/decisions/` newest first, the three
-  contracts.
+- `Docs::read(repo)`: `index` (whether `docs/INDEX.md` exists), `unread` (its lines that name a
+  doc in another form) and `all`: index docs in order (`Kind::Module`), `docs/plans/*.md`
+  (`Kind::Plan`), `docs/decisions/` newest first, the three contracts, then the `docs/*.md` no
+  line names (`Kind::Unindexed`).
 - `Docs::load(env, repo)`: `read`, plus `newer` (covered commits after the doc's own) per doc.
 - `Docs::find(query)`: up to two hits, each with its best section or the whole doc.
 - `Docs::may_need(changed)`: a `Need` per module doc covering a changed file, with the section to
@@ -23,7 +24,8 @@ tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: ag
   the chat's buttons send.
 
 ## Flow
-1. An index line is `- <doc> — <covers> — read when <trigger>.`; other lines are skipped.
+1. An index line is `- <doc> — <covers> — read when <trigger>.`; other lines that name a
+   doc are counted in `unread`.
 2. Front matter sits between two `---` lines; `covers:` is a `- path` list or inline `a, b`, else
    the index line's covers apply. Sections are `## ` headings outside code fences.
 3. `find` cuts the query to words (three letters or more, first five letters, no stop words). A

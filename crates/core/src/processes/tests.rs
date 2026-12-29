@@ -41,6 +41,17 @@ fn a_line_loses_its_escapes_and_what_a_carriage_return_overwrote() {
 }
 
 #[test]
+fn strip_removes_osc_st_hyperlinks_and_charset_escapes() {
+    let plain = |s: &str| tidy(&strip(s));
+    assert_eq!(
+        plain("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"),
+        "link"
+    );
+    assert_eq!(plain("a\x1b(Bb\x1b)0c"), "abc");
+    assert_eq!(plain("left\x1b]0;unterminated"), "left");
+}
+
+#[test]
 fn lines_are_redacted_and_readiness_fires_once_on_the_line_as_printed() {
     let got = lines(
         &[("T", "s3cr3t-value"), ("P", "42"), ("PORT", "3000")],
@@ -175,6 +186,29 @@ fn cmd_runs_a_quoted_program_path_and_expands_its_dynamic_variables() {
     assert!(
         !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()),
         "{r}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn every_line_after_a_batch_file_runs() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    std::fs::write(repo.join("say.cmd"), "@echo %1\r\n").unwrap();
+    let def = Definition {
+        name: "lines".into(),
+        command: "say one && \".\\say.cmd\" two\necho \"three && say\"".into(),
+        ..Default::default()
+    };
+    let line = |l: &str| Output::Line(l.into());
+    assert_eq!(
+        printed(&sb, &repo, &def),
+        [
+            line("one"),
+            line("two"),
+            line("\"three && say\""),
+            Output::Exit(Some(0))
+        ]
     );
 }
 
@@ -427,6 +461,27 @@ fn stop_still_ends_what_outlived_the_leader() {
     run.stop();
     assert!(!group());
     assert!(matches!(rx.recv().unwrap(), Output::Exit(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_ends_a_child_with_a_group_of_its_own() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let def = Definition {
+        name: "server".into(),
+        command: "set -m; sleep 60 & echo $!; wait".into(),
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
+    let Output::Line(pid) = rx.recv().unwrap() else {
+        panic!("no pid");
+    };
+    let pid = pid.trim().parse().unwrap();
+    assert!(crate::testutil::alive(pid));
+    run.stop();
+    assert!(!crate::testutil::alive(pid));
 }
 
 #[test]

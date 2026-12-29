@@ -11,7 +11,6 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | `Always allow exactly this` ends with the agent's session | `chat/view/ask.rs` | Its tip says so, the button does not. Claude alone: the others bring rules of their own. |
 | A mission of two repositories runs git some 110 times when it is opened | `kernel::invalidate`, `sessions` | What was just read is read again once the status of the repository comes in. |
 | `Start a Council` in a mission of several repositories may offer an unchanged one | `sessions/team/councils.rs` `plus` | Only when pressed before the changes are read; the form can take another. |
-| A tab of a shell on another machine without command marks says its folder | `terminal/session` | The list of shells tells where one runs, not what runs in it; the mission's end does look. |
 | A terminal opened by a plugin or a command of the app is in this window only | `terminal/api.rs` `run_command` | It lives in the app and not with the machine's shells. |
 | `make check-linux-docker` needs more than 4 GB for Docker | `scripts/check-linux-docker.sh` | The linker of the app's tests is killed on Docker's default. One job, lld and no debug info pass in 4 GB. |
 | Codex in a mission never ran on a real login | the whole client | A mission of `claude` works on the owner's own login; `codex` waits for a run (`make codex-live`). |

@@ -18,11 +18,13 @@ use crate::error::{Error, Result};
 use crate::hash::sha256_hex;
 use crate::state::AppState;
 
-/// The manifest's names the probe keeps; the login, cloud and proxy ones go.
+/// The names the probe keeps; the login, cloud and proxy ones go.
 const KEPT: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_TMPDIR",
     "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -115,7 +117,8 @@ fn attempt(core: &AppState, cli: (OsString, Version)) -> Result<Probe> {
     });
     spec.temporary_dir = Some(dir);
     let mut vars = env(core, &spec);
-    vars.retain(|(k, _)| !CLAUDE.env.contains(&k.as_str()) || KEPT.contains(&k.as_str()));
+    let passed = [CLAUDE.env, crate::proc::NETWORK].concat();
+    vars.retain(|(k, _)| !passed.contains(&k.as_str()) || KEPT.contains(&k.as_str()));
     vars.push(("ANTHROPIC_API_KEY".into(), "sk-ant-detached-probe".into()));
     vars.push(("ANTHROPIC_BASE_URL".into(), api.url.clone().into()));
     let (tx, rx) = mpsc::channel();

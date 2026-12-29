@@ -51,7 +51,7 @@ fn the_env_holds_only_allowed_and_manifest_names_and_reaches_the_api_through_the
     let s = open(&f, Kind::Chat, cx);
     let names = turn(&s, "env", cx);
     // Besides what the leash's shell sets for itself.
-    let allowed: Vec<&str> = (proc::ALLOWED.iter().chain(CLAUDE.env))
+    let allowed: Vec<&str> = (proc::ALLOWED.iter().chain(proc::NETWORK).chain(CLAUDE.env))
         .copied()
         .chain(TOOLCHAIN_ENV)
         .chain(["PWD", "SHLVL", "OLDPWD", "_", "ENABLE_CLAUDEAI_MCP_SERVERS"])

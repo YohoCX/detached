@@ -201,7 +201,6 @@ pub fn transition_issue(
     )
 }
 
-/// Matches a transition by id, transition name, or target status name (case-insensitive).
 impl TrackerSource {
     pub fn account_id(&self) -> Option<&str> {
         match self {
@@ -220,6 +219,7 @@ impl TrackerSource {
     }
 }
 
+/// Matches a transition by id, transition name, or target status name (case-insensitive).
 pub fn resolve_transition<'a>(list: &'a [JiraTransition], to: &str) -> Result<&'a JiraTransition> {
     let want = to.trim();
     if list.is_empty() {

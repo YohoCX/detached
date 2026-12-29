@@ -21,9 +21,11 @@ use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
 use crate::{os, plugins, secrets};
 
+mod hookless;
 mod place;
 mod preview;
 mod remove;
+pub(crate) use hookless::{hookless, hookless_checkout};
 pub use place::{place, root};
 use preview::NEW;
 pub(crate) use preview::preview_at;
@@ -513,11 +515,8 @@ pub(crate) fn add(
             flag.set(true);
         }
         let from = plan.args(&to, branch);
-        hookless(
-            &env,
-            repo,
-            &[&["worktree", "add", "-q"][..], &from].concat(),
-        )?;
+        let args = [&["worktree", "add", "-q"][..], &from].concat();
+        hookless_checkout(state, repo, &args, &plan.head)?;
         Ok(plan.head)
     })
 }
@@ -617,16 +616,6 @@ pub fn cancelled(cancel: &Cancel) -> Result<()> {
         return Err(Error::Cancelled);
     }
     Ok(())
-}
-
-/// Runs git with `core.hooksPath` at an empty folder, so no hook of the repo or a branch runs.
-pub(crate) fn hookless(env: &Env, repo: &Path, args: &[&str]) -> Result<()> {
-    let none = tempfile::tempdir()?;
-    let hooks = format!("core.hooksPath={}", none.path().display());
-    let args = [&["-c", &hooks][..], args].concat();
-    run(env, repo, &args, Kind::Write, Opts::default())?
-        .ok()
-        .map(drop)
 }
 
 /// Copies each of `copies` that `from` has into `to`, readable by the owner only; a file the new

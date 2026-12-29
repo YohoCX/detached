@@ -12,7 +12,8 @@ type Query {
   councils(run: String, repo: String): [Council!]! # this session's runs and its conductor's; a participant its own run alone
   inbox(all: Boolean): [Message!]!           # this session's unread messages, or all; read once returned
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
-  group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
+  group: [Session!]!                         # the sessions `send` reaches: this chat and the workers it started
+  watches: [Watch!]!                         # this session's active watches
   trackerIssue(key: String!, tracker: String): TrackerIssue
   trackerSearch(query: String, tracker: String, limit: Int): [TrackerIssue!]
   trackerProjects: [TrackerProject!]
@@ -96,6 +97,7 @@ type Variable { name: String!  from: VariableSource! }
 # from: the sending session's id, or "detached" for what `watch` puts there.
 type Message { id: ID!  from: String!  replyTo: ID  text: String!  read: Boolean!  report: Boolean!
                cursor: String!  complete: Boolean! }
+type Watch { id: ID!  repo: String!  target: String! }
 type Session { id: ID!  provider: String!  model: String  title: String  state: SessionState!
                repo: Repo }
 type Agent {

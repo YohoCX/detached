@@ -109,10 +109,25 @@ fn a_console_named_by_its_program_keeps_our_name(cx: &mut TestAppContext) {
             Session::with_screen(screen, PathBuf::new(), program, None, Task::ready(()), cx)
         });
         session.update(cx, |s, cx| {
-            s.on(Event::Title(Some(r"C:\bin\claude.exe".into())), cx);
+            s.on(Event::Title(Some(r"C:\bin\claude.EXE".into())), cx);
             assert_eq!(s.tab_title(cx), "claude");
             s.on(Event::Title(Some("Retry payments".into())), cx);
             assert_eq!(s.tab_title(cx), "Retry payments");
         });
     });
+}
+
+#[gpui_kit::test]
+fn a_tab_names_the_program_in_front_and_not_the_title_of_the_prompt(cx: &mut TestAppContext) {
+    let session = cx.new(|cx| {
+        let screen = Screen::new(None).unwrap();
+        let mut s = Session::with_screen(screen, PathBuf::new(), None, None, Task::ready(()), cx);
+        s.set_title(Some("me@computer".into()));
+        s.work = Some(Work::Front(Some("npm".into())));
+        s
+    });
+    let named = |cx: &TestAppContext| session.read_with(cx, |s, _| s.running_command());
+    assert_eq!(named(cx).as_deref(), Some("npm"));
+    session.update(cx, |s, _| s.work = Some(Work::Front(None)));
+    assert_eq!(named(cx).as_deref(), Some("me@computer"));
 }

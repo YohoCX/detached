@@ -59,7 +59,12 @@ pub fn parse_osc7(raw: &[u8], hostname: &str) -> Result<String, PwdRejected> {
     if decoded.contains(&0) {
         return Err(PwdRejected::Nul);
     }
-    String::from_utf8(decoded).map_err(|_| PwdRejected::NotUtf8)
+    // The slash of `/C:/dir` is the URI's, not the path's.
+    let decoded = match &decoded[..] {
+        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &decoded[1..],
+        all => all,
+    };
+    String::from_utf8(decoded.to_vec()).map_err(|_| PwdRejected::NotUtf8)
 }
 
 fn percent_decode(bytes: &[u8]) -> Result<Vec<u8>, PwdRejected> {
@@ -207,5 +212,11 @@ mod tests {
             "foreign host \"h\""
         );
         assert_eq!(PwdRejected::NotUtf8.to_string(), "path is not valid UTF-8");
+    }
+
+    #[test]
+    fn a_drive_of_windows_stands_without_the_slash_of_the_uri() {
+        let want = if cfg!(windows) { "C:/me" } else { "/C:/me" };
+        assert_eq!(parse_osc7(b"file:///C%3A/me", "pc").as_deref(), Ok(want));
     }
 }

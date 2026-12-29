@@ -33,7 +33,12 @@ const SAVE_CONFLICT: &str =
 /// Escape, with nothing left to save.
 pub(super) struct Done;
 
+/// Jump to editing this line in the file.
+#[derive(Clone, Copy)]
+pub(super) struct EditLine(pub u32);
+
 impl EventEmitter<Done> for Code {}
+impl EventEmitter<EditLine> for Code {}
 
 pub(super) struct Code {
     editor: Entity<EditorState>,
@@ -56,7 +61,7 @@ pub(super) struct Code {
     /// Whether the history of its lines can be shown.
     history: bool,
     plugin: Entity<PluginFile>,
-    _subs: [Subscription; 2],
+    _subs: [Subscription; 3],
 }
 
 impl Code {
@@ -74,6 +79,7 @@ impl Code {
             }
         });
         let plugin_sub = cx.observe(&plugin, |_, _, cx| cx.notify());
+        let edit_line = cx.subscribe(&plugin, |_, _, e: &EditLine, cx| cx.emit(*e));
         Code {
             editor,
             center: None,
@@ -91,7 +97,7 @@ impl Code {
             reload_requested: false,
             history: false,
             plugin,
-            _subs: [change, plugin_sub],
+            _subs: [change, plugin_sub, edit_line],
         }
     }
 

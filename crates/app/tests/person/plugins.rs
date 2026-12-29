@@ -657,3 +657,29 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
         assert_eq!(told(me, event, n).len(), n, "{event}");
     }
 });
+
+#[test]
+fn an_installed_tracker_plugin_without_a_pinned_version_warns_and_keeps_working() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let dir = sb.path("config/plugins/legacy-tracker");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            "detached = 2\nid = \"legacy-tracker\"\nname = \"Legacy Tracker\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
+        )
+        .unwrap();
+        let p = plugins::list(&sb.state, None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.manifest.id == "legacy-tracker")
+            .unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.sees("Legacy Tracker");
+    me.sees("On");
+    me.sees("Pin the uvx package version");
+}

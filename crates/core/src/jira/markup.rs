@@ -1,8 +1,12 @@
 //! Converts Jira Cloud ADF (Atlassian Document Format) and Data Center wiki markup to markdown.
 
-use regex::Regex;
-use serde_json::{Value, json};
+use regex::{Captures, Regex};
+use serde_json::Value;
 use std::sync::LazyLock;
+
+mod encode;
+
+pub use encode::{encode, markdown_to_adf, markdown_to_wiki};
 
 /// Renders an ADF JSON document or plain/wiki string into markdown.
 pub fn render(value: &Value, is_cloud: bool) -> String {
@@ -57,7 +61,7 @@ fn render_block(node: &Value, out: &mut String, indent: &str) {
             let code = collect_plain_text(children);
             push_block(out, indent, &format!("```{lang}\n{code}\n```"));
         }
-        "blockquote" => {
+        "blockquote" | "panel" => {
             let mut inner = String::new();
             if let Some(items) = children {
                 for child in items {
@@ -100,41 +104,75 @@ fn render_block(node: &Value, out: &mut String, indent: &str) {
             }
         }
         "rule" => push_block(out, indent, "---"),
-        "panel" => {
-            let mut inner = String::new();
-            if let Some(items) = children {
-                for child in items {
-                    render_block(child, &mut inner, "");
+        "table" => render_table(children, out, indent),
+        "taskList" | "decisionList" => {
+            for item in children.into_iter().flatten() {
+                match item["type"].as_str() {
+                    Some("taskList") => render_block(item, out, &format!("{indent}  ")),
+                    Some("decisionItem") => render_list_item(item, out, indent, "- "),
+                    _ if item["attrs"]["state"] == "DONE" => {
+                        render_list_item(item, out, indent, "- [x] ");
+                    }
+                    _ => render_list_item(item, out, indent, "- [ ] "),
                 }
             }
-            let trimmed = inner.trim();
-            if !trimmed.is_empty() {
-                let quoted: Vec<String> = trimmed
-                    .lines()
-                    .map(|line| format!("{indent}> {line}"))
-                    .collect();
-                if !out.is_empty() && !out.ends_with("\n\n") {
-                    out.push('\n');
-                }
-                out.push_str(&quoted.join("\n"));
-                out.push_str("\n\n");
+            if !out.ends_with("\n\n") {
+                out.push('\n');
             }
         }
-        "table" => render_table(children, out, indent),
+        "blockCard" | "embedCard" => {
+            push_block(
+                out,
+                indent,
+                node["attrs"]["url"].as_str().unwrap_or_default(),
+            );
+        }
+        "media" => push_block(out, indent, media_name(node)),
         _ => {
-            if let Some(items) = children {
-                for child in items {
-                    render_block(child, out, indent);
-                }
+            if let Some(title) = node["attrs"]["title"].as_str().filter(|t| !t.is_empty()) {
+                push_block(out, indent, &format!("**{title}**"));
+            }
+            let Some(items) = children else { return };
+            if items.first().is_some_and(is_inline) {
+                push_block(out, indent, &render_inlines(children));
+                return;
+            }
+            for child in items {
+                render_block(child, out, indent);
             }
         }
     }
+}
+
+fn is_inline(node: &Value) -> bool {
+    let kind = node["type"].as_str().unwrap_or_default();
+    matches!(
+        kind,
+        "text"
+            | "hardBreak"
+            | "mention"
+            | "inlineCard"
+            | "emoji"
+            | "status"
+            | "date"
+            | "mediaInline"
+    )
+}
+
+fn media_name(node: &Value) -> &str {
+    let alt = node["attrs"]["alt"].as_str().filter(|a| !a.is_empty());
+    alt.unwrap_or("attachment")
 }
 
 fn render_list_item(item: &Value, out: &mut String, indent: &str, bullet: &str) {
     let Some(children) = item["content"].as_array() else {
         return;
     };
+    if children.first().is_some_and(is_inline) {
+        let text = render_inlines(Some(children));
+        out.push_str(&format!("{indent}{bullet}{text}\n"));
+        return;
+    }
     let next_indent = format!("{indent}  ");
     for (i, child) in children.iter().enumerate() {
         let kind = child["type"].as_str().unwrap_or_default();
@@ -185,6 +223,9 @@ fn render_table(rows: Option<&Vec<Value>>, out: &mut String, indent: &str) {
 }
 
 fn push_block(out: &mut String, indent: &str, text: &str) {
+    if text.is_empty() {
+        return;
+    }
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
@@ -243,6 +284,16 @@ fn render_inlines(nodes: Option<&Vec<Value>>) -> String {
                     .unwrap_or_default();
                 out.push_str(text);
             }
+            "status" => out.push_str(node["attrs"]["text"].as_str().unwrap_or_default()),
+            "date" => {
+                let ms = node["attrs"]["timestamp"]
+                    .as_str()
+                    .and_then(|t| t.parse().ok());
+                if let Some(day) = ms.and_then(crate::utc::from_millis) {
+                    out.push_str(&crate::utc::format_date(day.date()));
+                }
+            }
+            "mediaInline" => out.push_str(media_name(node)),
             _ => out.push_str(&render_inlines(node["content"].as_array())),
         }
     }
@@ -266,14 +317,46 @@ fn collect_plain_text(nodes: Option<&Vec<Value>>) -> String {
     out
 }
 
+/// `text` with every `{code…}`, `{noformat…}` and `{quote}` on a line of its own, but for those
+/// inside `{{mono}}`, a row of a table or another block of code, and a code no one closes.
+fn split_fences(text: &str) -> String {
+    static FENCE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        let fence = r"[ \t]*(\{(code|noformat|quote)(?::[^}\n]*)?\})[ \t]*";
+        Regex::new(&format!(
+            r"(?m)\{{\{{.*?\}}\}}|^[ \t]*\|.*\|[ \t]*$|{fence}"
+        ))
+        .ok()
+    });
+    let Some(re) = FENCE.as_ref() else {
+        return text.into();
+    };
+    let mut open = None;
+    let split = re.replace_all(text, |caps: &Captures| {
+        let as_is = caps[0].to_string();
+        let (Some(all), Some(fence), Some(word)) = (caps.get(0), caps.get(1), caps.get(2)) else {
+            return as_is;
+        };
+        match open {
+            Some(of) if fence.as_str() != format!("{{{of}}}") => return as_is,
+            Some(_) => open = None,
+            None if word.as_str() == "quote" => {}
+            None if !text[all.end()..].contains(&format!("{{{}}}", word.as_str())) => return as_is,
+            None => open = Some(&text[word.range()]),
+        }
+        let (before, after) = (&text[..all.start()], &text[all.end()..]);
+        let line_end = |there: bool| if there { "" } else { "\n" };
+        let start = line_end(before.is_empty() || before.ends_with('\n'));
+        let end = line_end(after.is_empty() || after.starts_with('\n'));
+        format!("{start}{}{end}", fence.as_str())
+    });
+    split.into_owned()
+}
+
 /// Converts Jira Data Center / Server wiki markup to plain markdown-ish text.
 pub fn wiki_to_markdown(input: &str) -> String {
-    static CODE_OPEN: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"^\{code(?::([a-zA-Z0-9_+-]+))?[^}]*\}$").ok());
-
     let mut out = Vec::new();
     let mut table: Vec<Vec<String>> = Vec::new();
-    let mut in_code = false;
+    let mut code = None;
     let mut in_quote = false;
     let end_table =
         |table: &mut Vec<Vec<String>>, out: &mut Vec<String>, in_quote: bool, next_blank: bool| {
@@ -284,23 +367,20 @@ pub fn wiki_to_markdown(input: &str) -> String {
                 }
             }
         };
-    for raw in input.replace("\r\n", "\n").lines() {
+    for raw in split_fences(&input.replace("\r\n", "\n")).lines() {
         let trimmed = raw.trim();
-        if trimmed == "{code}" || trimmed == "{noformat}" {
-            end_table(&mut table, &mut out, in_quote, false);
-            in_code = !in_code;
-            out.push("```".to_string());
+        if let Some(word) = code {
+            let closes = trimmed.strip_prefix('{').and_then(|t| t.strip_suffix('}')) == Some(word);
+            if closes {
+                code = None;
+            }
+            out.push(if closes { "```" } else { raw }.to_string());
             continue;
         }
-        if !in_code && let Some(caps) = CODE_OPEN.as_ref().and_then(|re| re.captures(trimmed)) {
+        if let Some((word, lang)) = code_fence(trimmed) {
             end_table(&mut table, &mut out, in_quote, false);
-            in_code = true;
-            let lang = caps.get(1).map_or("", |m| m.as_str());
+            code = Some(word);
             out.push(format!("```{lang}"));
-            continue;
-        }
-        if in_code {
-            out.push(raw.to_string());
             continue;
         }
         if trimmed == "{quote}" {
@@ -331,8 +411,20 @@ pub fn wiki_to_markdown(input: &str) -> String {
             out.push(line);
         }
     }
+    if code.is_some() {
+        out.push("```".to_string());
+    }
     flush_wiki_table(&mut table, &mut out, in_quote);
     out.join("\n").trim().to_string()
+}
+
+/// The word and the language of a line that opens a block of code.
+fn code_fence(line: &str) -> Option<(&'static str, &str)> {
+    let tag = line.strip_prefix('{')?.strip_suffix('}')?;
+    let (word, params) = tag.split_once(':').unwrap_or((tag, ""));
+    let word = ["code", "noformat"].into_iter().find(|w| *w == word)?;
+    let lang = params.split('|').find(|p| !p.contains('='));
+    Some((word, lang.unwrap_or_default().trim()))
 }
 
 fn wiki_inline(text: &str) -> String {
@@ -493,321 +585,4 @@ fn list_prefix(line: &str) -> Option<String> {
         return Some(format!("{indent}1. {}", &line[hashes + 1..]));
     }
     None
-}
-
-/// Encodes markdown as ADF (Cloud) or Jira wiki markup string (Data Center).
-pub fn encode(markdown: &str, is_cloud: bool) -> Value {
-    if is_cloud {
-        markdown_to_adf(markdown)
-    } else {
-        Value::String(markdown_to_wiki(markdown))
-    }
-}
-
-/// Converts markdown into an Atlassian Document Format (ADF) JSON document.
-pub fn markdown_to_adf(input: &str) -> Value {
-    let normalized = input.replace("\r\n", "\n");
-    let lines: Vec<&str> = normalized.lines().collect();
-    let mut blocks = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if line.trim().is_empty() {
-            i += 1;
-            continue;
-        }
-        if let Some(fence) = line.trim_start().strip_prefix("```") {
-            let lang = fence.trim();
-            i += 1;
-            let start = i;
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
-                i += 1;
-            }
-            let code = lines[start..i].join("\n");
-            if i < lines.len() {
-                i += 1;
-            }
-            let mut node = json!({ "type": "codeBlock" });
-            if !lang.is_empty() {
-                node["attrs"] = json!({ "language": lang });
-            }
-            if !code.is_empty() {
-                node["content"] = json!([{ "type": "text", "text": code }]);
-            }
-            blocks.push(node);
-            continue;
-        }
-        if let Some((level, rest)) = parse_md_heading(line) {
-            blocks.push(json!({
-                "type": "heading",
-                "attrs": { "level": level },
-                "content": adf_inlines(rest),
-            }));
-            i += 1;
-            continue;
-        }
-        if parse_md_bullet(line).is_some() {
-            let mut items = Vec::new();
-            while i < lines.len()
-                && let Some((_, rest)) = parse_md_bullet(lines[i])
-            {
-                items.push(json!({
-                    "type": "listItem",
-                    "content": [{ "type": "paragraph", "content": adf_inlines(rest) }],
-                }));
-                i += 1;
-            }
-            blocks.push(json!({ "type": "bulletList", "content": items }));
-            continue;
-        }
-        if parse_md_ordered(line).is_some() {
-            let mut items = Vec::new();
-            while i < lines.len()
-                && let Some((_, rest)) = parse_md_ordered(lines[i])
-            {
-                items.push(json!({
-                    "type": "listItem",
-                    "content": [{ "type": "paragraph", "content": adf_inlines(rest) }],
-                }));
-                i += 1;
-            }
-            blocks.push(json!({ "type": "orderedList", "content": items }));
-            continue;
-        }
-        let mut para = Vec::new();
-        while i < lines.len() {
-            let l = lines[i];
-            if l.trim().is_empty()
-                || l.trim_start().starts_with("```")
-                || parse_md_heading(l).is_some()
-                || parse_md_bullet(l).is_some()
-                || parse_md_ordered(l).is_some()
-            {
-                break;
-            }
-            para.push(l.trim());
-            i += 1;
-        }
-        let text = para.join(" ");
-        let content = adf_inlines(&text);
-        if !content.is_empty() {
-            blocks.push(json!({ "type": "paragraph", "content": content }));
-        }
-    }
-    json!({ "version": 1, "type": "doc", "content": blocks })
-}
-
-/// Converts markdown into Jira Data Center / Server wiki markup.
-pub fn markdown_to_wiki(input: &str) -> String {
-    let mut out = Vec::new();
-    let mut in_code = false;
-    for raw in input.replace("\r\n", "\n").lines() {
-        let trimmed = raw.trim();
-        if let Some(fence) = trimmed.strip_prefix("```") {
-            if in_code {
-                in_code = false;
-                out.push("{code}".to_string());
-            } else {
-                in_code = true;
-                let lang = fence.trim();
-                out.push(if lang.is_empty() {
-                    "{code}".to_string()
-                } else {
-                    format!("{{code:{lang}}}")
-                });
-            }
-            continue;
-        }
-        if in_code {
-            out.push(raw.to_string());
-            continue;
-        }
-        if let Some((level, rest)) = parse_md_heading(raw) {
-            out.push(format!("h{level}. {}", wiki_inlines(rest)));
-        } else if let Some((indent, rest)) = parse_md_bullet(raw) {
-            let depth = indent / 2 + 1;
-            out.push(format!("{} {}", "*".repeat(depth), wiki_inlines(rest)));
-        } else if let Some((indent, rest)) = parse_md_ordered(raw) {
-            let depth = indent / 2 + 1;
-            out.push(format!("{} {}", "#".repeat(depth), wiki_inlines(rest)));
-        } else {
-            out.push(wiki_inlines(raw));
-        }
-    }
-    if in_code {
-        out.push("{code}".to_string());
-    }
-    out.join("\n").trim().to_string()
-}
-
-fn parse_md_heading(line: &str) -> Option<(usize, &str)> {
-    let hashes = line.bytes().take_while(|&b| b == b'#').count();
-    if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
-        let rest = line[hashes + 1..].trim();
-        if !rest.is_empty() {
-            return Some((hashes, rest));
-        }
-    }
-    None
-}
-
-fn parse_md_bullet(line: &str) -> Option<(usize, &str)> {
-    let indent = line.bytes().take_while(|&b| b == b' ').count();
-    let rest = &line[indent..];
-    rest.strip_prefix("- ")
-        .or_else(|| rest.strip_prefix("* "))
-        .map(|body| (indent, body))
-}
-
-fn parse_md_ordered(line: &str) -> Option<(usize, &str)> {
-    let indent = line.bytes().take_while(|&b| b == b' ').count();
-    let rest = &line[indent..];
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0 && rest.as_bytes().get(digits..digits + 2) == Some(b". ") {
-        return Some((indent, &rest[digits + 2..]));
-    }
-    None
-}
-
-enum Inline<'a> {
-    Text(&'a str),
-    Code(&'a str),
-    Bold(&'a str),
-    Italic(&'a str),
-    Link(&'a str, &'a str),
-}
-
-fn parse_inlines<'a>(text: &'a str) -> Vec<Inline<'a>> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut plain = 0;
-    let mut i = 0;
-    let flush = |out: &mut Vec<Inline<'a>>, start: usize, end: usize| {
-        if start < end {
-            out.push(Inline::Text(&text[start..end]));
-        }
-    };
-    while i < bytes.len() {
-        if bytes[i] == b'`'
-            && let Some(rel) = text[i + 1..].find('`')
-            && rel > 0
-        {
-            flush(&mut out, plain, i);
-            out.push(Inline::Code(&text[i + 1..i + 1 + rel]));
-            i += rel + 2;
-            plain = i;
-            continue;
-        }
-        if bytes[i] == b'['
-            && let Some(mid) = text[i + 1..].find("](")
-            && mid > 0
-            && !text[i + 1..i + 1 + mid].contains(['[', ']'])
-            && let url_start = i + 1 + mid + 2
-            && let Some(end) = text[url_start..].find(')')
-            && end > 0
-            && !text[url_start..url_start + end].contains(char::is_whitespace)
-        {
-            flush(&mut out, plain, i);
-            out.push(Inline::Link(
-                &text[i + 1..i + 1 + mid],
-                &text[url_start..url_start + end],
-            ));
-            i = url_start + end + 1;
-            plain = i;
-            continue;
-        }
-        if text[i..].starts_with("**")
-            && let Some(rel) = text[i + 2..].find("**")
-            && rel > 0
-        {
-            flush(&mut out, plain, i);
-            out.push(Inline::Bold(&text[i + 2..i + 2 + rel]));
-            i += rel + 4;
-            plain = i;
-            continue;
-        }
-        if bytes[i] == b'*'
-            && !text[i..].starts_with("**")
-            && bytes.get(i + 1).is_some_and(|b| !b.is_ascii_whitespace())
-            && let Some(rel) = text[i + 1..].find('*')
-            && rel > 0
-            && !bytes[i + rel].is_ascii_whitespace()
-        {
-            flush(&mut out, plain, i);
-            out.push(Inline::Italic(&text[i + 1..i + 1 + rel]));
-            i += rel + 2;
-            plain = i;
-            continue;
-        }
-        if bytes[i] == b'_'
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-            && bytes.get(i + 1).is_some_and(|b| !b.is_ascii_whitespace())
-            && let Some(rel) = text[i + 1..].find('_')
-            && rel > 0
-            && !bytes[i + rel].is_ascii_whitespace()
-            && bytes
-                .get(i + rel + 2)
-                .is_none_or(|b| !b.is_ascii_alphanumeric())
-        {
-            flush(&mut out, plain, i);
-            out.push(Inline::Italic(&text[i + 1..i + 1 + rel]));
-            i += rel + 2;
-            plain = i;
-            continue;
-        }
-        i += text[i..].chars().next().map_or(1, char::len_utf8);
-    }
-    flush(&mut out, plain, bytes.len());
-    out
-}
-
-fn adf_inlines(text: &str) -> Vec<Value> {
-    parse_inlines(text)
-        .into_iter()
-        .map(|item| match item {
-            Inline::Text(s) => json!({ "type": "text", "text": s }),
-            Inline::Code(s) => json!({ "type": "text", "text": s, "marks": [{ "type": "code" }] }),
-            Inline::Bold(s) => {
-                json!({ "type": "text", "text": s, "marks": [{ "type": "strong" }] })
-            }
-            Inline::Italic(s) => json!({ "type": "text", "text": s, "marks": [{ "type": "em" }] }),
-            Inline::Link(label, href) => json!({
-                "type": "text",
-                "text": label,
-                "marks": [{ "type": "link", "attrs": { "href": href } }],
-            }),
-        })
-        .collect()
-}
-
-fn wiki_inlines(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for item in parse_inlines(text) {
-        match item {
-            Inline::Text(s) => out.push_str(s),
-            Inline::Code(s) => {
-                out.push_str("{{");
-                out.push_str(s);
-                out.push_str("}}");
-            }
-            Inline::Bold(s) => {
-                out.push('*');
-                out.push_str(s);
-                out.push('*');
-            }
-            Inline::Italic(s) => {
-                out.push('_');
-                out.push_str(s);
-                out.push('_');
-            }
-            Inline::Link(label, href) => {
-                out.push('[');
-                out.push_str(label);
-                out.push('|');
-                out.push_str(href);
-                out.push(']');
-            }
-        }
-    }
-    out
 }

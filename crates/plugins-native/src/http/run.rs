@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::fill::{Env, Scope, plain};
+use super::fill::{Env, Scope, placeholders, plain};
 use super::parse::{Body, HttpFile, Problem, Request, parse};
 use super::script::{Around, Made, Response, Script};
 use super::server::Host;
@@ -58,7 +58,11 @@ pub fn send(
     }
 
     let name = environment.unwrap_or_default();
-    let all = environments(host, path)?;
+    let scripted = !(request.before.is_empty() && request.after.is_empty());
+    let (all, unread) = match environments(host, path) {
+        Err(why) if environment.is_none() && !scripted => (Vec::new(), Some(why)),
+        all => (all?, None),
+    };
     let (envs, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|env| env.name == name);
     if environment.is_some() && envs.is_empty() {
         return Err(format!("There is no environment `{name}`"));
@@ -100,6 +104,7 @@ pub fn send(
             let names: Vec<_> = others.iter().map(|env| env.name.as_str()).collect();
             words.push(format!("Choose an environment: {}", names.join(", ")));
         }
+        words.extend(unread);
         words.join("\n")
     })?;
     if environment.is_some() {
@@ -115,11 +120,29 @@ pub fn send(
     Ok(Sent { call, answer, made })
 }
 
+/// The path of a body's file with its names filled; a secret is not put into one.
+pub fn body_name(scope: Scope, line: usize, file: &str) -> Result<String, Vec<Problem>> {
+    let mut problems = Vec::new();
+    let filled = scope.text(line, file, &mut problems);
+    let secrets = placeholders(&filled).into_iter();
+    problems.extend(secrets.map(|(_, name)| Problem {
+        line,
+        error: true,
+        text: format!("The secret `{name}` cannot be in the name of a file"),
+        name: Some(name.to_owned()),
+    }));
+    match problems.is_empty() {
+        true => Ok(filled),
+        false => Err(problems),
+    }
+}
+
 /// What `host/send` takes: all names are filled but those of secrets.
 fn prepare(scope: Scope, path: &Path, request: &Request) -> Result<Value, Vec<Problem>> {
     let mut filled = scope.request(request)?;
     if let Body::File(line, file) = &request.body {
-        let text = read_body(path, file).map_err(|text| {
+        let file = body_name(scope, *line, file)?;
+        let text = read_body(path, &file).map_err(|text| {
             vec![Problem {
                 line: *line,
                 error: true,

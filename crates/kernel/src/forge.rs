@@ -135,6 +135,9 @@ fn prepare_act(
     match act.op {
         ForgeOp::OpenMr => prepare::open_mr(core, path, repo_path, repo_name, act),
         ForgeOp::Comment => prepare::comment(core, path, repo_path, act),
+        ForgeOp::SetDraft | ForgeOp::CloseMr | ForgeOp::ReopenMr => {
+            prepare::change(core, path, repo_path, act)
+        }
         ForgeOp::Reply => prepare::reply(core, path, repo_path, act),
         ForgeOp::Resolve | ForgeOp::Unresolve => prepare::resolve(core, path, repo_path, act),
         ForgeOp::RetryJob => prepare::retry_job(core, path, repo_path, act),
@@ -257,6 +260,14 @@ pub(crate) fn act(
             let prep = prepared.await?;
             let card = prep.card();
             let danger = prep.danger();
+            // The row in the chat goes to other computers, and 0.11.3 cannot read these: the card stays.
+            let told = !matches!(
+                &prep,
+                Prepared::Mr {
+                    action: MrAction::SetDraft { .. } | MrAction::Close | MrAction::Reopen,
+                    ..
+                }
+            );
             let on = prep.invalidation(repo_path.clone());
             let merges = match &prep {
                 Prepared::Mr {
@@ -308,7 +319,9 @@ pub(crate) fn act(
                     if let Some(on) = on {
                         invalidate::publish(cx, &scope, [on].into());
                     }
-                    me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    if told {
+                        me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    }
                 });
             }
             result

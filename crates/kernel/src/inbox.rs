@@ -1,4 +1,4 @@
-//! Messages between agent sessions: each session's inbox, the owner's groups, wake and its cap, a
+//! Messages between agent sessions: each session's inbox, groups, wake and its cap, a
 //! group's Stop, and `watch`. A message is data the receiver reads with `detached_read`; the wake
 //! prompt carries none of it.
 

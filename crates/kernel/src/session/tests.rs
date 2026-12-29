@@ -446,7 +446,12 @@ pub(crate) fn boot_on(
     env.vars
         .extend(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     env.vars.extend(dirs.map(|(k, v)| (k.to_string(), v)));
-    for k in proc::ALLOWED.iter().chain(CLAUDE.env).chain(CODEX.env) {
+    for k in proc::ALLOWED
+        .iter()
+        .chain(proc::NETWORK)
+        .chain(CLAUDE.env)
+        .chain(CODEX.env)
+    {
         if !OS.contains(k) && !env.vars.iter().any(|(n, _)| n == k) {
             env.vars.push((k.to_string(), String::new()));
         }
@@ -849,7 +854,7 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     let w = WatchAct {
         repo: Some(f.repo.clone()),
         process: Some("dev".into()),
-        pipeline: None,
+        ..WatchAct::default()
     };
     let e = cx
         .update(|cx| crate::inbox::watch(cx, "w", &who, &w))
@@ -1553,7 +1558,7 @@ fn the_adapter_gets_only_allowed_names(cx: &mut TestAppContext) {
     );
     let names = turn(&open(&f, Kind::Chat, cx), "env", cx);
     let cli_var = CODEX.cli_var().unwrap();
-    let allowed: Vec<&str> = (proc::ALLOWED.iter().chain(CODEX.env))
+    let allowed: Vec<&str> = (proc::ALLOWED.iter().chain(proc::NETWORK).chain(CODEX.env))
         .copied()
         .chain(TOOLCHAIN_ENV)
         .chain([cli_var])
