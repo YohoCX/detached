@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::calls::{Scope, ScopeId};
 use crate::resource::{self, Input, On, Policy, Resource};
 use crate::waiting::FixReview;
-use crate::workspace::Workspace;
+use crate::workspace::{View, Workspace};
 
 pub mod fixes;
 pub mod launch;
@@ -75,6 +75,17 @@ pub struct Check {
     pub passed: Option<bool>,
 }
 
+fn repo_key<'a, 'p>(w: View<'a>, scope: &ScopeId, path: &'p str) -> &'p str
+where
+    'a: 'p,
+{
+    if scope.is_local() {
+        w.local_key(path)
+    } else {
+        w.path_key_in(scope, path)
+    }
+}
+
 impl Rounds {
     pub(crate) fn ready_fixes<'a>(
         &'a self,
@@ -83,7 +94,7 @@ impl Rounds {
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
         let w = Workspace::get(cx);
-        let want = w.path_key_in(scope, repo);
+        let want = repo_key(w, scope, repo);
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -99,7 +110,7 @@ impl Rounds {
                                 let subject = &state.started.as_ref()?.subject;
                                 if fix.merged
                                     || fix.discarded
-                                    || w.path_key_in(scope, &subject.repo) != want
+                                    || repo_key(w, scope, &subject.repo) != want
                                 {
                                     return None;
                                 }
@@ -142,7 +153,7 @@ impl Rounds {
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, usize, &'a str)> + 'a {
         let w = Workspace::get(cx);
-        let want = w.path_key_in(scope, repo);
+        let want = repo_key(w, scope, repo);
         self.tasks.iter().filter_map(move |(task, entry)| {
             let track = entry.track.as_ref()?;
             let mut count = 0usize;
@@ -155,7 +166,7 @@ impl Rounds {
                         .is_some_and(|(s, started)| {
                             s.askers.is_empty()
                                 && started.ask.is_none()
-                                && w.path_key_in(scope, &started.subject.repo) == want
+                                && repo_key(w, scope, &started.subject.repo) == want
                         })
                 });
                 let Some((round, id)) = found else {
@@ -656,38 +667,38 @@ mod scoping_tests {
         State::replay(&events)
     }
 
+    fn tracked_rounds(task: &str, states: Vec<(&str, State)>) -> Rounds {
+        let refs: Vec<(&str, &State)> = states.iter().map(|(r, s)| (*r, s)).collect();
+        let entry = Task {
+            rounds: states.iter().map(|(r, _)| (*r).into()).collect(),
+            counts: vec![],
+            threads: vec![],
+            fixes: vec![],
+            track: Some(track::track(&refs, &BTreeSet::new())),
+            trusted: true,
+            unread: None,
+            marked: false,
+            due: false,
+            fixing: BTreeMap::new(),
+        };
+        let records = states
+            .into_iter()
+            .map(|(r, s)| ((task.into(), r.into()), s))
+            .collect();
+        Rounds {
+            runs: vec![],
+            errors: vec![],
+            tasks: [(task.into(), entry)].into(),
+            records,
+        }
+    }
+
     #[gpui::test]
     fn owner_findings_keep_prior_open_rounds_and_skip_triage_and_debate_facts(
         cx: &mut gpui::TestAppContext,
     ) {
         let _dir = crate::boot(cx);
         let repo = "/wt/api";
-        let build = |task: &str, states: Vec<(&str, State)>| {
-            let refs: Vec<(&str, &State)> = states.iter().map(|(r, s)| (*r, s)).collect();
-            let entry = Task {
-                rounds: states.iter().map(|(r, _)| (*r).into()).collect(),
-                counts: vec![],
-                threads: vec![],
-                fixes: vec![],
-                track: Some(track::track(&refs, &BTreeSet::new())),
-                trusted: true,
-                unread: None,
-                marked: false,
-                due: false,
-                fixing: BTreeMap::new(),
-            };
-            let records = states
-                .into_iter()
-                .map(|(r, s)| ((task.into(), r.into()), s))
-                .collect();
-            Rounds {
-                runs: vec![],
-                errors: vec![],
-                tasks: [(task.into(), entry)].into(),
-                records,
-            }
-        };
-
         let done = Some(End::Done { gate: None });
         let r1 = round_state(repo, "review", Of::Branch, true, true, done.clone());
         for (label, end) in [
@@ -702,7 +713,7 @@ mod scoping_tests {
             ("omitted", done.clone()),
         ] {
             let r2 = round_state(repo, "review", Of::Branch, false, false, end);
-            let rounds = build("feat", vec![("r1", r1.clone()), ("r2", r2)]);
+            let rounds = tracked_rounds("feat", vec![("r1", r1.clone()), ("r2", r2)]);
             cx.read(|cx| {
                 let scope = Workspace::get(cx).scope_id();
                 let got: Vec<_> = rounds.owner_findings(scope, repo, cx).collect();
@@ -720,7 +731,7 @@ mod scoping_tests {
         };
         for (mode, of) in [("triage", issue), ("dialectic", question)] {
             let s = round_state(repo, mode, of, true, false, done.clone());
-            let rounds = build(mode, vec![("r1", s)]);
+            let rounds = tracked_rounds(mode, vec![("r1", s)]);
             cx.read(|cx| {
                 let scope = Workspace::get(cx).scope_id();
                 let got: Vec<_> = rounds.owner_findings(scope, repo, cx).collect();
@@ -728,6 +739,52 @@ mod scoping_tests {
                     got.is_empty(),
                     "{mode} neutral facts must not wait: {got:?}"
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn owner_findings_match_symlink_aliases_across_local_workspaces_and_remote_windows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::collections::HashMap;
+
+        let _dir = crate::boot(cx);
+        let (real, link) = ("/real/api", "/link/api");
+        let ws1 = ScopeId::local("ws1".into());
+        let ws2 = ScopeId::local("ws2".into());
+        let remote = Scope::remote("home".into(), "office".into(), || async {
+            Err(detached_core::error::Error::Other("offline".into()))
+        });
+        let remote_id = remote.id().clone();
+        cx.update(|cx| {
+            let list1 = crate::invalidate::RepoList {
+                repos: vec![detached_core::types::RepoInfo::at(real)],
+                aliases: HashMap::new(),
+            };
+            let list2 = crate::invalidate::RepoList {
+                repos: vec![detached_core::types::RepoInfo::at(link)],
+                aliases: HashMap::from([(link.to_owned(), real.to_owned())]),
+            };
+            crate::workspace::list(&ws1, list1, None, cx);
+            crate::workspace::list(&ws2, list2, None, cx);
+            Workspace::global(cx).update(cx, |w, cx| w.open_scope(remote, cx));
+        });
+        let done = Some(End::Done { gate: None });
+        for started_at in [link, real] {
+            let r1 = round_state(started_at, "review", Of::Branch, true, true, done.clone());
+            let rounds = tracked_rounds("feat", vec![("r1", r1)]);
+            cx.read(|cx| {
+                assert!(!Workspace::get(cx).scope_id().is_local());
+                for (scope, repo) in [(&ws1, real), (&ws2, link)] {
+                    let got: Vec<_> = rounds.owner_findings(scope, repo, cx).collect();
+                    assert_eq!(
+                        got,
+                        vec![("feat", "r1", 1, "f1-1")],
+                        "{started_at} -> {repo}"
+                    );
+                }
+                assert_eq!(repo_key(Workspace::get(cx), &remote_id, link), link);
             });
         }
     }

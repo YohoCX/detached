@@ -223,6 +223,17 @@ impl<'a> View<'a> {
         self.path_key_in(scope, main.unwrap_or(key))
     }
 
+    pub(crate) fn local_key<'p>(self, path: &'p str) -> &'p str
+    where
+        'a: 'p,
+    {
+        self.sources
+            .0
+            .iter()
+            .find_map(|(id, s)| id.is_local().then(|| s.aliases.get(path)).flatten())
+            .map_or(path, String::as_str)
+    }
+
     pub(crate) fn local_has(self, workspace: &str, repo: &str) -> bool {
         self.sources
             .0
