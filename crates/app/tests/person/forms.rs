@@ -444,3 +444,19 @@ everywhere!(
         me.finds_written("@tag = from-file");
     }
 );
+
+everywhere!(a_request_typed_a_moment_ago_asks_for_its_values, |place| {
+    let text = "form\nrun List the runs\nGET {{host}}/runs\n";
+    let me = &mut Person::at(place, |sb| seed(sb, text));
+    me.sizes(1400., 1400.);
+    opens(me);
+    me.press_by("Choose an environment to fill in 1 variable", "Environment");
+    me.press("dev");
+    me.sees("https://dev.test");
+    me.press("Edit");
+    me.key("secondary-a");
+    me.types("form\nrun List the runs\nGET {{host}}/{{team}}\n");
+    me.key("secondary-enter");
+    me.sees("Only this time");
+    me.sees_no("200 OK");
+});

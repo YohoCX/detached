@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use detached_core::error::{Error, Result};
 use detached_core::plugins::files::{ReadResult, RunResult, RunState};
-use gpui_kit::{AsyncApp, SharedString, WeakEntity};
+use gpui_kit::{AnyWindowHandle, AsyncApp, Bounds, Pixels, SharedString, WeakEntity};
 use kit::code::Mark;
 
 use super::{File, LATE, PluginFile, marks_of};
+use crate::files::form::missing_for;
 use crate::files::result::{MarkId, ResultPane};
 
 pub(super) struct Run {
@@ -19,6 +20,7 @@ pub(super) struct Run {
     pub environment: Option<String>,
     /// Of `text`, when it was read already.
     pub read: Option<Rc<ReadResult>>,
+    pub asks: Option<(Bounds<Pixels>, AnyWindowHandle)>,
 }
 
 impl Run {
@@ -33,6 +35,17 @@ impl Run {
         let marks = marks_of(&read);
         let line = self.line(&marks);
         let line = line.ok_or_else(|| Error::Other("There is nothing to run here".into()))?;
+        if let Some((by, window)) = self.asks {
+            let lacks = missing_for(&read, line);
+            if !lacks.is_empty() {
+                let _ = window.update(cx, |_, window, cx| {
+                    shown.update(cx, |p, cx| {
+                        p.ask(&read, &lacks, (by, Some(line)), window, cx)
+                    })
+                });
+                return Err(Error::Cancelled);
+            }
+        }
         let cards = &read.cards;
         let card = |line: u32| cards.iter().find(|card| card.line == line);
         for first in card(line).map_or(&[][..], |card| &card.first) {
