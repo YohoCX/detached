@@ -58,10 +58,14 @@ pub struct Opts<'a> {
     pub progress: Option<&'a (dyn Fn(&str) + Sync)>,
     /// Stderr silence that cancels a network call; 120 s when None.
     pub silence: Option<Duration>,
+    /// Time before stopping a read; 30 s when None.
+    pub read_limit: Option<Duration>,
     /// Time before requesting graceful shutdown of a write.
     pub write_limit: Option<Duration>,
     /// Gets each stdout line as it arrives instead of collecting stdout; `false` stops git.
     pub lines: Option<LineFn<'a>>,
+    /// Called every `TICK` while waiting for output.
+    pub tick: Option<&'a (dyn Fn() + Sync)>,
     /// A private index in place of the repo's.
     pub index: Option<&'a Path>,
     /// Written to git's stdin, which is closed after it.
@@ -240,7 +244,7 @@ fn once(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Resul
                 stderr.extend(b);
                 stderr.drain(..stderr.len().saturating_sub(MAX_STDERR));
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => opts.tick.iter().for_each(|tick| tick()),
             Err(RecvTimeoutError::Disconnected) if draining => break,
             // Both pipes closed: reap immediately before polling.
             Err(RecvTimeoutError::Disconnected) => {
@@ -282,8 +286,8 @@ fn once(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: &Opts) -> Resul
         }
         let error = match kind {
             _ if cancelled => Error::Cancelled,
-            Kind::Read if start.elapsed() > READ_LIMIT => {
-                Error::Other(format!("git {} timed out after 30 s", shown(args)))
+            Kind::Read if start.elapsed() > opts.read_limit.unwrap_or(READ_LIMIT) => {
+                Error::Other("Git did not finish in time".into())
             }
             Kind::Network if heard.elapsed() > silence => {
                 let (git, secs) = (shown(args), silence.as_secs());

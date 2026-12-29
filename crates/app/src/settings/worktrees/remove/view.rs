@@ -48,11 +48,15 @@ impl Removal {
         if let Place::Mission { name, .. } = &tree.place {
             return Owner::Mission(name.clone());
         }
+        let scope = tree.scope.id();
         let w = Workspace::get(cx);
-        let status = Repo::get(cx, &tree.path).and_then(Repo::status);
+        let status = Repo::get_in(cx, scope, &tree.path).and_then(Repo::status);
         let branch = status.and_then(|s| s.branch.as_deref());
-        let tasks = self.tasks.read(cx).value.as_ref();
-        let same = |a: &str, b: &str| w.path_key(a) == w.path_key(b);
+        let tasks = self
+            .tasks
+            .get(scope)
+            .and_then(|t| t.read(cx).value.as_ref());
+        let same = |a: &str, b: &str| w.path_key_in(scope, a) == w.path_key_in(scope, b);
         worktree_owner(&tree.path, branch, &[], tasks, same)
     }
 
@@ -95,6 +99,11 @@ impl Removal {
             button(("trees.force", at), "Remove…")
                 .bad()
                 .disabled(self.busy)
+                .grey(
+                    self.reading
+                        .is_some()
+                        .then_some("Still looking for changes"),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.sure(at, window, cx)))
         });
         let top = row()
@@ -151,7 +160,7 @@ impl Removal {
     fn list(&self, d: Div, cx: &mut Context<Self>) -> Div {
         let reading = self.reading.is_some();
         let leaves = self.out.as_ref().map(|out| {
-            let repo = Workspace::get(cx).name_of(&out.repo);
+            let repo = Workspace::get(cx).name_of_in(out.scope.id(), &out.repo);
             quiet(format!("{repo} leaves {}. Its branch stays.", out.name))
         });
         let looks = reading.then(|| {

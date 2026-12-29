@@ -288,10 +288,14 @@ fn visit_tree(
     by_path: &HashMap<&str, &FileChange>,
     entries: &mut Vec<FileEntry>,
 ) -> Result<()> {
+    let read = match std::fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if dir == repo => return Err(e.into()),
+        Err(_) => return Ok(()),
+    };
     let mut items = Vec::new();
     let mut has_gitignore = false;
-    for e in std::fs::read_dir(dir)? {
-        let e = e?;
+    for e in read.flatten() {
         if e.file_name() == ".gitignore" {
             has_gitignore = true;
         }
@@ -300,11 +304,11 @@ fn visit_tree(
     if has_gitignore {
         ignores.push(Gitignore::new(dir.join(".gitignore")).0);
     }
-    let result = visit_items(repo, items, dot, ignores, by_path, entries);
+    visit_items(repo, items, dot, ignores, by_path, entries);
     if has_gitignore {
         ignores.pop();
     }
-    result
+    Ok(())
 }
 
 fn visit_items(
@@ -314,14 +318,17 @@ fn visit_items(
     ignores: &mut Vec<Gitignore>,
     by_path: &HashMap<&str, &FileChange>,
     entries: &mut Vec<FileEntry>,
-) -> Result<()> {
+) {
     for e in items {
         let name = e.file_name();
         if name == ".git" {
             continue;
         }
         let path = e.path();
-        let is_dir = e.file_type()?.is_dir();
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
+        let is_dir = ft.is_dir();
         if is_dir && checkout(&path) {
             continue;
         }
@@ -342,7 +349,7 @@ fn visit_items(
                 lazy: ignored,
             });
             if !ignored {
-                visit_tree(repo, &path, dot, ignores, by_path, entries)?;
+                let _ = visit_tree(repo, &path, dot, ignores, by_path, entries);
             }
         } else if ignored {
             entries.push(FileEntry {
@@ -361,7 +368,6 @@ fn visit_items(
             });
         }
     }
-    Ok(())
 }
 
 /// One level beneath an ignored folder; descendants stay lazy.
@@ -378,14 +384,16 @@ pub fn children(repo: &Path, dir: &str) -> Result<Vec<FileEntry>> {
         }
     }
     let mut entries = vec![];
-    for e in std::fs::read_dir(folder)? {
-        let e = e?;
+    for e in std::fs::read_dir(folder)?.flatten() {
         let name = e.file_name();
         if name == ".git" {
             continue;
         }
         let path = format!("{dir}/{}", name.to_string_lossy());
-        let lazy = e.file_type()?.is_dir();
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
+        let lazy = ft.is_dir();
         if lazy && checkout(&e.path()) {
             continue;
         }
@@ -574,5 +582,42 @@ mod tests {
                 .all(|e| e.change.is_none())
         );
         assert!(paths(&env, &work, Some("-x")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_subdirectory_does_not_abort_the_tree() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        sb.commit(&work, "ok.txt", "ok\n", "ok");
+        let locked = work.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("secret.txt"), "x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore_sub = Restore(locked.clone());
+
+        let env = sb.state.env();
+        let entries = tree(&env, &work, None).unwrap();
+        assert!(entries.iter().any(|e| e.path == "ok.txt"));
+        assert!(entries.iter().any(|e| e.path == "locked/"));
+        assert!(!entries.iter().any(|e| e.path == "locked/secret.txt"));
+        assert!(children(&work, "locked").is_err());
+
+        let unreadable_root = sb.path("unreadable");
+        std::fs::create_dir(&unreadable_root).unwrap();
+        std::fs::set_permissions(&unreadable_root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore_root = Restore(unreadable_root.clone());
+        assert!(tree_with_changes(&env, &unreadable_root, None, Some(&[])).is_err());
     }
 }

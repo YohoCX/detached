@@ -31,7 +31,7 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 
 ## Public API
 - `runner::run(env, repo, args, Kind, Opts)` / `out`: the one spawn point. `Kind::{Read, Network,
-  Write}`; `Opts`: `cred`, `cancel`, `progress`, `silence`, `lines`, `index`, `input`.
+  Write}`; `Opts`: `cred`, `cancel`, `progress`, `silence`, `lines`, `tick`, `read_limit`, `index`, `input`.
 - `Output::ok()` turns a non-zero exit into `Error::Git { code, stderr }`; `error_summary(stderr)`
   is the one line the app shows, paths and URLs shortened.
 - `git::arg` refuses an empty or `-`-leading name; `locked(state, repo, f)` runs `f` under the
@@ -71,7 +71,7 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
    `GIT_OPTIONAL_LOCKS=0`; Network puts `--progress` after `fetch`/`push`. Own process group.
 4. Two threads read stdout and stderr to EOF; every 50 ms the loop hands stderr lines (split on
    `\r` and `\n`) to `progress` and stdout lines to `lines`, whose `false` kills the group.
-5. Limits: Read 30 s in all, Network 120 s of stderr silence; both stop on cancel. Write 300 s.
+5. Limits: Read 30 s (or `read_limit`), Network 120 s of stderr silence; both stop on cancel. Write 300 s.
 6. A stopped Network call gets SIGTERM to its group, SIGKILL after 5 s, so git removes its lock
    files (`runner.rs:233`); a stopped Read gets SIGKILL.
 7. Once git exits the loop reads at most `DRAIN` (1 s) more and returns; a hook's background job
@@ -95,8 +95,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
   lock remains held until the writer and its known descendants exit. A stopped write reports an
   uncertain outcome and is not retried. Windows has no way to ask, so 5 s later the write is ended by
   force, which may leave `index.lock`; the message says so.
-- Read's 30 s covers a whole streamed `log` and `cat-file --filters`, which may download LFS
-  objects for a diff side or image.
+- Read's 30 s covers `cat-file --filters`, which may download LFS objects for a diff side or image;
+  streamed `log` sets no time cap (it cancels) and flushes batches every 200 ms and on errors.
 - A `lines` callback that stops git yields `Output { code: 0 }` with empty stdout, not an error.
 - `locked` keys on the path as passed, not canonicalized; the sync lock is canonical.
 - Hooks inherit git's env, so the token goes only to Network calls, and to switch, merge and
@@ -114,8 +114,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `default_base` tries `origin/HEAD`, then `dev`, `main`, `master` on origin, then local.
 - `save_text` serializes saves process-wide; a checked save compares the disk text's SHA-256 with
   the base and keeps CRLF and the final newline; mixed endings and an emptied text stay as given.
-- `log`: 7 to 40 hex characters filter by hash prefix only; text or author filters drop the
-  graph; 100 000 rows truncate.
+- `log`: 7 to 40 hex characters filter by hash prefix before the 100 000-row cap; text or author
+  filters drop the graph.
 - Discovery stops at a `.git`, skips dot folders and `node_modules`; the first folder wins a repo.
 - `branches::delete_remote` is `git push <remote> --delete <name>` with a lease on what the last fetch saw;
   without `force` it names the commits that only that branch holds.
