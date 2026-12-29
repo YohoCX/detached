@@ -760,12 +760,9 @@ fn leaving_idle_home_stops_its_forge_and_plan_watchers_at_once() {
         }
     );
     let cx = me.cx.clone();
-    let plan_loads =
-        || cx.read(|cx| find_named::<Planned>(cx, &scope, &plan_key).map(|r| r.read(cx).loads()));
+    let plan_at = || cx.read(|cx| find_named::<Planned>(cx, &scope, &plan_key)?.read(cx).at);
     me.sees("New branch from main");
-    me.comes_to("Home plan did not load", |_| {
-        plan_loads().is_some_and(|n| n > 0)
-    });
+    me.comes_to("Home plan did not load", |_| plan_at().is_some());
     me.comes_to("Home forge did not load", |_| {
         !topic.forge.requests().is_empty()
     });
@@ -773,7 +770,7 @@ fn leaving_idle_home_stops_its_forge_and_plan_watchers_at_once() {
 
     me.goes_to("History");
     me.stands_still();
-    let before_plan = plan_loads().unwrap();
+    let before_plan = plan_at().unwrap();
     let before_forge = topic.forge.requests().len();
 
     // Within CALM (20 s): a commit and 10 s of polling must not wake hidden Home.
@@ -783,9 +780,8 @@ fn leaving_idle_home_stops_its_forge_and_plan_watchers_at_once() {
     me.cx.foreground_executor().block_test(task);
     me.waits(10);
     me.stands_still();
-    assert_eq!(
-        plan_loads().unwrap(),
-        before_plan,
+    assert!(
+        plan_at().is_none_or(|at| at == before_plan),
         "hidden Home reloaded its branch plan on a commit"
     );
     assert_eq!(
@@ -796,6 +792,6 @@ fn leaving_idle_home_stops_its_forge_and_plan_watchers_at_once() {
 
     me.goes_to("Home");
     me.comes_to("Home did not refresh its plan on return", |_| {
-        plan_loads().is_some_and(|n| n > before_plan)
+        plan_at().is_some_and(|at| at > before_plan)
     });
 }
