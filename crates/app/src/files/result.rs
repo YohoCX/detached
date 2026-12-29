@@ -105,7 +105,7 @@ pub(super) fn forget_file(scope: &ScopeId, path: &str, cx: &mut App) {
 }
 
 /// Drops all cached run results belonging to `scope`.
-pub(crate) fn forget_workspace(scope: &ScopeId, cx: &mut App) {
+pub(super) fn forget_workspace(scope: &ScopeId, cx: &mut App) {
     cx.default_global::<Results>()
         .0
         .retain(|(s, _, _), _| s != scope);

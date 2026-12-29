@@ -68,7 +68,7 @@ pub fn forget(id: &str, window: &mut Window, cx: &mut App) {
     for tab in tabs {
         super::remove_doc(tab, window, cx);
     }
-    crate::files::forget_results(&ScopeId::local(id.into()), cx);
+    super::forgotten(&ScopeId::local(id.into()), cx);
     ui_state::forget_archived_tabs(id, cx);
 }
 
