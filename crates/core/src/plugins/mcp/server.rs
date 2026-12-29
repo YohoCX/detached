@@ -20,7 +20,7 @@ type Waiters = Arc<Mutex<HashMap<u64, mpsc::Sender<Incoming>>>>;
 pub(in crate::plugins) struct Server {
     proc: Proc,
     redact: Vec<String>,
-    outbox: Arc<Outbox>,
+    pub(in crate::plugins) outbox: Arc<Outbox>,
     pending: Waiters,
     asks: Arc<Asks>,
     turn: Mutex<()>,
@@ -135,7 +135,7 @@ impl Server {
         self.proc.stderr_after_exit()
     }
 
-    pub(super) fn alive(&self) -> bool {
+    pub(in crate::plugins) fn alive(&self) -> bool {
         !self.dead.load(Ordering::SeqCst) && self.proc.running()
     }
 
@@ -205,7 +205,10 @@ impl Server {
             }
             Ok(Ok(Err(e))) => return Err(self.exit_error(&e.to_string())),
             Ok(Err(broken)) => broken,
-            Err(e) => return Err(self.exit_error(&format!("Failed to write to MCP server: {e}"))),
+            Err(e) => {
+                self.stop();
+                return Err(self.exit_error(&format!("Failed to write to MCP server: {e}")));
+            }
         };
         Err(match broken {
             Broken::Stopped if cancelled() => Error::Cancelled,

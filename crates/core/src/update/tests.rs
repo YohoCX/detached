@@ -1,4 +1,7 @@
 use std::cell::RefCell;
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
+use std::time::Instant;
 
 use super::testutil::{Server, keys};
 use super::*;
@@ -355,4 +358,151 @@ fn a_download_left_behind_is_cleared_and_a_fresh_one_stays() {
         [&old, &fresh, &other].map(|p| p.exists()),
         [false, true, true]
     );
+}
+
+#[test]
+fn cancelling_a_stalled_download_returns_without_waiting_for_the_server() {
+    let (key, sign) = keys();
+    let dir = tempfile::tempdir().unwrap();
+    let limit = crate::testutil::scaled(Duration::from_secs(2));
+
+    // Stalled before headers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let _ = accepted_tx.send(());
+            let _ = release_rx.recv();
+            drop(stream);
+        }
+    });
+    let release = Release {
+        version: Version::new(9, 9, 9),
+        url: format!("http://{addr}/package"),
+        signature: sign(b"package"),
+    };
+    let cancel = Cancel::default();
+    let started = Instant::now();
+    let res = thread::scope(|s| {
+        let h = s.spawn(|| download(&release, &key, dir.path(), &cancel, &|_| {}));
+        accepted_rx.recv_timeout(limit).unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        h.join().unwrap()
+    });
+    assert!(matches!(res, Err(Error::Cancelled)), "{res:?}");
+    assert!(started.elapsed() < limit);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    drop(release_tx);
+
+    // Stalled mid-body.
+    let package = vec![7u8; 64 << 10];
+    let server = Server::start(&sign, "9.9.9", &package, &sign(&package));
+    let (body_started, body_release) = server.hold_path_notified("/package");
+    let release = check(&server.base, "0.3.0", &key).unwrap().unwrap();
+    let cancel = Cancel::default();
+    let started = Instant::now();
+    let res = thread::scope(|s| {
+        let h = s.spawn(|| download(&release, &key, dir.path(), &cancel, &|_| {}));
+        body_started.recv_timeout(limit).unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        h.join().unwrap()
+    });
+    assert!(matches!(res, Err(Error::Cancelled)), "{res:?}");
+    assert!(started.elapsed() < limit);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    drop(body_release);
+}
+
+#[test]
+fn streaming_calls_bound_headers_and_reads_without_a_global_limit() {
+    let io = crate::testutil::scaled(Duration::from_millis(300));
+    let gap = io / 4;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let (stall_tx, stall_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (_hold_tx, hold_rx) = mpsc::channel::<()>();
+        for mut stream in listener.incoming().flatten() {
+            let mut req = String::new();
+            let mut reader = BufReader::new(&stream);
+            if reader.read_line(&mut req).is_err() {
+                continue;
+            }
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            let path = req.split_whitespace().nth(1).unwrap_or("");
+            match path {
+                "/silent" => {
+                    let _ = stop_rx.recv();
+                    break;
+                }
+                "/stall" => {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhi");
+                    let _ = stream.flush();
+                    let _ = stall_rx.recv();
+                }
+                "/slow" => {
+                    let chunks = 7usize;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        chunks * 4
+                    );
+                    if stream.write_all(head.as_bytes()).is_err() {
+                        continue;
+                    }
+                    for i in 0..chunks {
+                        if i > 0 {
+                            let _ = hold_rx.recv_timeout(gap);
+                        }
+                        if stream.write_all(b"abcd").is_err() || stream.flush().is_err() {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // Without a global limit, a steady stream longer than `io` completes; with one, it times out.
+    let slow_url = format!("http://{addr}/slow");
+    let mut body = Vec::new();
+    call_with(&slow_url, None, io)
+        .unwrap()
+        .body_mut()
+        .as_reader()
+        .read_to_end(&mut body)
+        .unwrap();
+    assert_eq!(body.len(), 28);
+    let mut capped = Vec::new();
+    let global_res = call_with(&slow_url, Some(io), io).and_then(|mut r| {
+        r.body_mut()
+            .as_reader()
+            .read_to_end(&mut capped)
+            .map_err(|e| fail(&slow_url, &e))
+    });
+    assert!(global_res.is_err());
+
+    // A stalled body still trips the per-read timeout without a global limit.
+    let mut partial = Vec::new();
+    let mut stalled = call_with(&format!("http://{addr}/stall"), None, io).unwrap();
+    assert!(
+        stalled
+            .body_mut()
+            .as_reader()
+            .read_to_end(&mut partial)
+            .is_err()
+    );
+    drop(stall_tx);
+
+    // Silent headers still trip the response timeout without a global limit.
+    assert!(call_with(&format!("http://{addr}/silent"), None, io).is_err());
+    drop(stop_tx);
 }

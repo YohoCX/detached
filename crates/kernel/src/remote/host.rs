@@ -529,7 +529,7 @@ async fn feed(
                 let current = capture(Some(&last))?;
                 let patch = current.patch(&last, mail);
                 if patch.is_empty() {
-                    if !pending.borrow().is_empty() {
+                    if !pending.borrow().is_empty() || cx.background_executor().now() >= pulse_at {
                         return Ok(Body::Pulse);
                     }
                     continue;
