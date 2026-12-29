@@ -130,6 +130,7 @@ impl Pipelines {
         if self.note.take().is_some() {
             cx.notify();
         }
+        let since = crate::window::Since::now(window, cx);
         self.asking = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut outcome = None;
             for repo in candidates {
@@ -167,7 +168,9 @@ impl Pipelines {
                     }
                     Ok(Some(form)) => {
                         this.note = None;
-                        this.mount_run_form(repo, form, window, cx);
+                        if since.here(window, cx) {
+                            this.mount_run_form(repo, form, window, cx);
+                        }
                     }
                     Err(e) => {
                         let error = e.to_string();

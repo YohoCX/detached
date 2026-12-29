@@ -1146,3 +1146,32 @@ fn a_commit_issue_chip_recovers_after_a_lost_line_without_spinning() {
     me.has_the_line_again();
     me.sees("DET-101 In Progress");
 }
+
+#[test]
+fn a_late_board_transition_menu_does_not_pop_after_leaving_issues() {
+    let (me, tracker) = &mut issues(Place::Here, |seed| {
+        seed.boards[0].columns[1].status_ids = vec!["3".into(), "4".into()];
+    });
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.comes_to("DET-102 is not marked", |look| {
+        look.called("DET-102")
+            .into_iter()
+            .next()
+            .is_some_and(|card| card.selected() == Some(true))
+    });
+    tracker.holds(Some("/transitions"));
+    me.key("shift-right");
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    tracker.holds(None);
+    me.sees("DET-102 was not moved: its board was left too early");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("Move DET-102 to In Progress"),
+        0,
+        "late board transition menu popped over Home{}",
+        look.describe()
+    );
+}

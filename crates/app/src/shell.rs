@@ -109,6 +109,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             Activity::global(cx).update(cx, |a, cx| a.window_closed(id, cx));
             popups::alerts::left(cx);
             pages::window_closed(id, cx);
+            window::window_closed(id, cx);
             if workspace::windows(cx).is_empty() {
                 // Without a window all goes on as with one on screen.
                 invalidate::set_visible(cx, true);

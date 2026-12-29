@@ -132,4 +132,155 @@ mod tests {
         assert_eq!(at.y, top_right.bottom() + gap);
         assert!(at.x >= margin && at.x + card.width <= small.width - margin);
     }
+
+    #[gpui_kit::test]
+    fn waiting_veil_takes_escape_and_backward_skip_to_first_step_clears_history(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{
+            AnyView, Context, IntoElement, MouseButton, ParentElement, Render, Styled,
+            VisualTestContext, div,
+        };
+        use kit::basis::anchor;
+        use kit::controls::button;
+        use kit::tokens::height;
+
+        struct Stage {
+            layer: AnyView,
+            show_middle: bool,
+            hits: Rc<Cell<usize>>,
+        }
+
+        impl Render for Stage {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let hits = self.hits.clone();
+                let slot =
+                    |id: &'static str| div().relative().w_full().h(height::bar()).child(anchor(id));
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .relative()
+                    .child(
+                        button("under", "Under").on_click(move |_, _, _| hits.set(hits.get() + 1)),
+                    )
+                    .child(slot("step.zero"))
+                    .children(self.show_middle.then(|| slot("step.one")))
+                    .child(slot("step.two"))
+                    .child(self.layer.clone())
+            }
+        }
+
+        fn noop(_: &mut Window, _: &mut App) {}
+        let step = |target, title| Step {
+            target,
+            title,
+            body: "body",
+            key: None,
+            prepare: noop,
+        };
+
+        let sb = detached_core::git::testutil::Sandbox::new();
+        cx.update(|cx| {
+            kit::init(cx);
+            kernel::init(sb.state.clone(), cx);
+            overlay::init(cx);
+        });
+        let hits = Rc::new(Cell::new(0));
+        let stage_hits = hits.clone();
+        let handle = cx.add_window(|window, cx| {
+            kernel::workspace::attach(window.window_handle().window_id(), cx);
+            let layer = overlay::layer(window, cx);
+            Stage {
+                layer,
+                show_middle: true,
+                hits: stage_hits,
+            }
+        });
+        let Ok(view) = handle.root(cx) else {
+            panic!("missing Stage root");
+        };
+        let mut w = VisualTestContext::from_window(handle.into(), cx);
+        let under = w.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("under").bounds().center()
+        });
+
+        w.update(|window, cx| {
+            overlay::start(
+                "wait-test",
+                vec![step("missing.anchor", "Missing")],
+                window,
+                cx,
+            );
+        });
+        w.run_until_parked();
+        w.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(runs(window, cx));
+            assert!(window.try_find("tour.overlay").is_some());
+            assert!(window.try_find("tour.card").is_none());
+            window.pointer_move(under, None, cx);
+            window.pointer_down(under, MouseButton::Left, cx);
+            window.pointer_up(under, MouseButton::Left, cx);
+            assert_eq!(hits.get(), 0);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!runs(window, cx));
+        });
+
+        let steps = vec![
+            step("step.zero", "Zero"),
+            step("step.one", "One"),
+            step("step.two", "Two"),
+        ];
+        w.update(|window, cx| overlay::start("back-test", steps, window, cx));
+        w.run_until_parked();
+        w.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("tour.title").label(), Some("Zero"));
+            window.press("right", cx);
+        });
+        w.run_until_parked();
+        w.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("tour.title").label(), Some("One"));
+            window.press("right", cx);
+        });
+        w.run_until_parked();
+        w.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("tour.title").label(), Some("Two"));
+        });
+        w.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.show_middle = false;
+                cx.notify();
+            });
+        });
+        w.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("left", cx);
+        });
+        w.run_until_parked();
+        w.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("tour.card").is_none());
+        });
+        for _ in 0..25 {
+            w.executor().advance_clock(Duration::from_millis(50));
+            w.run_until_parked();
+        }
+        w.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("tour.title").label(), Some("Zero"));
+            assert_eq!(window.find("tour.back").disabled(), Some(true));
+        });
+        cx.update(kernel::end);
+    }
 }

@@ -57,7 +57,7 @@ pub struct DiffView {
     /// The next text that lands puts the cursor on its first change.
     reveal: bool,
     /// The dock viewer that requested keyboard focus when this diff is ready.
-    pub(super) focus_viewer: Option<EntityId>,
+    pub(super) focus_viewer: Option<(EntityId, crate::window::Since)>,
     hovered: Option<Line>,
     /// Made on the first render, since `on_add` needs the window.
     _numbers: Option<Subscription>,
@@ -453,8 +453,9 @@ impl DiffView {
         }
         let ready = self.patch.read(cx).of.is_some();
         if (ready && (self.is_diff(cx) || self.conflicted(cx).is_some()))
-            && let Some(viewer) = self.focus_viewer.take()
-            && crate::dock::can_focus_doc_view(viewer, cx)
+            && let Some((viewer, since)) = self.focus_viewer.take()
+            && since.quiet(window, cx)
+            && crate::dock::can_focus_doc_view(viewer, window, cx)
         {
             self.focus_body(window, cx);
         }

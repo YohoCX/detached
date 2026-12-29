@@ -38,7 +38,9 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, DocKind, enter_session, has_terminals, hide_terminal, show_terminal};
+use crate::dock::{
+    self, DocKind, add_terminal, enter_session, has_terminals, hide_terminal, show_terminal,
+};
 use crate::remote;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId};
 use kernel::doc::Doc;
@@ -86,10 +88,17 @@ fn document_id(session: &Entity<Session>, cx: &App) -> u64 {
         .unwrap_or_else(|| session.entity_id().as_u64())
 }
 
-fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mut App) {
+fn tab_doc(session: &Entity<Session>, cwd: String, cx: &App) -> Doc {
     let shell = (session.read(cx).host_target()).map(|(_, pty)| pty.clone());
-    let doc = Doc::terminal(document_id(session, cx), cwd).hosted_by(shell);
-    dock::open_doc(doc, true, window, cx);
+    Doc::terminal(document_id(session, cx), cwd).hosted_by(shell)
+}
+
+fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mut App) {
+    dock::open_doc(tab_doc(session, cwd, cx), true, window, cx);
+}
+
+fn add_tab(session: &Entity<Session>, cwd: String, cx: &mut App) {
+    add_terminal(tab_doc(session, cwd, cx), cx);
 }
 
 fn docked_session(id: u64, cx: &App) -> Option<&Entity<Session>> {

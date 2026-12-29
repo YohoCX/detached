@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use kit::markdown::Markdown;
 
 use crate::actions::{self, Registration};
-use crate::dock::{DocKind, doc_visible, open_views};
+use crate::dock::{DocKind, doc_visible, focus_blocked, open_views};
 use crate::terminal;
 use crate::util::Chosen;
 
@@ -460,6 +460,7 @@ impl View {
     fn attach(
         &mut self,
         session: Entity<terminal::Session>,
+        since: crate::window::Since,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -467,7 +468,7 @@ impl View {
             return self.tui_ended(cx);
         }
         session.update(cx, |s, cx| s.set_visible(self.visible, cx));
-        if self.shown(cx) {
+        if self.shown(cx) && !focus_blocked(cx) && since.quiet(window, cx) {
             window.focus(&session.read(cx).focus.clone(), cx);
         }
         self.terminal_sub = Some(cx.observe(&session, |v, session, cx| {
@@ -491,6 +492,7 @@ impl View {
         let Some((plugin, _)) = &self.current else {
             return;
         };
+        let since = crate::window::Since::now(window, cx);
         let tab = self.target(plugin);
         self.launch += 1;
         let launch = self.launch;
@@ -513,7 +515,7 @@ impl View {
                     match result {
                         Ok(started) => {
                             let session = terminal::plugin(started, cx);
-                            v.attach(session, window, cx);
+                            v.attach(session, since, window, cx);
                         }
                         Err(error) => v.launch_failed(error, cx),
                     }
@@ -548,7 +550,7 @@ impl View {
                 });
                 match result {
                     Ok(session) => {
-                        v.attach(session, window, cx);
+                        v.attach(session, since, window, cx);
                         true
                     }
                     Err(error) => {
