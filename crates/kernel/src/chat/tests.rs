@@ -343,3 +343,95 @@ fn chat_deltas_do_not_wake_chats_global_while_summary_changes_do(cx: &mut TestAp
     assert!(ui_wakes.get() > ui);
     assert!(host_wakes.get() > host);
 }
+
+#[gpui::test]
+fn the_agent_picked_for_the_next_turn_sets_what_one_can_do(cx: &mut TestAppContext) {
+    use detached_core::adapters::{self, CLAUDE, CODEX};
+    use detached_core::backend::Config;
+
+    use crate::calls::{ChatAction, Scope, WriteOutcome};
+
+    let dir = crate::boot(cx);
+    let repo = dir.path().display().to_string();
+    cx.executor().allow_parking();
+    let command = |name: &str| SlashCommand {
+        name: name.into(),
+        description: String::new(),
+        hint: String::new(),
+    };
+    cx.read(|cx| {
+        let core = crate::core(cx);
+        let cli = [CLAUDE.id, CODEX.id].map(|id| (id.into(), format!("/nowhere/{id}")));
+        let config = adapters::Config {
+            cli: cli.into(),
+            claude: true,
+            codex: true,
+            codex_acp: true,
+            ..adapters::Config::default()
+        };
+        core.set_block(adapters::BLOCK, config).unwrap();
+        Preset::save(core, |p| {
+            let codex = p.choices(CODEX.id);
+            codex.commands = Some(vec![command("compact")]);
+            codex.models = vec![Model {
+                value: "gpt-5.5".into(),
+                ..Model::default()
+            }];
+        })
+        .unwrap();
+    });
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| {
+        let known = Preset::read(crate::settings::Settings::get(cx)).providers;
+        provider_config(cx).shows(&CODEX) && known.contains_key(CODEX.id)
+    });
+
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), repo.clone(), 0, vec![], cx));
+    let session = cx.update(|cx| Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx));
+    session.update(cx, |s, _| {
+        (s.state, s.id) = (Run::Idle, Some("s1".into()));
+        (s.version, s.images) = (Some("2.1.0".into()), false);
+        s.commands = Some(vec![command("review")]);
+        s.config = vec![Config {
+            id: "model".into(),
+            value: "opus".into(),
+            values: vec!["opus".into()],
+        }];
+    });
+    chat.update(cx, |c, cx| c.attach_worker(session, cx));
+    let id = chat.read_with(cx, |c, _| c.id().to_owned());
+    let shows = |cx: &mut TestAppContext, receipt: &str| {
+        let image = Part::Image {
+            mime: "image/png".into(),
+            data: vec![1, 2, 3],
+        };
+        let action = ChatAction::Prompt {
+            receipt: receipt.into(),
+            prompt: Prompt {
+                text: "look".into(),
+                parts: vec![image],
+                ..Prompt::default()
+            },
+            waits: false,
+        };
+        let sent = cx.update(|cx| Scope::local("ws".into()).chat_action(cx, id.clone(), action));
+        cx.foreground_executor().block_test(sent)
+    };
+    let refused = shows(cx, "r0");
+    assert!(matches!(refused, WriteOutcome::Refused(e) if e.to_string().contains("no images")));
+
+    chat.update(cx, |c, cx| {
+        assert!(c.go_on_with(&CODEX, cx));
+        c.set(Setting::Model("gpt-5.5".into()), cx).unwrap();
+    });
+    let commands = chat.read_with(cx, |c, cx| c.commands(cx)).unwrap();
+    assert_eq!(commands, [command("compact")]);
+    let saved = chat.read_with(cx, |c, cx| c.save_defaults(cx));
+    cx.foreground_executor().block_test(saved).unwrap();
+    let preset = cx.read(|cx| Preset::read(&crate::core(cx).get_settings()));
+    assert_eq!(preset.provider, CODEX.id);
+    let model = &preset.providers[CODEX.id].model;
+    assert_eq!(model.as_deref(), Some("gpt-5.5"));
+    let sent = shows(cx, "r1");
+    assert!(matches!(sent, WriteOutcome::Confirmed(())), "{sent:?}");
+}

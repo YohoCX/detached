@@ -60,16 +60,21 @@ impl Page {
 
     fn edit(&mut self, edit: SettingsEdit, cx: &mut Context<Self>) {
         let done = self.scope.edit_settings(cx, edit);
-        self.busy = true;
+        (self.busy, self.error) = (true, None);
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
-            this.update(cx, |this, cx| {
+            _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.error = result.err().map(|e| e.to_string());
                 this.data.refresh(cx);
                 cx.notify();
-            })
-            .ok();
+            });
+            if let Err(e) = result {
+                crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                    this.error = Some(why.to_owned());
+                    cx.notify();
+                    crate::window::in_sight(cx.entity_id(), cx)
+                });
+            }
         })
         .detach();
         cx.notify();

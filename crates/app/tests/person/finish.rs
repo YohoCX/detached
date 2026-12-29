@@ -117,6 +117,24 @@ everywhere!(what_was_typed_outlives_an_agent_that_finishes, |place| {
     me.finds_written("Wait longer. ");
 });
 
+everywhere!(a_finish_that_goes_on_is_not_cut_off, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        fs::write(topic.trees[0].join("notes.md"), "Two services retry.\n").unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("1 file not committed");
+    me.press_and_at_once("Finish", &["escape"]);
+    me.sees("Finished: Retry payments");
+    me.sees_no("This is still left:");
+    me.press("History");
+    me.sees("Retry payments");
+});
+
 everywhere!(finish_says_what_is_left_and_keeps_it, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {

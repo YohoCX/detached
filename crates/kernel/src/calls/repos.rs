@@ -298,7 +298,17 @@ pub(super) fn edit_branch(
         BranchEdit::Create { name, start, .. } => Some((name.clone(), start.clone())),
         _ => None,
     };
-    let done = if let BranchEdit::DeleteRemote { remote, name, asks } = edit {
+    let done = if let BranchEdit::Checkout(target) = edit {
+        Activity::global(cx).update(cx, |activity, cx| {
+            activity.run_op_in(
+                scope.clone(),
+                &repo,
+                "Checkout",
+                move |core, _, _| api::checkout(core, &path, &target).map(BranchResult::CheckedOut),
+                cx,
+            )
+        })
+    } else if let BranchEdit::DeleteRemote { remote, name, asks } = edit {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.run_op_in(
                 scope.clone(),
@@ -314,9 +324,6 @@ pub(super) fn edit_branch(
     } else {
         let core = crate::core(cx).clone();
         blocking::run(cx, move || match edit {
-            BranchEdit::Checkout(target) => {
-                api::checkout(&core, &path, &target).map(BranchResult::CheckedOut)
-            }
             BranchEdit::Create {
                 name,
                 start,
@@ -335,7 +342,7 @@ pub(super) fn edit_branch(
                 api::set_upstream(&core, &path, &branch, upstream.as_deref())
                     .map(|()| BranchResult::Done)
             }
-            BranchEdit::DeleteRemote { .. } => unreachable!(),
+            BranchEdit::Checkout(_) | BranchEdit::DeleteRemote { .. } => unreachable!(),
         })
     };
     crate::spawn_or(

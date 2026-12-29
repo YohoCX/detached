@@ -7,7 +7,7 @@ use detached_core::processes::{self, Agents, Definition, gate};
 use detached_core::sessions::{self, tasks::State};
 use detached_core::store::{self, RepoStore, Scope};
 use detached_forge_fake::{Kind, Status};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common;
 use crate::common::mission::{Topic, topic};
@@ -494,4 +494,33 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
     me.sees("check.toml, line 1: invalid type");
     me.press("Repository's check");
     me.sees("Unavailable");
+});
+
+everywhere!(a_message_to_a_worker_names_the_worker, |place| {
+    let mut api = Default::default();
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        api = topic.trees[0].clone();
+    });
+    me.goes_to("Retry payments");
+    me.sees("What should we work on");
+    let act = |action: &str, args| {
+        let act = json!({"action": action, "args": args}).to_string();
+        format!("act {}", act.replace(';', "\\u003b"))
+    };
+    let brief = "Index the files\nfake: wait gate; say Indexed";
+    let work = act("work", json!({"repo": api, "brief": brief}));
+    me.says(&format!("Share it out\nfake: {work}; say Shared"));
+    me.hears("Shared");
+    me.sees("1 at work");
+    let file = me.sb.state.data_dir.join("messages.json");
+    let worker = me.until("the worker is not written down", |_| {
+        let saved: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+        saved["dispatches"].as_object()?.keys().next().cloned()
+    });
+    let send = act("send", json!({"to": worker, "text": "Check edge cases"}));
+    me.says(&format!("Nudge it\nfake: {send}; say Nudged"));
+    me.hears("Nudged");
+    me.sees("To Worker · Index the files: Check edge cases");
 });

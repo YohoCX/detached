@@ -150,6 +150,11 @@ impl Forge {
         lock(&self.state).delay = ms;
     }
 
+    /// Answers changes with 502 and does not make them, while `on`.
+    pub fn breaks(&self, on: bool) {
+        lock(&self.state).broken = on;
+    }
+
     /// When true, GitLab `/trace` ignores `Range` headers and replies 200 with the full log.
     pub fn set_ignore_range(&self, ignore: bool) {
         lock(&self.state).ignore_range = ignore;
@@ -228,6 +233,7 @@ pub(crate) struct State {
     pub requests: Vec<Request>,
     pub writes: Vec<Write>,
     pub delay: u64,
+    broken: bool,
     /// The last id given to a new pipeline, job or review.
     pub next: u64,
     /// By project index and MR number.
@@ -369,6 +375,9 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         .as_str()
         .is_some_and(|q| q.starts_with("query"));
     if req.method != "GET" && !query {
+        if s.broken {
+            return Reply::json(502, json!({ "message": "Bad gateway" }));
+        }
         let (method, body) = (req.method.clone(), req.body.clone());
         s.writes.push(Write { method, path, body });
     }

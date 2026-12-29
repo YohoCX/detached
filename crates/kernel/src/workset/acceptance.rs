@@ -329,11 +329,13 @@ pub(crate) fn start(
                     }
                     if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
                         invalidate::status_in(cx, &scope, &row.repo).detach();
-                        if let Some(target) =
-                            row.target_checkout().filter(|p| *p != row.repo.as_str())
-                        {
+                        let target = row.target_checkout().filter(|p| *p != row.repo.as_str());
+                        if let Some(target) = target {
                             invalidate::status_in(cx, &scope, target).detach();
                         }
+                    }
+                    if let Outcome::Published(Ok(mr)) = outcome {
+                        crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
                     }
                     if matches!(outcome, Outcome::Published(_)) {
                         invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());

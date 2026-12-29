@@ -137,7 +137,8 @@ impl DocsApp {
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let workspace = Workspace::get(cx);
-        let scope = workspace.scope().id().clone();
+        let route = workspace.scope().clone();
+        let scope = route.id().clone();
         if self.scope.as_ref() != Some(&scope) && !self.fixed {
             self.repo_scope = RepoScope::Follow;
         }
@@ -145,7 +146,7 @@ impl DocsApp {
         if self.scope.as_ref() != Some(&scope) || self.repo != repo {
             self.docs = repo
                 .as_ref()
-                .map(|r| Interest::view(kernel::docs::get(cx, r), cx));
+                .map(|r| Interest::view(kernel::docs::get(cx, route.clone(), r), cx));
             (self.scope, self.repo, self.open) = (Some(scope), repo, HashSet::new());
         }
     }

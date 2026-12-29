@@ -34,7 +34,7 @@ mod waiting;
 pub(crate) mod who;
 pub(crate) mod window;
 
-use gpui_kit::{App, AsyncWindowContext, Context, Global, Task, WeakEntity, Window};
+use gpui_kit::{App, AsyncApp, AsyncWindowContext, Context, Global, Task, WeakEntity, Window};
 
 /// Registers what each feature adds to the window, before it opens. A zone lists its apps in
 /// this order.
@@ -98,9 +98,29 @@ pub(crate) fn spawn_entity_in<T: 'static>(
     })
 }
 
+/// Tells why work begun in `this` failed: `show` puts it there and answers whether the person sees
+/// it; when not, or when the view is gone, a notice says it.
+pub(crate) fn tell<T: 'static>(
+    this: &WeakEntity<T>,
+    cx: &mut AsyncApp,
+    why: String,
+    show: impl FnOnce(&mut T, &str, &mut Context<T>) -> bool,
+) {
+    if !this
+        .update(cx, |this, cx| show(this, &why, cx))
+        .unwrap_or(false)
+    {
+        cx.update(|cx| kernel::activity::say(why, true, cx));
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use gpui_kit::{AppContext, TestAppContext};
+    use kernel::activity::Activity;
     use kernel::doc::Doc;
 
     #[gpui_kit::test]
@@ -111,6 +131,36 @@ mod tests {
                 assert!(crate::dock::doc_kind(kind, cx).is_some(), "{kind}");
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_failure_is_told_once_wherever_the_person_is(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        cx.update(|cx| kernel::init(Arc::new(state), cx));
+        for (view, seen) in [(true, true), (true, false), (false, true)] {
+            let page = cx.update(|cx| cx.new(|_| String::new()));
+            let weak = page.downgrade();
+            let page = view.then_some(page);
+            cx.run_until_parked();
+            super::tell(
+                &weak,
+                &mut cx.to_async(),
+                "No space".into(),
+                |page, why, _| {
+                    *page = why.into();
+                    seen
+                },
+            );
+            cx.update(|cx| {
+                let there = page.is_some_and(|page| page.read(cx) == "No space");
+                let activity = Activity::global(cx);
+                let told = activity.read(cx).notices.iter();
+                let told = told.filter(|n| n.title == "No space").count();
+                assert_eq!((there, told), (view, usize::from(!(view && seen))));
+                activity.update(cx, |a, cx| a.dismiss_all(cx));
+            });
+        }
     }
 
     #[gpui_kit::test]

@@ -316,9 +316,16 @@ impl Removal {
                         *tree = now;
                     }
                     tree.gone |= went.is_ok();
-                    tree.error = went.err();
+                    tree.error = None;
                     cx.notify();
                 });
+                if let Err(why) = went {
+                    crate::tell(&this, cx, why, |this, why, cx| {
+                        this.trees[*at].error = Some(why.to_owned());
+                        cx.notify();
+                        window::in_sight(cx.entity_id(), cx)
+                    });
+                }
             }
             let all = removed == picked.len();
             _ = this.update_in(cx, |this, window, cx| this.done(removed, all, window, cx));
@@ -369,7 +376,7 @@ impl Removal {
         }
         // One that goes only with its changes still waits for an answer.
         if all && !self.trees.iter().any(Tree::forced) {
-            window::sink(window, cx);
+            window::sink_it(cx.entity_id(), window, cx);
         }
         cx.notify();
     }
@@ -387,16 +394,15 @@ impl Removal {
         let (id, repo) = (out.id.clone(), out.repo.clone());
         let done = out.scope.edit_session(cx, EditSession::Drop { id, repo });
         (self.busy, self.error) = (true, None);
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let done = done.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match done {
-                    Ok(_) => window::sink(window, cx),
-                    Err(e) => this.error = Some(e.to_string()),
-                }
+        crate::spawn_entity_in(window, cx, async move |this, cx| match done.await {
+            Ok(_) => {
+                _ = this.update_in(cx, |_, w, cx| window::sink_it(cx.entity_id(), w, cx));
+            }
+            Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                (this.busy, this.error) = (false, Some(why.to_owned()));
                 cx.notify();
-            });
+                window::in_sight(cx.entity_id(), cx)
+            }),
         })
         .detach();
         cx.notify();

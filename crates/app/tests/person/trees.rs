@@ -7,7 +7,7 @@ use detached_core::store::{Kind, RepoStore};
 use detached_core::{api, sessions};
 
 use crate::common::{self, mission::topic};
-use crate::hand::{Person, everywhere, own};
+use crate::hand::{HOME, Person, everywhere, own};
 use crate::work::{WORK, begins_to};
 
 everywhere!(only_worktrees_that_can_go_are_counted, |place| {
@@ -156,6 +156,24 @@ everywhere!(
         me.sees_no("This cannot be undone.");
         me.sees_no("feat");
         assert!(!tree.exists());
+    }
+);
+
+everywhere!(
+    a_worktree_that_is_not_made_is_told_on_another_page,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::repo(sb, "api"));
+        me.press("Repositories");
+        me.press("api");
+        me.press_tab("Worktrees");
+        me.press_field("Branch");
+        me.types("no good");
+        me.press_and_at_once("New worktree", HOME);
+        me.sees("no good");
+        me.press("Dismiss");
+        me.press("Repositories");
+        me.press("api");
+        me.sees("no good");
     }
 );
 

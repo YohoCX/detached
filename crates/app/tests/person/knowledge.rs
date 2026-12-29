@@ -6,7 +6,7 @@ use std::path::Path;
 use detached_core::git::testutil::Sandbox;
 
 use crate::common;
-use crate::hand::{Person, everywhere};
+use crate::hand::{Person, Place, everywhere};
 
 fn docs(sb: &Sandbox) {
     let api = common::pushed(sb, "api");
@@ -50,6 +50,18 @@ everywhere!(docs_are_read_by_their_sections, |place| {
     me.press("docs · Keys");
     me.sees("| a | b |");
 });
+
+#[test]
+fn docs_of_another_machine_are_checked_there() {
+    let me = &mut Person::at(Place::OtherMachine, docs);
+    let none = me.sb.path("no-git");
+    me.cx
+        .update(|_, cx| kernel::core(cx).env.write().unwrap().git = none);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Docs");
+    me.sees("stale");
+}
 
 everywhere!(an_index_of_docs_is_asked_of_an_agent, |place| {
     let me = &mut Person::at(place, docs);

@@ -392,6 +392,8 @@ impl Render for Machines {
         let connect = button("machines.connect", "Connect a machine")
             .main()
             .on_click(|_, window, cx| remote::open_connect(window, cx));
+        let inside = self.updates.values().map(Entity::entity_id).collect();
+        crate::window::shows(cx.entity_id(), inside, cx);
         let hosts = remote::hosts(cx);
         let machines: Vec<_> = std::iter::once(None)
             .chain(hosts.into_iter().map(Some))

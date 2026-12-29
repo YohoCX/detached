@@ -46,6 +46,9 @@ pub(super) fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
 
 /// Finishes the mission, or every mission of the workspace; asks only when something is left.
 pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
+    if is_busy(cx) {
+        return;
+    }
     let target = session.map_or(Target::Workspace, Target::Session);
     let sheet = cx.new(|cx| Sheet::new(target, window, cx));
     set(Some(sheet), cx);
@@ -53,6 +56,12 @@ pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
 
 fn close(cx: &mut App) {
     set(None, cx);
+}
+
+fn is_busy(cx: &App) -> bool {
+    let shown = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
+    let sheet = shown.and_then(|shown| shown.read(cx).0.clone());
+    sheet.is_some_and(|sheet| sheet.read(cx).busy)
 }
 
 fn set(sheet: Option<Entity<Sheet>>, cx: &mut App) {

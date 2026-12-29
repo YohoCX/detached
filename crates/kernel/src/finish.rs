@@ -112,7 +112,7 @@ pub(crate) fn finish_session(
                     )
                 }))
             })?;
-            let outcome = match op_task.await {
+            let (outcome, summary) = match op_task.await {
                 Ok(outcome) => outcome,
                 Err(e) => {
                     cx.update(|cx| {
@@ -131,7 +131,7 @@ pub(crate) fn finish_session(
                     session_id.as_deref(),
                     Some(&outcome.set.id),
                     Some("finished"),
-                    None,
+                    Some(&summary),
                     cx,
                 );
                 me.update(cx, |s, cx| s.end_after_turn(cx));
@@ -209,7 +209,7 @@ fn noted(
     id: &str,
     act: &FinishSessionAct,
     finish: impl FnOnce() -> error::Result<FinishOutcome>,
-) -> error::Result<FinishOutcome> {
+) -> error::Result<(FinishOutcome, Summary)> {
     let draft = log::draft(core, ws, id)?;
     let or = |said: &String, draft: String| if said.is_empty() { draft } else { said.clone() };
     let job = Job::Archive {
@@ -227,18 +227,18 @@ fn noted(
         },
         jobs: vec![job],
     };
-    let record = log::edit(core, ws, begin)?.id;
+    let record = log::edit(core, ws, begin)?;
     let done = finish();
     let edit = match &done {
         Ok(_) => Edit::Record {
-            id: record,
+            id: record.id,
             key,
             outcome: Outcome::Confirmed("Moved to History".into()),
         },
-        Err(_) => Edit::Drop { id: record },
+        Err(_) => Edit::Drop { id: record.id },
     };
     log::edit(core, ws, edit)?;
-    done
+    done.map(|outcome| (outcome, record.summary))
 }
 
 fn unsaved() -> Danger {

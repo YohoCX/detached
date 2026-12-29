@@ -51,11 +51,12 @@ fn places(all: Menu, path: &str, local: bool) -> Menu {
     let copy = item("copy-path", "Copy path").on_click(move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
     });
-    let all = match local {
-        true => all.item(item("open-in", "Open in").inside(menu().item(finder).item(terminal))),
-        false => all,
+    let inside = match local {
+        true => menu().item(finder).item(terminal),
+        false => menu().item(terminal),
     };
-    all.item(copy)
+    all.item(item("open-in", "Open in").inside(inside))
+        .item(copy)
 }
 
 /// The menu of a repository, on the list and on its own page.

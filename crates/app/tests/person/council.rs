@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use detached_core::council;
 use detached_core::git::testutil::Sandbox;
 use gpui_kit::Role;
 use gpui_kit::test::ElementSnapshot;
@@ -184,6 +185,22 @@ everywhere!(what_a_council_found_is_put_off_and_dismissed, |place| {
     me.press_tab("Review · retry");
     me.press("Reopen");
     me.sees("new · open");
+});
+
+everywhere!(a_next_round_pressed_twice_begins_once, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("new · open");
+    me.press("Add a tool");
+    me.press("Council");
+    me.press("retry · 1 round");
+    me.press_again_at_once("Next round");
+    me.sees("Against the round before");
+    me.comes_to_rest();
+    let round = council::run::dir(&me.sb.state, &topic.trees[0], "retry", "any").unwrap();
+    let rounds = std::fs::read_dir(round.parent().unwrap()).unwrap();
+    assert_eq!(rounds.count(), 2);
 });
 
 everywhere!(a_finding_leads_to_its_code, |place| {

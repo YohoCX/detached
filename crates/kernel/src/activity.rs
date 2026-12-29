@@ -50,6 +50,11 @@ pub enum ToastAction {
     Url(String),
     Doc(Doc),
     Session(String),
+    /// Opens `of`, as the feature called `what` registered it.
+    Open {
+        what: &'static str,
+        of: String,
+    },
     /// Takes the mission back out of History.
     BringBack {
         scope: crate::calls::ScopeId,
