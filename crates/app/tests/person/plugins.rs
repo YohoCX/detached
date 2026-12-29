@@ -668,6 +668,38 @@ fn a_plugin_in_work_says_what_it_does() {
     me.sees("fake_mcp ready");
 }
 
+const RUNNER: &str = r#"detached = 2
+id = "runner"
+name = "Runner"
+
+[[tabs]]
+id = "console"
+title = "Console"
+tui = ["pg-dev", "create-checkout"]
+"#;
+
+everywhere!(a_plugin_terminal_that_ended_can_be_started_again, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "runner", RUNNER);
+        rows(sb, json!([]));
+    });
+    let db = me.sb.path("bin/dbs.json");
+    let ran = || fs::read_to_string(&db).is_ok_and(|s| s.contains("\"name\""));
+    me.press("More");
+    me.press("Console");
+    me.sees("Console has ended");
+    assert!(ran());
+    rows(&me.sb, json!([]));
+    me.press("Start again");
+    me.comes_to("Start again did not run the program", |_| ran());
+    me.sees("Console has ended");
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Use Runner");
+    me.sees("Off");
+});
+
 #[test]
 fn the_keys_walk_past_rows_that_are_alike() {
     let row = |name: &str| {
@@ -808,4 +840,76 @@ fn an_installed_tracker_plugin_without_a_pinned_version_warns_and_keeps_working(
     me.sees("Legacy Tracker");
     me.sees("On");
     me.sees("Pin the uvx package version");
+}
+
+everywhere!(a_failed_plugin_terminal_starts_when_tried_again, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "bases", DATABASES);
+    });
+    me.press("More");
+    me.press("Console");
+    me.sees("Bases requires secret API_TOKEN");
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Details");
+    me.press("Secrets");
+    me.press_field("API token");
+    me.types("not-secret");
+    me.press("Save");
+    me.sees_no("Save");
+    me.key("escape");
+    me.press("Try again");
+    me.sees("Database console ready");
+});
+
+#[test]
+fn a_plugin_of_one_workspace_says_its_themes_need_every_workspace() {
+    let theme =
+        r##"{"name": "Sunset", "light": {"primary": "#00aa00"}, "dark": {"primary": "#00aa00"}}"##;
+    let catalog = Fixture::new();
+    let pastel = "detached = 2\nid = \"pastel\"\nname = \"Pastel\"\nthemes = [\"pastel.json\"]\n";
+    let entry = catalog.entry(
+        "pastel",
+        "Pastel",
+        "Adds a theme",
+        "0.1.0",
+        &[
+            ("plugin.toml", pastel.as_bytes()),
+            ("pastel.json", theme.as_bytes()),
+        ],
+    );
+    catalog.publish(1, &[entry]);
+    let me = &mut Person::at(Place::OtherWorkspace, |sb| {
+        common::pushed(sb, "api");
+        let dir = plugin(
+            sb,
+            "sunset",
+            "detached = 2\nid = \"sunset\"\nname = \"Sunset\"\nthemes = [\"sunset.json\"]\n",
+        );
+        fs::write(dir.join("sunset.json"), theme).unwrap();
+        let scope = Scope::Workspace(common::mission::workspace(sb));
+        let p = plugins::install(&sb.state, &dir, &scope).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    let (url, key) = (catalog.url(), catalog.key.clone());
+    me.cx
+        .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.sees("In Work alone");
+    me.sees("Its themes show when it is installed for every workspace");
+    me.press("Catalog");
+    me.sees("0.1.0. Adds a theme");
+    me.press("This one");
+    me.sees("Every workspace only");
+    me.comes_to("Install is still offered", |l| l.buttons("Install") == 0);
+    me.press("Every workspace");
+    me.press("Install");
+    me.sees("In Work alone");
+    me.sees("Pastel");
+    me.comes_to("Pastel should not carry the workspace warning", |l| {
+        l.times("Its themes show when it is installed for every workspace") == 1
+    });
 }

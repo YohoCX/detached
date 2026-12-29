@@ -586,19 +586,25 @@ fn a_paused_council_notifies_its_asker_once(cx: &mut TestAppContext) {
         &f,
         "f1",
         &format!(
-            "fake: wait f1go;first rl fail 429 rate limit exceeded;wait p4go;first p4 out-of-usage;{}",
+            "fake: wait f1go;first rl fail 429 rate limit exceeded\nfake-resume: wait p4go;first p4 out-of-usage;{}",
             done()
         ),
     );
     role(
         &f,
         "f2",
-        &format!("fake: wait p2go;first p2 out-of-usage;{}", done()),
+        &format!(
+            "fake: wait p2go;first p2 out-of-usage\nfake-resume: {}",
+            done()
+        ),
     );
     role(
         &f,
         "f3",
-        &format!("fake: wait p3go;first p3 out-of-usage;{}", done()),
+        &format!(
+            "fake: wait p3go;first p3 out-of-usage\nfake-resume: {}",
+            done()
+        ),
     );
     let chat = chat(&f, cx);
     let chat2 = cx.update(|cx| Session::open(Spec::new(&CLAUDE, &f.repo, Chat::Chat), None, cx));

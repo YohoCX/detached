@@ -613,13 +613,13 @@ fn notes_of(read: &ReadResult) -> Notes {
 }
 
 fn choice_key(path: &str) -> String {
-    let p = Path::new(path);
-    let tag = p
+    let name = base_name(path);
+    let tag = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
         .filter(|e| !e.is_empty())
         .map(|e| format!(".{}", e.to_ascii_lowercase()))
-        .unwrap_or_else(|| base_name(path).to_owned());
+        .unwrap_or_else(|| name.to_owned());
     format!("plugin.file.{tag}")
 }
 

@@ -423,14 +423,35 @@ fn front(file: &str, text: &str, items: &mut Vec<String>) {
 pub struct Watch(#[allow(dead_code)] Arc<Mutex<RecommendedWatcher>>);
 
 /// Calls `changed` on its own thread whenever a file under `tree` that `globs` (a provider's
-/// `trust`) may name changes. Each glob's fixed folder is watched, recursively when the glob goes
-/// below it, and that folder's parents, so one made later is seen.
+/// `trust`) may name changes.
 pub fn watch(
     tree: &Path,
     globs: &'static [&'static str],
     changed: impl Fn() + Send + 'static,
 ) -> Result<Watch> {
-    let root = tree.canonicalize()?;
+    watch_all(&[tree], globs, changed)
+}
+
+/// Watches every tree in `trees` with one watcher and one thread.
+pub fn watch_all(
+    trees: &[&Path],
+    globs: &'static [&'static str],
+    changed: impl Fn() + Send + 'static,
+) -> Result<Watch> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut first_err = None;
+    for tree in trees {
+        match tree.canonicalize() {
+            Ok(root) if seen.insert(root.clone()) => roots.push(root),
+            Ok(_) => {}
+            Err(e) if first_err.is_none() => first_err = Some(e),
+            Err(_) => {}
+        }
+    }
+    if roots.is_empty() {
+        return Err(first_err.map_or_else(|| Error::Other("no trees to watch".into()), Error::from));
+    }
     let mut dirs: BTreeMap<PathBuf, bool> = BTreeMap::new();
     for g in globs {
         let parts: Vec<&str> = g.split('/').collect();
@@ -447,29 +468,41 @@ pub fn watch(
         notify::recommended_watcher(move |e| _ = tx.send(e)).map_err(fail)?,
     ));
     let mut watched = HashSet::new();
-    let base = root.clone();
-    let add = move |w: &mut RecommendedWatcher, watched: &mut HashSet<PathBuf>| {
+    let add = move |w: &mut RecommendedWatcher, watched: &mut HashSet<PathBuf>, root: &Path| {
         for (dir, deep) in &dirs {
             let mode = match deep {
                 true => RecursiveMode::Recursive,
                 false => RecursiveMode::NonRecursive,
             };
-            let path = base.join(dir);
-            if !watched.contains(dir) && path.is_dir() && w.watch(&path, mode).is_ok() {
-                watched.insert(dir.clone());
+            let path = root.join(dir);
+            if !watched.contains(&path) && path.is_dir() && w.watch(&path, mode).is_ok() {
+                watched.insert(path);
             }
         }
     };
-    add(&mut watcher.lock().unwrap(), &mut watched);
+    {
+        let mut w = watcher.lock().unwrap();
+        for root in &roots {
+            add(&mut w, &mut watched, root);
+        }
+    }
     let weak = Arc::downgrade(&watcher);
     std::thread::spawn(move || {
         for event in rx.into_iter().flatten() {
-            let named = |p: &PathBuf| {
-                let rel = p.strip_prefix(&root);
-                rel.is_ok_and(|rel| globs.iter().any(|g| names(g, rel)))
-            };
             // Opening a file, as the scan does, is no change.
-            if matches!(event.kind, EventKind::Access(_)) || !event.paths.iter().any(named) {
+            if matches!(event.kind, EventKind::Access(_)) {
+                continue;
+            }
+            let hit_roots: Vec<&PathBuf> = roots
+                .iter()
+                .filter(|root| {
+                    event.paths.iter().any(|p| {
+                        p.strip_prefix(root)
+                            .is_ok_and(|rel| globs.iter().any(|g| names(g, rel)))
+                    })
+                })
+                .collect();
+            if hit_roots.is_empty() {
                 continue;
             }
             let Some(w) = weak.upgrade() else { return };
@@ -481,16 +514,17 @@ pub fn watch(
                     EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
                 )
             {
-                watched.retain(|dir| {
-                    let path = root.join(dir);
+                watched.retain(|path| {
                     let stays = !event.paths.iter().any(|p| path.starts_with(p));
                     if !stays {
-                        _ = w.unwatch(&path);
+                        _ = w.unwatch(path);
                     }
                     stays
                 });
             }
-            add(&mut w, &mut watched);
+            for root in hit_roots {
+                add(&mut w, &mut watched, root);
+            }
             drop(w);
             changed();
         }

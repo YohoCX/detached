@@ -237,7 +237,7 @@ impl ChatView {
     }
 
     /// Takes files, images and long texts; the rest is pasted as usual.
-    fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+    fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (mut paths, mut images, mut skipped) = (vec![], vec![], false);
         for entry in &item.entries {
             match entry {
@@ -262,6 +262,11 @@ impl ChatView {
             let note = "This image format is not supported; paste a PNG";
             kernel::activity::say(note, false, cx);
         } else if let Some(text) = item.text().filter(|t| is_long(t)) {
+            self.input.update(cx, |s, cx| {
+                if !s.selected_range().is_empty() {
+                    s.replace("", window, cx);
+                }
+            });
             self.pasted.push(text);
         } else {
             return false;
@@ -274,7 +279,8 @@ impl ChatView {
         if self.suggest.take().is_some() {
             cx.stop_propagation();
             cx.notify();
-        } else if self.queue_edit.is_none()
+        } else if !self.finding
+            && self.queue_edit.is_none()
             && !window.has_active_prompt()
             && self.composer_empty(cx)
             && self.can_stop_now(cx)
@@ -321,7 +327,7 @@ impl ChatView {
             .capture_action(cx.listener(|this, _: &Paste, window, cx| {
                 if this.input_focus(cx).is_focused(window)
                     && let Some(item) = cx.read_from_clipboard()
-                    && this.paste(&item, cx)
+                    && this.paste(&item, window, cx)
                 {
                     cx.stop_propagation();
                 }

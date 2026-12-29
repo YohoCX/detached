@@ -36,6 +36,7 @@ pub struct AppState {
     pub(crate) host_env_key: bool,
     pub(crate) quick: quick::Cache,
     pub(crate) forge: Arc<forge::Cache>,
+    pub(crate) jira_cache: crate::jira::Cache,
     pub(crate) plugin_rpc: Arc<crate::plugins::rpc::Pool>,
     pub(crate) usage: crate::usage::Cache,
     /// Serializes read-modify-write of `accounts.json`.
@@ -91,6 +92,7 @@ impl AppState {
             host_env_key: false,
             quick: Default::default(),
             forge: Default::default(),
+            jira_cache: Default::default(),
             plugin_rpc: Default::default(),
             usage: Default::default(),
             accounts_lock: Default::default(),
@@ -142,6 +144,15 @@ impl AppState {
     /// Immediate snapshot of `env` without waiting for login-shell detection.
     pub fn env_now(&self) -> Env {
         self.env.read().unwrap().clone()
+    }
+
+    /// Home folder for this state, honouring a sandbox's `HOME` override before the OS default.
+    pub fn home_dir(&self) -> Option<PathBuf> {
+        self.env_now()
+            .vars
+            .into_iter()
+            .find_map(|(k, v)| (k == "HOME").then(|| PathBuf::from(v)))
+            .or_else(crate::os::home_dir)
     }
 
     /// Attached display variables, without waiting for login-shell detection.

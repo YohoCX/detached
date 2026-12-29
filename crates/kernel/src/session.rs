@@ -43,7 +43,7 @@ pub use chat_history::{
     archive, delete, forget_missions_of, history_policy, messages, missions_of, owned, past,
     past_of, retitle, scoped_past, transcript,
 };
-pub(crate) use chat_history::{history, listed, read_transcript, wait_closed};
+pub(crate) use chat_history::{history, listed, read_whole_transcript, search_words, wait_closed};
 mod events;
 mod fresh;
 mod guard;
@@ -397,7 +397,7 @@ pub struct Session {
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
     changes: Option<mpsc::UnboundedReceiver<()>>,
-    _watch: Vec<trust::Watch>,
+    _watch: Option<trust::Watch>,
     _held: Option<gpui::Subscription>,
     _tasks: Vec<Task<()>>,
     /// Looks whether the model picked last is free of the limit.

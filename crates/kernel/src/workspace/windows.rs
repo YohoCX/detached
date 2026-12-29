@@ -124,7 +124,7 @@ fn add(slot: usize, open: Option<Scope>, cx: &mut App) -> Entity<Workspace> {
             };
             window.local = last()
                 .map(|s| s.id().clone())
-                .filter(|id| known(id) && !taken(id))
+                .filter(|id| !id.workspace.is_empty() && known(id) && !taken(id))
                 .or_else(fallback)
                 .unwrap_or_else(|| ScopeId::local(String::new()));
             window.remember(cx);

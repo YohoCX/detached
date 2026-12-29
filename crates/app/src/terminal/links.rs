@@ -14,6 +14,7 @@ use kit::basis::{Press, target, tiny};
 use kit::colors;
 use kit::tokens::{HAIR, radius, space};
 
+use super::cells::Piece;
 use super::ghostty::ViewportLinkMeta;
 use crate::files;
 
@@ -70,9 +71,7 @@ pub(super) fn open(link: &TerminalLink, away: Option<&Scope>, cx: &mut App) {
     if path_prefix_len(&link.target).is_none() {
         return files::open_link_in(scope, &link.target, cx);
     }
-    let mut place = link.display.strip_prefix(&link.target).unwrap_or_default();
-    place = place.trim_start_matches(':');
-    let line = place.split(':').next().and_then(|n| n.parse().ok());
+    let (_, line) = detached_core::links::split_place(&link.display);
     files::open_file_in(scope, link.target.clone().into(), line, cx);
 }
 
@@ -83,29 +82,32 @@ pub(super) fn at_cell(links: &[TerminalLink], row: usize, col: usize) -> Option<
 
 /// Combines OSC 8 hyperlinks and visible-text links across the viewport. OSC 8 takes precedence
 /// on any overlapping cell so an explicit program hyperlink never downgrades to `LinkKind::Text`.
-pub(super) fn collect(
-    row_texts: &[String],
-    meta: ViewportLinkMeta,
-    cols: u16,
-) -> Vec<TerminalLink> {
+pub(super) fn collect(rows: &[Vec<Piece>], meta: ViewportLinkMeta, cols: u16) -> Vec<TerminalLink> {
     let ViewportLinkMeta { wrapped, osc8 } = meta;
     let cols = usize::from(cols.max(1));
     let mut visible = Vec::new();
     let mut idx = 0;
-    while idx < row_texts.len() {
+    while idx < rows.len() {
         let row0 = idx;
         let mut line = String::new();
-        while idx < row_texts.len() {
-            if wrapped.get(idx).copied().unwrap_or(false) {
-                line.push_str(&row_texts[idx]);
-                idx += 1;
-            } else {
-                line.push_str(row_texts[idx].trim_end_matches(' '));
-                idx += 1;
+        let mut cells = Vec::new();
+        while idx < rows.len() {
+            let row_offset = (idx - row0) * cols;
+            for piece in &rows[idx] {
+                line.push_str(&piece.text);
+                cells.extend(piece.char_cells().map(|(c, w)| (row_offset + c, w)));
+            }
+            let wraps = wrapped.get(idx).copied().unwrap_or(false);
+            idx += 1;
+            if !wraps {
+                let trimmed = line.trim_end_matches(' ').len();
+                let dropped = line.len() - trimmed;
+                line.truncate(trimmed);
+                cells.truncate(cells.len().saturating_sub(dropped));
                 break;
             }
         }
-        scan_line(&line, row0, cols, &mut visible);
+        scan_line(&line, &cells, row0, cols, &mut visible);
     }
 
     let mut all: Vec<TerminalLink> = osc8
@@ -146,8 +148,13 @@ pub(super) fn collect(
 
 /// Finds URLs (allowlisted schemes) and local file paths (with optional `:line(:col)`)
 /// in one logical line anchored at viewport row `row0`.
-fn scan_line(line: &str, row0: usize, cols: usize, links: &mut Vec<TerminalLink>) {
-    let cells = cell_starts(line, cols);
+fn scan_line(
+    line: &str,
+    cells: &[(usize, usize)],
+    row0: usize,
+    cols: usize,
+    links: &mut Vec<TerminalLink>,
+) {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -159,18 +166,23 @@ fn scan_line(line: &str, row0: usize, cols: usize, links: &mut Vec<TerminalLink>
         };
         let end = chars[i..]
             .iter()
-            .find(|(_, ch)| ch.is_whitespace() || ch.is_control())
+            .find(|(_, ch)| {
+                ch.is_whitespace()
+                    || ch.is_control()
+                    || matches!(ch, '"' | '<' | '>' | '`')
+                    || (*ch == '\'' && previous == Some('\''))
+            })
             .map_or(line.len(), |(at, _)| *at);
-        let raw = trim_tail(&line[start..end], previous);
+        let raw = trim_tail(&line[start..end]);
         let count = raw.chars().count();
-        if count <= prefix {
+        let html_close = previous == Some('<') && raw.starts_with('/') && !raw[1..].contains('/');
+        if count <= prefix || html_close {
             i += 1;
             continue;
         }
-        let first = cells[i];
-        let last = cells[i + count - 1];
-        let last_width = cell_width(chars[i + count - 1].1).max(1);
-        let spans = wrap_spans(row0, first, last + last_width, cols);
+        let (first, _) = cells[i];
+        let (last, last_width) = cells[i + count - 1];
+        let spans = wrap_spans(row0, first, last + last_width.max(1), cols);
         let target = strip_path_location(raw);
         links.push(TerminalLink {
             target: target.to_owned(),
@@ -200,14 +212,11 @@ fn wrap_spans(row0: usize, first: usize, end_cell: usize, cols: usize) -> Vec<Li
 }
 
 fn path_prefix_len(s: &str) -> Option<usize> {
-    if s.starts_with("~/") {
+    if s.starts_with("~/") || s.starts_with(r"~\") {
         Some(2)
     } else if s.starts_with('/') && !s.starts_with("//") {
         Some(1)
-    } else if matches!(
-        s.as_bytes(),
-        [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\' | b'/', ..]
-    ) {
+    } else if detached_core::any_path::is_drive(s) {
         Some(3)
     } else {
         None
@@ -218,42 +227,16 @@ fn strip_path_location(raw: &str) -> &str {
     if path_prefix_len(raw).is_none() {
         return raw;
     }
-    let Some((head, tail)) = raw.rsplit_once(':') else {
-        return raw;
-    };
-    let Ok(num) = tail.parse::<u32>() else {
-        return raw;
-    };
-    if num == 0 {
-        return raw;
+    let (path, line) = detached_core::links::split_place(raw);
+    if line.is_some() && is_non_empty_path(path) {
+        path
+    } else {
+        raw
     }
-    if let Some((path, line_str)) = head.rsplit_once(':')
-        && let Ok(line) = line_str.parse::<u32>()
-        && line > 0
-        && is_non_empty_path(path)
-    {
-        return path;
-    }
-    if is_non_empty_path(head) { head } else { raw }
 }
 
 fn is_non_empty_path(path: &str) -> bool {
     path_prefix_len(path).is_some_and(|prefix| path.len() > prefix)
-}
-
-fn cell_starts(line: &str, cols: usize) -> Vec<usize> {
-    let mut at = 0usize;
-    line.chars()
-        .map(|ch| {
-            let width = cell_width(ch);
-            if width == 2 && at % cols == cols - 1 {
-                at += 1;
-            }
-            let start = at;
-            at += width;
-            start
-        })
-        .collect()
 }
 
 fn link_start(rest: &str, previous: Option<char>) -> Option<usize> {
@@ -276,14 +259,7 @@ fn link_start(rest: &str, previous: Option<char>) -> Option<usize> {
     path_prefix_len(rest)
 }
 
-fn trim_tail(mut url: &str, previous: Option<char>) -> &str {
-    let closing = match previous {
-        Some('<') => Some('>'),
-        Some('"') => Some('"'),
-        Some('\'') => Some('\''),
-        Some('`') => Some('`'),
-        _ => None,
-    };
+fn trim_tail(mut url: &str) -> &str {
     loop {
         let Some(last) = url.chars().next_back() else {
             return url;
@@ -291,11 +267,7 @@ fn trim_tail(mut url: &str, previous: Option<char>) -> &str {
         let unpaired = |open: char, close: char| {
             last == close && url.matches(open).count() < url.matches(close).count()
         };
-        if matches!(last, '.' | ',' | ':' | ';')
-            || closing == Some(last)
-            || unpaired('(', ')')
-            || unpaired('[', ']')
-        {
+        if matches!(last, '.' | ',' | ':' | ';') || unpaired('(', ')') || unpaired('[', ']') {
             url = &url[..url.len() - last.len_utf8()];
         } else {
             return url;
@@ -305,54 +277,6 @@ fn trim_tail(mut url: &str, previous: Option<char>) -> &str {
 
 fn clamp(value: usize) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
-}
-
-fn cell_width(ch: char) -> usize {
-    let code = u32::from(ch);
-    if code < 0x300 {
-        return 1;
-    }
-    if matches!(
-        code,
-        0x0300..=0x036F
-            | 0x0483..=0x0489
-            | 0x0591..=0x05BD
-            | 0x0610..=0x061A
-            | 0x064B..=0x065F
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x200B..=0x200F
-            | 0x20D0..=0x20FF
-            | 0xFE00..=0xFE0F
-            | 0xFE20..=0xFE2F
-            | 0xE0100..=0xE01EF
-    ) {
-        return 0;
-    }
-    if matches!(
-        code,
-        0x1100..=0x115F
-            | 0x231A..=0x231B
-            | 0x2329..=0x232A
-            | 0x23E9..=0x23EC
-            | 0x2E80..=0x303E
-            | 0x3041..=0x33FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xA000..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F300..=0x1F64F
-            | 0x1F680..=0x1F6FF
-            | 0x1F900..=0x1F9FF
-            | 0x20000..=0x3FFFD
-    ) {
-        return 2;
-    }
-    1
 }
 
 /// Interactive hint targets and hover underlines over detected terminal links.
@@ -459,15 +383,19 @@ mod tests {
     use super::super::ghostty::{Osc8Link, Osc8Span};
     use super::*;
 
+    fn plain_rows(lines: &[&str]) -> Vec<Vec<Piece>> {
+        lines
+            .iter()
+            .map(|s| vec![Piece::plain((*s).to_owned())])
+            .collect()
+    }
+
     fn visible_links(text: &str, cols: u16) -> Vec<TerminalLink> {
         let mut links = Vec::new();
         for (row0, line) in text.split('\n').enumerate() {
-            scan_line(
-                line.strip_suffix('\r').unwrap_or(line),
-                row0,
-                usize::from(cols.max(1)),
-                &mut links,
-            );
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let cells: Vec<_> = (0..line.chars().count()).map(|c| (c, 1)).collect();
+            scan_line(line, &cells, row0, usize::from(cols.max(1)), &mut links);
         }
         links
     }
@@ -499,6 +427,24 @@ mod tests {
     }
 
     #[test]
+    fn detects_path_line_ranges_and_hash_anchors() {
+        let text = "/tmp/a.rs:10-20 /tmp/b.rs#L12 /tmp/c.rs#L12-L20 /tmp/d.rs#L12C5";
+        let found: Vec<_> = visible_links(text, 120)
+            .into_iter()
+            .map(|l| (l.target, l.display))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("/tmp/a.rs".into(), "/tmp/a.rs:10-20".into()),
+                ("/tmp/b.rs".into(), "/tmp/b.rs#L12".into()),
+                ("/tmp/c.rs".into(), "/tmp/c.rs#L12-L20".into()),
+                ("/tmp/d.rs".into(), "/tmp/d.rs#L12C5".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn detects_windows_drive_paths_with_line_and_column() {
         let text = r"at (C:\repo\src\main.rs:42:7), d:/work/lib.rs:9 and C:\123; bare C:\";
         let found: Vec<_> = visible_links(text, 120)
@@ -520,11 +466,11 @@ mod tests {
 
     #[test]
     fn collect_anchors_rows_across_wrapped_blanks_and_grapheme_clusters() {
-        let rows = vec![
-            "12345678901234567890".to_owned(),
-            "                    ".to_owned(),
-            "https://example.invalid/after-wrap".to_owned(),
-        ];
+        let rows = plain_rows(&[
+            "12345678901234567890",
+            "                    ",
+            "https://example.invalid/after-wrap",
+        ]);
         let meta = ViewportLinkMeta {
             wrapped: vec![true, false, false],
             osc8: Vec::new(),
@@ -533,10 +479,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].spans[0].row, 2);
 
-        let emoji_rows = vec![
-            "👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽".to_owned(),
-            "https://example.invalid/after-emoji".to_owned(),
-        ];
+        let emoji_rows = plain_rows(&["👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽", "https://example.invalid/after-emoji"]);
         let meta = ViewportLinkMeta {
             wrapped: vec![false, false],
             osc8: Vec::new(),
@@ -580,7 +523,7 @@ mod tests {
 
     #[test]
     fn osc8_links_take_precedence_and_keep_hyperlink_kind() {
-        let rows = vec!["https://visible.invalid/x".to_owned()];
+        let rows = plain_rows(&["https://visible.invalid/x"]);
         let meta = ViewportLinkMeta {
             wrapped: vec![false],
             osc8: vec![Osc8Link {
@@ -646,6 +589,61 @@ mod tests {
                     "https://example.invalid/wiki/A_(b)".into(),
                 ),
                 ("/tmp/run.sh".into(), "/tmp/run.sh:9".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn stops_links_at_closing_delimiters_in_compact_json_and_html() {
+        let text = concat!(
+            r#"{"url":"https://example.invalid/a","path":"/tmp/a.rs:9","id":1} "#,
+            r#"<a href="https://example.invalid/b">x</a> "#,
+            r#"<img src="https://example.invalid/g"/><br /> "#,
+            r#"see `https://example.invalid/c`,next and 'https://example.invalid/d',next "#,
+            r#"and <https://example.invalid/e>,next and https://example.invalid/f<br> "#,
+            r#"and https://example.invalid/O'Brien and "see /tmp/b.rs""#,
+        );
+        let found: Vec<_> = visible_links(text, 400)
+            .into_iter()
+            .map(|l| (l.target, l.display))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "https://example.invalid/a".into(),
+                    "https://example.invalid/a".into(),
+                ),
+                ("/tmp/a.rs".into(), "/tmp/a.rs:9".into()),
+                (
+                    "https://example.invalid/b".into(),
+                    "https://example.invalid/b".into(),
+                ),
+                (
+                    "https://example.invalid/g".into(),
+                    "https://example.invalid/g".into(),
+                ),
+                (
+                    "https://example.invalid/c".into(),
+                    "https://example.invalid/c".into(),
+                ),
+                (
+                    "https://example.invalid/d".into(),
+                    "https://example.invalid/d".into(),
+                ),
+                (
+                    "https://example.invalid/e".into(),
+                    "https://example.invalid/e".into(),
+                ),
+                (
+                    "https://example.invalid/f".into(),
+                    "https://example.invalid/f".into(),
+                ),
+                (
+                    "https://example.invalid/O'Brien".into(),
+                    "https://example.invalid/O'Brien".into(),
+                ),
+                ("/tmp/b.rs".into(), "/tmp/b.rs".into()),
             ]
         );
     }

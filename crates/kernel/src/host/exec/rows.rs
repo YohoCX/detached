@@ -124,8 +124,16 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
         let ws = c.snap.workspace.as_deref();
         let key = text(a, "key").unwrap_or_default();
-        let (info, detail) =
-            detached_core::tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+        let source = match text(a, "tracker").map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sel) => Some(
+                detached_core::tracker::resolve_source(core, ws, Some(sel))
+                    .map_err(|e| e.to_string())?
+                    .source,
+            ),
+            None => None,
+        };
+        let (info, detail) = detached_core::tracker::get_issue(core, ws, source.as_ref(), key)
+            .map_err(|e| e.to_string())?;
         Ok(Out::Row(tracker_issue_row(
             &detail.issue,
             Some(&detail.transitions),
@@ -136,10 +144,14 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
         let ws = c.snap.workspace.as_deref();
         let jql = text(a, "jql").unwrap_or_default();
+        let selector = text(a, "tracker");
         let limit = int(a, "limit").map_or(20, |l| l.clamp(1, 50) as u32);
-        let info = detached_core::tracker::resolve_source(core, ws, Some("jira"))
-            .or_else(|_| detached_core::tracker::resolve_source(core, ws, None))
-            .map_err(|e| e.to_string())?;
+        let info = match selector {
+            Some(sel) => detached_core::tracker::resolve_source(core, ws, Some(sel)),
+            None => detached_core::tracker::resolve_source(core, ws, Some("jira"))
+                .or_else(|_| detached_core::tracker::resolve_source(core, ws, None)),
+        }
+        .map_err(|e| e.to_string())?;
         let provider =
             detached_core::tracker::open(core, ws, &info.source).map_err(|e| e.to_string())?;
         let page = provider
@@ -325,14 +337,10 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let source = n.row().get("_source").and_then(|v| {
             serde_json::from_value::<detached_core::tracker::TrackerSource>(v.clone()).ok()
         });
-        let (_, detail) = detached_core::tracker::get_issue(core, ws, source.as_ref(), key)
+        let transitions = detached_core::tracker::transitions(core, ws, source.as_ref(), key)
             .map_err(|e| e.to_string())?;
         Ok(Out::Rows(
-            detail
-                .transitions
-                .iter()
-                .map(tracker_transition_row)
-                .collect(),
+            transitions.iter().map(tracker_transition_row).collect(),
         ))
     }),
     ("TrackerComment", "id", |_, n, _| {

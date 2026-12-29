@@ -76,7 +76,16 @@ pub(super) fn parts(
             .child(chat)
     });
     let comes = (cols.chat && dock::chat_comes(cx)).then(|| {
-        let words = kit::patterns::empty("Opening the chat…");
+        let w = Workspace::get(cx);
+        let scope = w.scope().id();
+        let ready = !scope.is_local() || kernel::chat::indexed(cx);
+        let words = match ready && crate::chat::chats_of(scope, w.session_id(), cx).is_empty() {
+            true => kit::patterns::empty("No chat open.").button(
+                kit::controls::button("mission.newChat", "New chat")
+                    .on_click(|_, _, cx| crate::chat::new_session_chat(cx)),
+            ),
+            false => kit::patterns::empty("Opening the chat…"),
+        };
         div().flex_1().min_h_0().child(words).into_any_element()
     });
     let chat_el = chat_el.map(IntoElement::into_any_element).or(comes);

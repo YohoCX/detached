@@ -10,12 +10,17 @@ mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::capped::CapMap;
 #[cfg(test)]
 use crate::forge;
+use crate::hash::sha256_hex;
+use crate::plugins;
+use crate::tracker::{self, TrackerInfo, TrackerProject, TrackerSource, Transition};
 use crate::types::VerifyResult;
 pub(crate) use avatar::AVATAR_TTL;
 pub use avatar::fetch_avatar;
@@ -37,6 +42,194 @@ use crate::state::AppState;
 pub const BLOCK: &str = "jira";
 pub const DEFAULT_JQL: &str =
     "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC";
+
+const CACHE_CAP: usize = 64;
+const PROJECTS_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+pub(crate) struct Cache(Mutex<CacheData>);
+
+#[derive(Default)]
+struct CacheData {
+    projects: CapMap<String, (Instant, Vec<TrackerProject>), CACHE_CAP>,
+    users: CapMap<String, String, CACHE_CAP>,
+    jql_only: HashSet<(String, String)>,
+}
+
+impl Cache {
+    fn lock(&self) -> MutexGuard<'_, CacheData> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn projects(&self, key: &str) -> Option<Vec<TrackerProject>> {
+        let map = self.lock();
+        let (at, list) = map.projects.get(key)?;
+        (at.elapsed() < PROJECTS_TTL).then(|| list.clone())
+    }
+
+    pub(crate) fn set_projects(&self, key: String, list: Vec<TrackerProject>) {
+        self.lock().projects.insert(key, (Instant::now(), list));
+    }
+
+    pub(crate) fn user(&self, key: &str) -> Option<String> {
+        self.lock().users.get(key).cloned()
+    }
+
+    pub(crate) fn set_user(&self, key: String, user: String) {
+        self.lock().users.insert(key, user);
+    }
+
+    pub(crate) fn is_jql_only(&self, account: &JiraAccount) -> bool {
+        let key = (account.id.clone(), account.base_url.clone());
+        self.lock().jql_only.contains(&key)
+    }
+
+    pub(crate) fn mark_jql_only(&self, account: &JiraAccount) {
+        let mut data = self.lock();
+        if data.jql_only.len() >= CACHE_CAP {
+            data.jql_only.clear();
+        }
+        let key = (account.id.clone(), account.base_url.clone());
+        data.jql_only.insert(key);
+    }
+
+    pub(crate) fn clear_account(&self, id: &str) {
+        let mut data = self.lock();
+        data.projects.clear();
+        data.users.clear();
+        data.jql_only.retain(|(acc, _)| acc != id);
+    }
+}
+
+fn source_cache_key(state: &AppState, ws: Option<&str>, source: &TrackerSource) -> Option<String> {
+    let raw = match source {
+        TrackerSource::Jira { account_id } => {
+            let acc = list_accounts(state)
+                .into_iter()
+                .find(|a| a.id == *account_id)?;
+            let token = state
+                .tokens
+                .get(account_id)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            format!(
+                "jira\0{}\0{:?}\0{}\0{}\0{token}",
+                acc.id, acc.flavor, acc.base_url, acc.email
+            )
+        }
+        TrackerSource::Plugin { scope, id } => {
+            let ws = ws.filter(|w| !w.is_empty());
+            let p = plugins::list(state, ws)
+                .ok()?
+                .into_iter()
+                .find(|p| p.scope == *scope && p.manifest.id == *id)?;
+            let settings = serde_json::to_string(&p.settings).unwrap_or_default();
+            format!("plugin\0{scope:?}\0{id}\0{}\0{settings}", p.hash)
+        }
+    };
+    Some(sha256_hex(raw))
+}
+
+pub(crate) fn cached_projects(
+    state: &AppState,
+    ws: Option<&str>,
+    source: &TrackerSource,
+) -> Result<Vec<TrackerProject>> {
+    let key = source_cache_key(state, ws, source);
+    if let Some(ref k) = key
+        && let Some(list) = state.jira_cache.projects(k)
+    {
+        return Ok(list);
+    }
+    let list = tracker::open(state, ws, source)?.projects()?;
+    if let Some(k) = key {
+        state.jira_cache.set_projects(k, list.clone());
+    }
+    Ok(list)
+}
+
+pub fn project_sources_checked(
+    state: &AppState,
+    ws: Option<&str>,
+) -> Result<BTreeMap<String, TrackerSource>> {
+    let mut map = BTreeMap::new();
+    let mut last_err = None;
+    for info in tracker::sources(state, ws) {
+        match cached_projects(state, ws, &info.source) {
+            Ok(list) => {
+                for p in list {
+                    map.entry(p.key).or_insert_with(|| info.source.clone());
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if map.is_empty()
+        && let Some(err) = last_err
+    {
+        return Err(err);
+    }
+    Ok(map)
+}
+
+pub(crate) fn ordered_sources(
+    state: &AppState,
+    ws: Option<&str>,
+    key: &str,
+) -> Result<Vec<TrackerInfo>> {
+    let mut all = tracker::active_sources(state, ws)?;
+    if all.len() > 1
+        && let Some(prefix) = key.split('-').next()
+        && let Some((_, mapped)) = tracker::project_sources(state, ws)
+            .into_iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(prefix))
+        && let Some(idx) = all.iter().position(|i| i.source == mapped)
+    {
+        let first = all.remove(idx);
+        all.insert(0, first);
+    }
+    Ok(all)
+}
+
+pub fn tracker_transitions(
+    state: &AppState,
+    ws: Option<&str>,
+    source: Option<&TrackerSource>,
+    key: &str,
+) -> Result<Vec<Transition>> {
+    if let Some(src) = source {
+        return tracker::open(state, ws, src)?.transitions(key);
+    }
+    let mut err = None;
+    for info in ordered_sources(state, ws, key)? {
+        match tracker::open(state, ws, &info.source).and_then(|p| p.transitions(key)) {
+            Ok(list) => return Ok(list),
+            Err(e) => _ = err.get_or_insert(e),
+        }
+    }
+    Err(err.unwrap_or_else(|| Error::Other(format!("Issue {key} not found"))))
+}
+
+pub fn verified_user(state: &AppState, ws: Option<&str>, source: &TrackerSource) -> Option<String> {
+    let key = source_cache_key(state, ws, source);
+    if let Some(ref k) = key
+        && let Some(user) = state.jira_cache.user(k)
+    {
+        return Some(user);
+    }
+    let Ok(VerifyResult::Ok { user }) = tracker::open(state, ws, source).and_then(|p| p.verify())
+    else {
+        return None;
+    };
+    if user.is_empty() {
+        return None;
+    }
+    if let Some(k) = key {
+        state.jira_cache.set_user(k, user.clone());
+    }
+    Some(user)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -361,6 +554,7 @@ pub fn save_account(state: &AppState, input: JiraAccountInput) -> Result<JiraAcc
         }
         None => write()?,
     };
+    state.jira_cache.clear_account(&account.id);
     Ok(account)
 }
 
@@ -425,8 +619,9 @@ pub fn flavor_of(base_url: &str, email: &str) -> JiraFlavor {
 pub fn remove_account(state: &AppState, id: &str) -> Result<()> {
     crate::accounts::store::with_token(&*state.tokens, id, None, || {
         state.change_block::<Config>(BLOCK, |cfg| cfg.accounts.retain(|a| a.id != id))
-    })
-    .map(drop)
+    })?;
+    state.jira_cache.clear_account(id);
+    Ok(())
 }
 
 pub fn api_base(flavor: JiraFlavor, base_url: &str) -> String {

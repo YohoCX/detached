@@ -1,12 +1,16 @@
 //! The files whose changes are open, in the order of their tabs.
 
+use std::collections::BTreeMap;
+
 use gpui_kit::{App, Context};
+use kernel::calls::FileStamp;
 use kernel::doc::DiffDoc;
 use kernel::own::take_own;
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::fmt::natural;
+use serde::{Deserialize, Serialize};
 
 use super::{Changes, From, Want, mission_key, place};
 use crate::files;
@@ -14,6 +18,25 @@ use crate::sessions::changed::ChangedFile;
 
 /// The open files, the passing one of them and the picked one.
 pub(super) type Tabs = (Vec<DiffDoc>, Option<DiffDoc>, Option<DiffDoc>);
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Stamp {
+    Disk(Option<FileStamp>),
+    Turn(String, String),
+    Lines(Option<(usize, usize)>),
+}
+
+pub(super) type Seen = BTreeMap<String, Stamp>;
+
+impl From {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Commit => "commit",
+            Self::Turn => "turn",
+        }
+    }
+}
 
 impl Changes {
     /// Takes what another view asked for.
@@ -49,7 +72,7 @@ impl Changes {
         self.from = from;
         self.only = None;
         self.follow(cx);
-        self.pick(Some(doc), cx);
+        self.pick(Some(doc), false, cx);
     }
 
     /// Puts away what is open and brings out what was open in `of`; gives what to pick there.
@@ -97,21 +120,113 @@ impl Changes {
             next.saturating_add_signed(by.min(0)).min(last)
         });
         if let Some(file) = all.get(to) {
-            self.pick(Some(file.doc.clone()), cx);
+            self.pick(Some(file.doc.clone()), true, cx);
         }
     }
 
-    /// What was marked as seen before its lines were counted takes the count.
-    pub(super) fn count_seen(&self, cx: &mut Context<Self>) {
-        let mut all = self.seen(cx);
-        let mut late = false;
-        for file in self.all(cx).iter().filter(|f| f.lines.is_some()) {
-            if let Some(at @ None) = all.get_mut(&place(file)) {
-                (*at, late) = (file.lines, true);
+    fn seen_key(&self, cx: &App) -> String {
+        let w = Workspace::get(cx);
+        w.scope()
+            .id()
+            .ui_key("changes.seen", &[w.session_id(), self.from.key()])
+    }
+
+    pub(super) fn seen(&self, cx: &App) -> Seen {
+        ui_state::get(&self.seen_key(cx), cx).unwrap_or_default()
+    }
+
+    fn stamp_of(&self, file: &ChangedFile, cx: &App) -> Option<Stamp> {
+        match self.from {
+            From::Turn => match (&file.doc.left, &file.doc.right) {
+                (files::Side::Rev { rev: a }, files::Side::Rev { rev: b }) => {
+                    Some(Stamp::Turn(a.clone(), b.clone()))
+                }
+                _ => None,
+            },
+            From::Base | From::Commit => {
+                let repo = self.repos.iter().find(|r| r.path == file.doc.repo)?;
+                let loaded = repo.stamps.as_ref()?.1.loaded(cx)?;
+                if let Some(map) = &loaded.value {
+                    map.get(&file.doc.path).copied().map(Stamp::Disk)
+                } else if loaded.error.is_some() {
+                    Some(Stamp::Lines(file.lines))
+                } else {
+                    None
+                }
             }
         }
-        if late {
-            ui_state::set(&self.of, all, cx);
+    }
+
+    pub(super) fn is_seen(&self, file: &ChangedFile, seen: &Seen, cx: &App) -> bool {
+        let key = place(file);
+        if self.pending_seen.contains(&(self.from, key.clone())) {
+            return true;
+        }
+        let Some(at) = seen.get(&key) else {
+            return false;
+        };
+        self.stamp_of(file, cx).is_some_and(|now| now == *at)
+    }
+
+    pub(super) fn see(&mut self, file: &ChangedFile, seen: bool, cx: &mut App) {
+        let key = place(file);
+        let of = self.seen_key(cx);
+        let mut all = self.seen(cx);
+        if seen {
+            match self.stamp_of(file, cx) {
+                Some(stamp) => {
+                    self.pending_seen.remove(&(self.from, key.clone()));
+                    all.insert(key, stamp);
+                }
+                None => {
+                    self.pending_seen.insert((self.from, key));
+                    return;
+                }
+            }
+        } else {
+            self.pending_seen.remove(&(self.from, key.clone()));
+            if self.auto_see.as_ref() == Some(&file.doc) {
+                self.auto_see = None;
+            }
+            all.remove(&key);
+        }
+        ui_state::set(&of, all, cx);
+    }
+
+    pub(super) fn seen_landed(&mut self, cx: &mut Context<Self>) {
+        let shown = self.pane.read(cx).shown(cx).cloned();
+        if shown.is_some() && self.auto_see == shown {
+            self.auto_see = None;
+            if let Some(file) = self
+                .all(cx)
+                .into_iter()
+                .find(|f| Some(&f.doc) == shown.as_ref())
+            {
+                self.see(&file, true, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn adopt_seen(&mut self, cx: &mut App) {
+        if self.pending_seen.is_empty() {
+            return;
+        }
+        let of = self.seen_key(cx);
+        let mut all = self.seen(cx);
+        let mut changed = false;
+        for file in self.all(cx) {
+            let key = (self.from, place(&file));
+            if self.pending_seen.contains(&key)
+                && let Some(stamp) = self.stamp_of(&file, cx)
+            {
+                self.pending_seen.remove(&key);
+                all.insert(key.1, stamp);
+                changed = true;
+            }
+        }
+        if changed {
+            ui_state::set(&of, all, cx);
         }
     }
 
@@ -126,7 +241,7 @@ impl Changes {
                 .get(ix)
                 .or_else(|| ix.checked_sub(1).and_then(|i| self.opened.get(i)))
                 .cloned();
-            self.pick(next, cx);
+            self.pick(next, false, cx);
         } else {
             cx.notify();
         }

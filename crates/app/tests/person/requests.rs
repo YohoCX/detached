@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
-use detached_forge_fake::{Status, Write};
+use detached_forge_fake::{Seed, Status, Write};
 
 use crate::common::mission::{Topic, topic};
 use crate::hand::{Person, Place, everywhere};
@@ -334,6 +334,53 @@ fn a_place_without_repositories_leads_to_them() {
         me.press("Close");
     }
 }
+
+everywhere!(
+    search_everywhere_loads_merge_requests_and_keeps_github_sign,
+    |place| {
+        let more = |seed: &mut Seed, project: usize, number, title: &str| {
+            let mut mr = seed.projects[project].mrs[0].clone();
+            (mr.number, mr.title, mr.author, mr.source_branch) = (
+                number,
+                title.into(),
+                "maria".into(),
+                format!("work-{number}"),
+            );
+            seed.projects[project].mrs.push(mr);
+        };
+        let mut server = None;
+        let me = &mut Person::at(place, |sb| {
+            let (forge, mut seed) = crate::common::make_forge(sb, &sb.path("repos"));
+            more(&mut seed, 0, 2, "Fix billing");
+            more(&mut seed, 1, 2, "Sync ledger");
+            more(&mut seed, 1, 3, "Check quota");
+            forge.reset(seed.clone());
+            forge.ask_review(seed.projects[1].forge, &seed.projects[1].path, 3, "tester");
+            server = Some(forge);
+        });
+        let _forge = server.unwrap();
+        me.goes_to("Home");
+        me.sees("github #3 by maria");
+        me.press("Check quota");
+        me.sees("Your review");
+        me.sees("#3");
+        let look = me.stands_still();
+        assert_eq!(look.times("!3"), 0);
+        assert!(look.called("!3").is_empty());
+        me.key("escape");
+        me.taps_shift_twice();
+        me.types("billing");
+        me.sees("!2 Fix billing");
+        me.key("secondary-a");
+        me.types("#2");
+        me.press_line("#2 Sync ledger");
+        me.sees("Sync ledger");
+        me.sees("#2");
+        let look = me.stands_still();
+        assert_eq!(look.times("!2"), 0);
+        assert!(look.called("!2").is_empty());
+    }
+);
 
 everywhere!(a_new_request_form_says_what_holds_it_back, |place| {
     let (me, topic) = &mut changes(place);

@@ -91,6 +91,9 @@ pub(super) fn written_before(
 impl Kept {
     /// What `chat` was left with, by the last run or when it went to History.
     pub(super) fn of(chat: &Entity<Chat>, cx: &mut App) -> Self {
+        chat.update(cx, |chat, _| {
+            chat.take_kept_draft();
+        });
         let own = |cx: &App| ui_state::get(&chat.read(cx).ui_key(DRAFT), cx);
         Self::put_by(chat, cx)
             .or_else(|| own(cx))
@@ -170,6 +173,29 @@ pub(super) fn keep_copy(a: &mut Attached, cx: &mut App) -> Option<KeptPart> {
 }
 
 impl ChatView {
+    /// Loads a shelved draft taken down into an existing blank view without overwriting typing.
+    pub(super) fn take_kept_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.update(cx, |chat, _| chat.take_kept_draft())
+            || !self.composer_empty(cx)
+            || !self.outgoing.is_empty()
+        {
+            return;
+        }
+        let key = self.session.read(cx).ui_key(DRAFT);
+        let kept: Kept = ui_state::get(&key, cx).unwrap_or_default();
+        let (text, files, sent) = (kept.text.clone(), kept.files.clone(), kept.sent.clone());
+        self.pasted = kept.pasted.clone();
+        self.kept = kept;
+        self.hold_again(files, cx);
+        self.send_again(sent, cx);
+        for entry in &self.outgoing {
+            Self::observe_outgoing(entry, cx);
+        }
+        self.input.update(cx, |s, cx| fill(s, text, window, cx));
+        let has = !self.composer_empty(cx) || !self.kept.files.is_empty();
+        crate::chat::session::set_has_draft(&self.session, has, cx);
+    }
+
     pub(super) fn keep(&mut self, cx: &mut Context<Self>) {
         if self.handed_on {
             return;

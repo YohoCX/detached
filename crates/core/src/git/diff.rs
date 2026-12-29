@@ -1,20 +1,28 @@
 //! Change lists and the content of one side of a diff.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 use crate::base64;
+use crate::capped::CapMap;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::remotes::lfs_cred;
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::git::{arg, status};
+use crate::git::{arg, git_dir, status};
 use crate::hash::sha256;
 use crate::state::AppState;
 use crate::types::{Content, FileChange, FileDiff, Side, WorkingLineCounts};
+
+type IndexStamp = (Option<SystemTime>, u64, u64);
+type UnmergedCache = CapMap<PathBuf, (IndexStamp, HashMap<String, u8>), 256>;
+
+static UNMERGED: LazyLock<Mutex<UnmergedCache>> = LazyLock::new(Default::default);
 
 pub(super) const MAX_SIZE: u64 = 5 * 1024 * 1024;
 
@@ -103,6 +111,16 @@ fn lines(path: &Path) -> Option<(usize, usize)> {
 }
 
 pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Vec<FileChange>> {
+    list_changes_with(env, repo, from, to, None)
+}
+
+pub fn list_changes_with(
+    env: &Env,
+    repo: &Path,
+    from: &Side,
+    to: &Side,
+    cached: Option<Vec<FileChange>>,
+) -> Result<Vec<FileChange>> {
     use Side::*;
     if from == to {
         return Ok(vec![]);
@@ -114,7 +132,10 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
         _ => None,
     };
     if let Some(keep) = keep {
-        let changes = status::status(env, repo)?.changes;
+        let changes = match cached {
+            Some(changes) => changes,
+            None => status::summary(env, repo)?.changes,
+        };
         return Ok(changes.into_iter().filter(keep).collect());
     }
     let mut args = vec!["diff", "--name-status", "-z", "-M"];
@@ -138,7 +159,10 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
     args.push("--");
     // Read before the diff, so a file added or committed meanwhile is in one of the two.
     let mut new = match (from, to) {
-        (Rev { .. }, Worktree) => status::status(env, repo)?.changes,
+        (Rev { .. }, Worktree) => match cached {
+            Some(changes) => changes,
+            None => status::status(env, repo)?.changes,
+        },
         _ => vec![],
     };
     new.retain(|c| c.conflicted || c.index == '?');
@@ -146,6 +170,21 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
     let known: HashSet<String> = new.iter().map(|c| c.path.clone()).collect();
     new.extend(changes.into_iter().filter(|c| !known.contains(&c.path)));
     Ok(new)
+}
+
+/// Files changed on `head` since its merge-base with `base`.
+pub(crate) fn list_branch_changes(
+    env: &Env,
+    repo: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Vec<FileChange>> {
+    if base == head {
+        return Ok(vec![]);
+    }
+    let range = format!("{}...{}", arg(base)?, arg(head)?);
+    let args = ["diff", "--name-status", "-z", "-M", &range, "--"];
+    Ok(parse_name_status(&out(env, repo, &args, Kind::Read)?))
 }
 
 /// `X\0path\0` or, for renames and copies, `R100\0old\0new\0`. The letter goes in `index`.
@@ -559,20 +598,89 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Content::Missing),
         Err(e) => return Err(e.into()),
     };
-    let unmerged = out(
-        env,
-        repo,
-        &["ls-files", "-u", "-z", "--", &literal(path)],
-        Kind::Read,
-    )?;
-    Ok(match content {
-        Content::Text { text, .. } if !unmerged.is_empty() => {
-            let has = |stage: &str| unmerged.contains(&format!(" {stage}\t"));
-            let deleted = has("1") && !(has("2") && has("3"));
-            Content::Conflicted { text, deleted }
-        }
-        c => c,
+    let Content::Text { text, fixed } = content else {
+        return Ok(content);
+    };
+    let key = if path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    };
+    Ok(match unmerged_stages(env, repo, &key)? {
+        Some(stages) => Content::Conflicted {
+            text,
+            deleted: (stages & 1 != 0) && (stages & 6 != 6),
+        },
+        None => Content::Text { text, fixed },
     })
+}
+
+fn custom_index(env: &Env) -> bool {
+    env.vars.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("GIT_INDEX_FILE")
+            || k.eq_ignore_ascii_case("GIT_DIR")
+            || k.eq_ignore_ascii_case("GIT_COMMON_DIR")
+            || k.eq_ignore_ascii_case("GIT_WORK_TREE")
+    })
+}
+
+#[cfg(unix)]
+fn index_stamp(meta: &fs::Metadata) -> IndexStamp {
+    use std::os::unix::fs::MetadataExt;
+    (meta.modified().ok(), meta.len(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn index_stamp(meta: &fs::Metadata) -> IndexStamp {
+    (meta.modified().ok(), meta.len(), 0)
+}
+
+fn parse_unmerged(text: &str) -> HashMap<String, u8> {
+    let mut map = HashMap::new();
+    for entry in text.split('\0') {
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let bit = match meta.rsplit(' ').next() {
+            Some("1") => 1,
+            Some("2") => 2,
+            Some("3") => 4,
+            _ => continue,
+        };
+        *map.entry(path.to_owned()).or_insert(0) |= bit;
+    }
+    map
+}
+
+fn unmerged_stages(env: &Env, repo: &Path, path: &str) -> Result<Option<u8>> {
+    if custom_index(env) {
+        let text = out(
+            env,
+            repo,
+            &["ls-files", "-u", "-z", "--", &literal(path)],
+            Kind::Read,
+        )?;
+        return Ok(parse_unmerged(&text).get(path).copied());
+    }
+    let git = git_dir(env, repo)?;
+    let stamp = match fs::metadata(git.join("index")) {
+        Ok(meta) => index_stamp(&meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if let Some((cached, map)) = UNMERGED.lock().unwrap_or_else(|e| e.into_inner()).get(&git)
+        && *cached == stamp
+    {
+        return Ok(map.get(path).copied());
+    }
+    let text = out(env, repo, &["ls-files", "-u", "-z"], Kind::Read)?;
+    let map = parse_unmerged(&text);
+    let stages = map.get(path).copied();
+    UNMERGED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(git, (stamp, map));
+    Ok(stages)
 }
 
 #[cfg(test)]

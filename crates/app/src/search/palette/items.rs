@@ -32,7 +32,7 @@ const SYNC: [&str; 6] = [
 ];
 const BRANCHES: [&str; 3] = ["vcs.checkout", "vcs.newBranch", "vcs.deleteBranch"];
 /// The most of one group while everything is searched.
-const FEW: usize = 5;
+pub(super) const FEW: usize = 5;
 
 type Group = (&'static str, Vec<Row>);
 
@@ -204,7 +204,9 @@ impl Palette {
             .partition(|i| matches!(i, Item::Action(a, _) if a.group == actions::Group::Plugins));
         let mut about = hits(&pages, "");
         let typed = query.to_lowercase();
-        if !(actions.iter()).any(|a| a.text().to_lowercase().starts_with(&typed)) {
+        if there.is_empty()
+            && !(actions.iter()).any(|a| a.text().to_lowercase().starts_with(&typed))
+        {
             there.append(&mut about);
         }
         let mut rows = listed(vec![
@@ -215,7 +217,7 @@ impl Palette {
             ("Settings", few(about)),
             ("Files", self.files.clone()),
             ("Branches", few(hits(&self.branches, query))),
-            ("Merge requests", few(hits(&merge_requests(cx), query))),
+            ("Merge requests", self.merge_requests(query, cx)),
             ("Plugins", few(hits(&plugins, query))),
         ]);
         self.append_ext_docs(&mut rows);
@@ -239,18 +241,17 @@ impl Palette {
                 false => hits(&items, ""),
             };
         }
-        let recent = if query.is_empty() {
-            dock::recent_tabs(cx)
-        } else {
-            vec![]
-        };
+        let recent: Vec<_> = dock::recent_tabs(cx)
+            .into_iter()
+            .filter(|tab| query.is_empty() || !matches!(tab.doc, Doc::Chat { .. }))
+            .collect();
         let mut missions = vec![Item::Session(MAIN.into(), MAIN_NAME.into())];
         missions.extend(
             (w.sessions().iter())
                 .filter(|s| s.visible())
                 .map(session_item),
         );
-        let tabs: Vec<_> = dock::switchable_tabs(cx, query.is_empty())
+        let tabs: Vec<_> = dock::switchable_tabs(cx)
             .into_iter()
             .map(|(id, title)| Item::Tab(title, id))
             .collect();
@@ -260,7 +261,7 @@ impl Palette {
             .collect();
         let mut groups = vec![
             ("Needs you", hits(&waiting_items(cx), query)),
-            ("Recent", hits(&recent_items(&recent, cx), "")),
+            ("Recent", hits(&recent_items(&recent, cx), query)),
             ("Missions", hits(&missions, query)),
             ("Tabs", hits(&tabs, query)),
             (
@@ -428,17 +429,14 @@ impl Palette {
                 chat.open(cx);
             }
             Item::Waiting(_, entry) => waiting::open(&entry, cx),
-            Item::Mr { repo, number, .. } => {
-                crate::window::enter_session(window, cx);
-                dock::open_doc(Doc::Mr { repo, number }, true, window, cx);
-            }
+            Item::Mr { repo, number, .. } => dock::show_mr(repo, number, window, cx),
             Item::Branch { repo, target, .. } => {
                 repos::checkout(cx, &repo, target).detach();
             }
             Item::ExternalDoc(hit) => {
                 crate::plugins::open_ext_doc(hit, window, cx);
             }
-            Item::Group(_) | Item::ExternalDocError(_) => {}
+            Item::Group(_) | Item::Notice { .. } => {}
         }
     }
 }
@@ -512,22 +510,6 @@ fn checkouts(repos: Vec<RepoInfo>, query: &str) -> Vec<Row> {
         indices: vec![],
     }));
     rows
-}
-
-/// Those already read for a repository of the current session.
-fn merge_requests(cx: &App) -> Vec<Item> {
-    let w = Workspace::get(cx);
-    let of_repo = |repo: &RepoInfo| {
-        let repo = repo.path.clone();
-        kernel::forge::loaded_mrs(cx, w.scope().id(), &repo)
-            .into_iter()
-            .map(move |mr| Item::Mr {
-                title: format!("!{} {}", mr.number, mr.title),
-                repo: repo.clone(),
-                number: mr.number,
-            })
-    };
-    w.session_repos().iter().flat_map(of_repo).collect()
 }
 
 fn waiting_items(cx: &App) -> Vec<Item> {
@@ -623,6 +605,11 @@ impl Palette {
                 _ => None,
             })
             .collect();
+        let saved = self
+            .chats
+            .as_ref()
+            .filter(|s| s.query == query)
+            .and_then(|s| s.matches.as_ref());
         for item in items {
             let Item::Chat(_, owner, chat) = item else {
                 continue;
@@ -630,7 +617,17 @@ impl Palette {
             if found.contains(&std::rc::Rc::as_ptr(chat)) {
                 continue;
             }
+            let in_saved = saved.is_some_and(|ids| {
+                ids.contains(&chat.key(cx))
+                    || chat.tab.chat.as_ref().is_some_and(|c| {
+                        c.read(cx)
+                            .sessions
+                            .iter()
+                            .any(|s| s.read(cx).id.as_deref().is_some_and(|id| ids.contains(id)))
+                    })
+            });
             let matches = fuzzy::among(query, &[owner, &chat.tab.place])
+                || in_saved
                 || (chat.tab.chat.as_ref()).is_some_and(|chat| self.said(chat, query, cx));
             if matches {
                 rows.push(Row {
@@ -731,5 +728,65 @@ fn session_item(set: &detached_core::sessions::Workset) -> Item {
         Item::Archived(set.id.clone(), set.name.clone())
     } else {
         Item::Session(set.id.clone(), set.name.clone())
+    }
+}
+
+/// Normalizes a pasted file query: strips a trailing line place, turns `\` into `/`, and trims a
+/// matching repository folder (narrowing `repos` to it).
+pub(super) fn file_query(
+    raw: &str,
+    repos: Vec<String>,
+) -> Option<(String, Option<u32>, Vec<String>)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (path, line) = detached_core::links::split_place(raw);
+    let inside = repos
+        .iter()
+        .filter_map(|repo| {
+            let rel = detached_core::any_path::inside_slashed(path, repo)?;
+            (!rel.is_empty()).then(|| (repo.len(), repo.clone(), rel))
+        })
+        .max_by_key(|(len, _, _)| *len);
+    let (query, repos) = match inside {
+        Some((_, repo, rel)) => (rel, vec![repo]),
+        None => {
+            let slashed = path.replace('\\', "/");
+            let mut clean = slashed.as_str();
+            while let Some(rest) = clean.strip_prefix("./") {
+                clean = rest;
+            }
+            (clean.to_owned(), repos)
+        }
+    };
+    (!query.is_empty()).then_some((query, line, repos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_query;
+
+    #[test]
+    fn file_query_splits_place_normalizes_slashes_and_strips_repo_root() {
+        let unix = vec!["/work/api".into(), "/work/web".into()];
+        assert_eq!(
+            file_query("src/main.rs:42:7", unix.clone()),
+            Some(("src/main.rs".into(), Some(42), unix.clone()))
+        );
+        assert_eq!(
+            file_query(r".\sub\leaf.txt#L12-L20", unix.clone()),
+            Some(("sub/leaf.txt".into(), Some(12), unix.clone()))
+        );
+        assert_eq!(
+            file_query("/work/web/notes.txt:2", unix),
+            Some(("notes.txt".into(), Some(2), vec!["/work/web".into()]))
+        );
+        let win = vec![r"C:\work\api".into(), r"C:\work\web".into()];
+        assert_eq!(
+            file_query(r"C:\work\web\src\main.rs:10", win),
+            Some(("src/main.rs".into(), Some(10), vec![r"C:\work\web".into()]))
+        );
+        assert_eq!(file_query("  #L42 ", vec!["/work/api".into()]), None);
     }
 }

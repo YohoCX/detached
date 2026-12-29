@@ -324,13 +324,16 @@ everywhere!(
 
 everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     let me = &mut Person::at(place, |sb| {
-        common::pushed(sb, "api");
+        let api = common::pushed(sb, "api");
         common::pushed(sb, "web");
+        let ws = common::mission::workspace(sb);
+        api::add_folder(&sb.state, Some(ws), api.display().to_string()).unwrap();
     });
     me.goes_to("Repositories");
     me.menu_of("api");
     me.press("Remove from the list");
     me.sees("api is off the list");
+    assert!(me.stands_still().called("api").is_empty());
     me.press("Undo");
     me.press("api");
     me.sees("Pick a file");
@@ -646,3 +649,49 @@ everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
     let made = me.sb.path("repos/web/from-menu.txt");
     me.comes_to("the shell did not run in web", |_| made.exists());
 });
+
+everywhere!(
+    an_added_folder_with_subfolders_is_marked_read_only_and_removed,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            for rel in [
+                "bundle/g1/alpha",
+                "bundle/g1/beta",
+                "bundle/g2/gamma",
+                "bundle/g2/delta",
+                "single/lone",
+            ] {
+                let at = sb.path(rel);
+                std::fs::create_dir_all(&at).unwrap();
+                sb.git(&at, &["init", "-q", "-b", "main"]);
+                sb.commit(&at, "README.md", "hi\n", "init");
+            }
+            let ws = common::mission::workspace(sb);
+            for dir in ["bundle", "single"] {
+                let at = sb.path(dir).display().to_string();
+                api::add_folder(&sb.state, Some(ws.clone()), at).unwrap();
+            }
+        });
+        me.goes_to("Repositories");
+        me.sees("alpha");
+        me.sees("lone");
+        me.sees_no("There is no repository in this folder now");
+        me.press_by("bundle", "More");
+        me.press("Read only");
+        me.press("alpha");
+        me.sees("Pick a file");
+        me.sees_no("New mission here");
+        me.goes_to("Repositories");
+        me.press_by("bundle", "More");
+        me.press("Remove the folder from the list");
+        me.sees("bundle is off the list");
+        me.sees_no("alpha");
+        me.sees_no("gamma");
+        me.press_by("single", "More");
+        me.press("Remove the folder from the list");
+        me.sees("single is off the list");
+        me.sees_no("lone");
+        me.sees("api");
+    }
+);

@@ -19,6 +19,7 @@ use crate::git::runner::{self, Kind, out};
 use crate::sessions::Workset;
 use crate::state::{AppState, Cancel};
 use crate::types::*;
+pub use http::is_backoff;
 use project::Remote;
 pub(crate) use project::pushes_to;
 
@@ -101,7 +102,7 @@ pub trait Forge: Sync {
 }
 
 /// MRs per list, the most recently updated.
-const LIST: usize = 50;
+pub const LIST: usize = 50;
 const DONE_CAP: usize = 256;
 
 /// Whether an API base answers, in unix seconds.

@@ -7,6 +7,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder,
 };
+use kernel::resource::Known;
 use kernel::settings::Settings;
 use kit::Tone;
 use kit::basis::{Icon, column, row};
@@ -189,6 +190,10 @@ impl Page {
         let warning = (!matches!(p.state, State::Broken(_)))
             .then(|| p.manifest.tracker_warning())
             .flatten();
+        let theme_note = (!matches!(p.state, State::Broken(_))
+            && p.scope != Scope::Global
+            && !p.manifest.themes.is_empty())
+        .then_some("Its themes show when it is installed for every workspace");
         let (line, tone) = state(p, update);
         let title = plugin_title(p);
         let look = (p.state == State::Consent).then(|| {
@@ -236,6 +241,9 @@ impl Page {
             .when_some(warning, |r, msg| {
                 r.under(said(id("warning"), msg, Tone::Waits))
             })
+            .when_some(theme_note, |r, msg| {
+                r.under(said(id("theme_scope"), msg, Tone::Dim))
+            })
             .when(open, |r| r.under(self.details(p, &id, cx)))
             .when_some(self.update.as_ref(), |r, (scope, of, view)| {
                 match here(scope, of) {
@@ -277,13 +285,18 @@ impl Page {
         let mut parts = vec![];
         let host_path = self.host_path(cx).map(IntoElement::into_any_element);
         parts.extend(host_path);
-        let none = (all.is_empty() && own.is_empty()).then(|| match list.loading() {
-            true => empty("Loading"),
-            false => empty("No plugins yet").button(
-                button("plugins.none.catalog", "Open the Catalog")
-                    .on_click(|_, _, cx| crate::settings::open(cx, "catalog")),
-            ),
-        });
+        let none = (all.is_empty() && own.is_empty())
+            .then(|| match list.known() {
+                Known::Reading => Some(empty("Loading")),
+                Known::Failed(_) => None,
+                Known::Is(..) => Some(
+                    empty("No plugins yet").button(
+                        button("plugins.none.catalog", "Open the Catalog")
+                            .on_click(|_, _, cx| crate::settings::open(cx, "catalog")),
+                    ),
+                ),
+            })
+            .flatten();
         let every = div()
             .children(none)
             .child(section("plugins.section.global", settings().children(all)));

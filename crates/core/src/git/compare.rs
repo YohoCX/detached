@@ -11,33 +11,46 @@ use crate::said::Refusal;
 use crate::types::CompareBase;
 
 pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
-    let exists = |r: &str| {
-        let o = run(
-            env,
-            repo,
-            &["rev-parse", "-q", "--verify", r],
-            Kind::Read,
-            Opts::default(),
-        );
-        o.is_ok_and(|o| o.code == 0)
-    };
-    let head = ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"];
-    let origin = run(env, repo, &head, Kind::Read, Opts::default())?;
-    Some(origin.text().trim().to_string())
-        .filter(|b| !b.is_empty() && exists(b))
-        .or_else(|| {
-            [
-                "refs/remotes/origin/dev",
-                "refs/remotes/origin/main",
-                "refs/remotes/origin/master",
-                "refs/heads/dev",
-                "refs/heads/main",
-                "refs/heads/master",
-            ]
-            .into_iter()
-            .find(|b| exists(b))
-            .map(String::from)
-        })
+    const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
+    const CANDIDATES: [&str; 6] = [
+        "refs/remotes/origin/dev",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+        "refs/heads/dev",
+        "refs/heads/main",
+        "refs/heads/master",
+    ];
+    let args = [
+        "for-each-ref",
+        "--format=%(refname) %(objectname) %(symref)",
+        ORIGIN_HEAD,
+        CANDIDATES[0],
+        CANDIDATES[1],
+        CANDIDATES[2],
+        CANDIDATES[3],
+        CANDIDATES[4],
+        CANDIDATES[5],
+    ];
+    let text = out(env, repo, &args, Kind::Read)?;
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split(' ');
+        let (Some(name), Some(oid)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let symref = parts.next().unwrap_or("");
+        if oid.is_empty() {
+            continue;
+        }
+        if name == ORIGIN_HEAD && !symref.is_empty() {
+            return Ok(symref.to_owned());
+        }
+        found.push(name);
+    }
+    CANDIDATES
+        .into_iter()
+        .find(|c| found.contains(c))
+        .map(String::from)
         .ok_or_else(|| Error::Other("no default branch found; type one to compare with".into()))
 }
 
@@ -140,7 +153,18 @@ fn with(env: &Env, repo: &Path, name: &str, bases: &[&str]) -> Result<CompareBas
 
 /// How many commits the branch `target`, on its server or here, has that `checkout` does not.
 /// `reference` is what the work began from, which names the server.
-pub(crate) fn behind(env: &Env, checkout: &Path, reference: &str, target: &str) -> Result<u32> {
+#[cfg(test)]
+fn behind(env: &Env, checkout: &Path, reference: &str, target: &str) -> Result<u32> {
+    Ok(behind_with_refs(env, checkout, reference, target)?.0)
+}
+
+/// Like `behind`, also returning the resolved SHAs of `refs/heads/{target}` and `refs/remotes/{reference}`.
+pub(crate) fn behind_with_refs(
+    env: &Env,
+    checkout: &Path,
+    reference: &str,
+    target: &str,
+) -> Result<(u32, Option<String>, Option<String>)> {
     let read = |args: &[&str]| out(env, checkout, args, Kind::Read);
     let places = [
         format!("refs/remotes/{reference}"),
@@ -148,23 +172,45 @@ pub(crate) fn behind(env: &Env, checkout: &Path, reference: &str, target: &str) 
         format!("refs/heads/{target}"),
     ];
     let [there, origin, here] = places.each_ref().map(String::as_str);
-    let found = read(&["for-each-ref", "--format=%(refname)", there, origin, here])?;
-    let found: Vec<_> = (found.lines())
-        .filter(|name| places.iter().any(|place| place == name))
-        .collect();
-    let on_server = found.iter().any(|name| *name != here);
+    let found = read(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        there,
+        origin,
+        here,
+    ])?;
+    let mut refs = vec![];
+    let (mut target_head, mut server_head) = (None, None);
+    for line in found.lines() {
+        let Some((name, sha)) = line.split_once(' ') else {
+            continue;
+        };
+        if !places.iter().any(|place| place == name) {
+            continue;
+        }
+        if !sha.is_empty() {
+            if name == here {
+                target_head = Some(sha.to_owned());
+            } else if name == there {
+                server_head = Some(sha.to_owned());
+            }
+        }
+        refs.push(name);
+    }
+    let on_server = refs.iter().any(|name| *name != here);
     if !on_server
         && !read(&["remote"])?.is_empty()
         && read(&["for-each-ref", "--count=1", "refs/remotes"])?.is_empty()
     {
         return Err(Error::Other(format!("{target} was never fetched")));
     }
-    if found.is_empty() {
+    if refs.is_empty() {
         return Err(Error::Other(format!("there is no {target} any more")));
     }
-    let args = [&["rev-list", "--count"], &found[..], &["--not", "HEAD"]].concat();
+    let args = [&["rev-list", "--count"], &refs[..], &["--not", "HEAD"]].concat();
     let count = read(&args)?;
-    count.trim().parse().map_err(|_| Error::Other(count))
+    let count = count.trim().parse().map_err(|_| Error::Other(count))?;
+    Ok((count, target_head, server_head))
 }
 
 #[cfg(test)]
@@ -222,6 +268,18 @@ mod tests {
         let repo = sb.clone_pair("api");
         let head = "refs/remotes/origin/HEAD";
         sb.git(&repo, &["symbolic-ref", head, "refs/remotes/origin/old"]);
+        let trace = sb.path("git.trace");
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("GIT_TRACE".into(), trace.display().to_string()));
+        let got = default_base(&sb.state.env(), &repo).unwrap();
+        assert_eq!(got, "refs/remotes/origin/main");
+        let ran = std::fs::read_to_string(&trace).unwrap_or_default();
+        let count = ran.lines().filter(|l| l.contains("built-in: git ")).count();
+        assert_eq!(count, 1, "{ran}");
         let base = with_base(&sb.state.env(), &repo, None).unwrap();
         assert_eq!(base.base, "origin/main");
     }

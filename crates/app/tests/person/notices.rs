@@ -121,3 +121,54 @@ fn a_click_on_the_words_of_a_notice_leaves_the_keyboard_alone() {
     me.waits(11);
     me.sees_no("Saved the notes");
 }
+
+#[test]
+fn a_failed_load_shows_no_empty_state_beneath_its_error() {
+    let mut of = None;
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        let topic = crate::common::mission::topic(sb, &["api"]);
+        std::fs::write(sb.state.config_dir.join("plugins"), "").unwrap();
+        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/tests/fixtures/revmux/thread-history");
+        common::Sandbox::copy_tree(&from, &topic.trees[0].join(".revmux/tasks/thread-history"));
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let mut wrong = vec![];
+
+    me.press("Retry payments");
+    me.press("Add a tool");
+    me.press("Council");
+    me.press("thread-history · 4 rounds");
+    me.sees("04 · review");
+    let tasks = topic.trees[0].join(".revmux/tasks");
+    std::fs::remove_dir_all(&tasks).unwrap();
+    std::fs::write(&tasks, "").unwrap();
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("os error");
+    if me.stands_still().says("This task has no rounds.") {
+        wrong.push("council task showed empty state beneath error");
+    }
+
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.sees("os error");
+    if me.stands_still().says("No plugins yet") {
+        wrong.push("installed plugins showed empty state beneath error");
+    }
+    me.key("escape");
+
+    me.answers_are_lost(true);
+    me.key("secondary-shift-space");
+    me.key("p");
+    me.sees("The link to the other machine broke off");
+    if me
+        .stands_still()
+        .says("Nothing started from here listens on a port.")
+    {
+        wrong.push("ports showed empty state beneath error");
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

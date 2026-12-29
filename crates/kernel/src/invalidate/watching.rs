@@ -71,10 +71,8 @@ impl Watched {
                 repo(local, info, false);
             }
         }
-        for info in waiting::repos(cx) {
-            for (workspace, _) in waiting::Waiting::get(cx).places(&info.path) {
-                repo(&ScopeId::local(workspace.clone()), info, false);
-            }
+        for (scope, info) in waiting::watched_repos(cx) {
+            repo(scope, info, false);
         }
         for local in locals {
             for info in w.session_repos_in(local) {
@@ -103,7 +101,7 @@ impl Watched {
                                 read_only: false,
                                 held: false,
                             });
-                        repo(&entry.scope, &info, true);
+                        repo(&entry.scope, &info, entry.trees.contains(path));
                     }
                     WatchPath::File(path) if Path::new(path).is_absolute() => {
                         plan.files
@@ -126,6 +124,7 @@ impl Watched {
 pub(super) struct Watch {
     watcher: Arc<Watcher>,
     pub(super) applied: Option<Watched>,
+    pub(super) refresh: bool,
     pub(super) rearm: bool,
     busy: bool,
     errors: HashSet<String>,
@@ -157,6 +156,7 @@ pub fn watch(cx: &mut App) {
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
+        refresh: false,
         rearm: false,
         busy: false,
         errors: HashSet::new(),
@@ -175,7 +175,10 @@ pub fn watch(cx: &mut App) {
 /// Whether the watcher watches the workspace as it is now.
 pub fn watching(cx: &App) -> bool {
     cx.try_global::<Watch>().is_some_and(|watch| {
-        !watch.busy && !watch.rearm && watch.applied.as_ref() == Some(&Watched::new(cx))
+        !watch.busy
+            && !watch.refresh
+            && !watch.rearm
+            && watch.applied.as_ref() == Some(&Watched::new(cx))
     })
 }
 
@@ -185,19 +188,32 @@ pub(super) fn follow(cx: &mut App) {
     if watch.busy {
         return;
     }
-    if !watch.rearm && watch.applied.as_ref() == Some(&want) {
+    if watch.applied.is_none() && want == Watched::default() {
+        watch.applied = Some(want);
+        watch.refresh = false;
+        watch.rearm = false;
         watches_ready(cx);
         return;
     }
+    if !watch.refresh && !watch.rearm && watch.applied.as_ref() == Some(&want) {
+        watches_ready(cx);
+        return;
+    }
+    let rearm = std::mem::take(&mut watch.rearm);
+    watch.refresh = false;
     watch.busy = true;
-    watch.rearm = false;
     let watcher = watch.watcher.clone();
+    let armed = super::status_seq(cx);
     let repos: Vec<_> = want.repos.values().cloned().collect();
     let paths: Vec<_> = want.worktrees.iter().cloned().collect();
     let files = want.files.keys().cloned().collect();
     let dirs = want.dirs.clone();
     let set = blocking::run(cx, move || {
-        watcher.set_all(&repos, &paths, &files, &dirs);
+        if rearm {
+            watcher.rearm(&repos, &paths, &files, &dirs);
+        } else {
+            watcher.set_all(&repos, &paths, &files, &dirs);
+        }
         watcher.skipped()
     });
     crate::spawn(cx, async move |cx| {
@@ -207,14 +223,15 @@ pub(super) fn follow(cx: &mut App) {
             let watch = cx.global_mut::<Watch>();
             (watch.busy, watch.skipped) = (false, skipped);
             let before = watch.applied.replace(want.clone());
-            // What changed before it was watched is read now, also when more is wanted by now.
+            // What changed before it was watched is read now, unless a load already began after arming.
             for path in want.worktrees.intersection(&current.worktrees) {
                 for target @ (scope, repo) in
                     want.targets[path].intersection(&current.targets[path])
                 {
                     if before.as_ref().is_none_or(|b| {
                         !b.worktrees.contains(path) || !b.targets[path].contains(target)
-                    }) {
+                    }) && !super::status_started_since(cx, scope, path, armed)
+                    {
                         status_in(cx, scope, repo).detach();
                     }
                 }

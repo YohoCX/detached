@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use detached_core::error::Error;
 use detached_core::git::worktree::Preview;
@@ -166,29 +166,12 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
                 .collect();
             s.error = None;
             s.loading = None;
-            let id = set.id.clone();
             s.dialog = Some(Dialog::Form(Form {
-                scope: scope.clone(),
+                scope,
                 set,
                 rows,
                 existing: vec![],
-            }));
-            let task = scope.worktree_candidates(cx);
-            s.candidates = Some(cx.spawn(async move |this, cx| {
-                let result = task.await;
-                _ = this.update(cx, |s, cx| {
-                    if let Some(Dialog::Form(f)) = &mut s.dialog
-                        && f.scope.id() == scope.id()
-                        && f.set.id == id
-                    {
-                        match result {
-                            Ok(rows) => f.existing = rows,
-                            Err(e) => s.error = Some(e.to_string()),
-                        }
-                        cx.notify();
-                    }
-                    s.candidates = None;
-                });
+                fetched: HashSet::new(),
             }));
             cx.refresh_windows();
         });
@@ -325,6 +308,7 @@ struct Form {
     set: Workset,
     rows: Vec<Row>,
     existing: Vec<Candidate>,
+    fetched: HashSet<String>,
 }
 
 struct Row {
@@ -370,7 +354,7 @@ struct Sheet {
     branch: Entity<FieldState>,
     dialog: Option<Dialog>,
     loading: Option<Task<()>>,
-    candidates: Option<Task<()>>,
+    candidates: Option<(String, Task<()>)>,
     op: Option<(Scope, String)>,
     busy: bool,
     stop: bool,
@@ -408,6 +392,27 @@ impl Sheet {
                     && c.refusal.is_none()
             });
         }
+        let checked_repo = form
+            .rows
+            .iter()
+            .find(|r| r.checked)
+            .map(|r| r.repo.path.clone());
+        let (cand_scope, cand_id, load_repo) = match checked_repo {
+            Some(repo)
+                if !form.fetched.contains(&repo)
+                    && self
+                        .candidates
+                        .as_ref()
+                        .is_none_or(|(in_flight, _)| *in_flight != repo) =>
+            {
+                (
+                    Some(form.scope.clone()),
+                    Some(form.set.id.clone()),
+                    Some(repo),
+                )
+            }
+            _ => (None, None, None),
+        };
         let requests: Vec<_> = form
             .rows
             .iter_mut()
@@ -419,6 +424,33 @@ impl Sheet {
             })
             .collect();
         self.loading = None;
+        if let (Some(scope), Some(id), Some(repo)) = (cand_scope, cand_id, load_repo) {
+            let task = scope.worktree_candidates(cx, Some(repo.clone()));
+            let key = repo.clone();
+            let load = cx.spawn(async move |this, cx| {
+                let result = task.await;
+                _ = this.update(cx, |s, cx| {
+                    if let Some(Dialog::Form(f)) = &mut s.dialog
+                        && f.scope.id() == scope.id()
+                        && f.set.id == id
+                    {
+                        match result {
+                            Ok(rows) => {
+                                f.existing.retain(|c| {
+                                    c.repo != repo && !rows.iter().any(|r| r.path == c.path)
+                                });
+                                f.existing.extend(rows);
+                                f.fetched.insert(repo);
+                            }
+                            Err(e) => s.error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    }
+                    s.candidates = None;
+                });
+            });
+            self.candidates = Some((key, load));
+        }
         if !requests.is_empty() {
             let (indices, requests): (Vec<_>, _) = requests.into_iter().unzip();
             let task = form.scope.preview_provision(cx, None, requests);

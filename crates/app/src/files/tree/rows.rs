@@ -159,22 +159,11 @@ impl Line {
                 } else {
                     ("private.local", "Make local")
                 };
-                let (repo_m, kind_m, name_m, tree_m) = (
-                    repo.clone(),
-                    entry.kind.clone(),
-                    entry.name.clone(),
-                    tree.clone(),
-                );
-                let move_item = item(id, label).on_click(move |_, cx| {
+                let (repo_m, entry_m, tree_m) = (repo.clone(), entry.clone(), tree.clone());
+                let move_item = item(id, label).on_click(move |window, cx| {
                     tree_m
                         .update(cx, |t, cx| {
-                            t.move_private(
-                                repo_m.clone(),
-                                kind_m.clone(),
-                                name_m.clone(),
-                                share,
-                                cx,
-                            );
+                            t.move_private(repo_m.clone(), entry_m.clone(), window, cx);
                         })
                         .ok();
                 });

@@ -9,7 +9,7 @@ use detached_core::processes;
 use detached_core::state::Cancel;
 use detached_core::update::Install;
 use detached_core::update::testutil::{Server, keys};
-use detached_remote::{PathKind, SecretKey, enrollment_code};
+use detached_remote::{OwnedRelay, PathKind, Relays, SecretKey, enrollment_code};
 use gpui_kit::{App, SystemNotificationResponse, Task, VisualTestContext};
 use kernel::remote::NetEndpoint;
 use kernel::update::{HostInstaller, Update, serve_host};
@@ -82,6 +82,54 @@ fn a_machine_out_of_reach_is_read_from_what_is_kept_and_tried_again() {
     me.has_the_line_again();
     me.sees_no("Reconnecting to Home");
     me.hears("Payments wait");
+}
+
+#[test]
+fn retrying_a_machine_wakes_all_of_its_workspaces() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        for name in ["Shop", "Bank"] {
+            let folder = sb.path(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::rename(common::pushed(sb, name), folder.join(name)).unwrap();
+            let ws = api::save_workspace(&sb.state, name.into(), None).unwrap();
+            api::add_folder(&sb.state, Some(ws), folder.display().to_string()).unwrap();
+        }
+    });
+    me.key("secondary-o");
+    me.press_line("Bank");
+    me.stands_still();
+    me.key("secondary-o");
+    me.menu_of("Shop");
+    me.press_item("Open in a new window");
+    me.is_taken_to("Shop");
+    me.loses_the_line();
+
+    me.waits(65);
+    me.sees("Home is unreachable");
+    me.goes_to_the_window_of("Bank");
+    me.sees("Home is unreachable");
+    me.press("Retry now");
+    me.sees("Reconnecting to Home");
+    me.goes_to_the_window_of("Shop");
+    assert!(me.stands_still().times("Reconnecting to Home") > 0);
+
+    me.waits(65);
+    me.sees("Home is unreachable");
+    me.key("secondary-o");
+    me.press("Connect");
+    me.sees("Reconnecting to Home");
+    me.goes_to_the_window_of("Bank");
+    assert!(me.stands_still().times("Reconnecting to Home") > 0);
+
+    me.waits(65);
+    me.sees("Home is unreachable");
+    me.goes_to_the_window_of("Shop");
+    me.sees("Home is unreachable");
+    comes_home(me);
+    me.press("Try now");
+    me.sees("Connecting again");
+    me.goes_to_the_window_of("Bank");
+    assert!(me.stands_still().times("Reconnecting to Home") > 0);
 }
 
 #[test]
@@ -447,6 +495,7 @@ fn the_network_page_of_a_machine_changes_that_machine() {
     me.sees("Its network blocks direct traffic (UDP)");
     me.sees("Open");
     me.press("Public relays");
+    me.press("Turn off");
     me.press("Let other computers in");
     me.sees("On. None has connected yet");
     let set = |me: &mut Person| {
@@ -460,6 +509,69 @@ fn the_network_page_of_a_machine_changes_that_machine() {
     me.key("escape");
     comes_home(me);
     assert_eq!(set(me), [Some(false), Some(true)]);
+}
+
+#[test]
+fn removing_the_last_relay_of_another_machine_asks_first() {
+    let id = SecretKey::generate().public();
+    let seed = Relays {
+        public: true,
+        owned: vec![OwnedRelay {
+            url: "https://relay.example.dev/".parse().unwrap(),
+            id,
+        }],
+    };
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        common::pushed(sb, "api");
+        let value = serde_json::to_value(&seed).unwrap();
+        sb.state.set_block(remote::RELAY_BLOCK, value).unwrap();
+    });
+    let wait_public = |me: &mut Person, on: bool| {
+        me.comes_to(&format!("Public relays was not {on}"), |l| {
+            l.called("Public relays").first().and_then(|e| e.checked()) == Some(on)
+        });
+    };
+    me.opens_settings("Connections", "Network");
+    me.sees("Network of Home");
+    // Another relay remains, so turning off Public relays saves at once.
+    me.press("Public relays");
+    me.sees_no("Keep");
+    wait_public(me, false);
+    // Only the owned relay remains: removing it warns that Home may be cut off.
+    me.press("Remove");
+    me.sees("Cancel");
+    let look = me.stands_still();
+    assert!(
+        look.times("Only someone at Home") > 0,
+        "missing cutoff warning{}",
+        look.describe()
+    );
+    me.press("Cancel");
+    me.sees("relay.example.dev");
+    // With Public relays back on, removing the owned relay does not warn of cutting Home off.
+    me.press("Public relays");
+    wait_public(me, true);
+    me.press("Remove");
+    me.sees("Cancel");
+    me.sees_no("Only someone at Home");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("relay.example.dev");
+    // Only Public relays remain on Home: turning it off asks first.
+    me.press("Public relays");
+    me.sees("Only someone at Home");
+    me.press("Keep");
+    me.sees_no("Only someone at Home");
+    wait_public(me, true);
+    me.press("Public relays");
+    me.press("Turn off");
+    wait_public(me, false);
+    // Turning off the last relay on this computer does not ask.
+    me.key("escape");
+    comes_home(me);
+    me.opens_settings("Connections", "Network");
+    me.press("Public relays");
+    me.sees_no("Keep");
+    wait_public(me, false);
 }
 
 #[test]
@@ -677,4 +789,23 @@ fn a_page_opened_while_its_machine_is_away_is_read_when_it_is_back() {
         me.sees(words);
         me.sees_no("Home cannot be reached now");
     }
+}
+
+#[test]
+fn finished_work_is_not_listed_when_a_machine_goes_offline() {
+    let words = "Send letters\nfake: wait go; say Sent";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Thinking");
+    me.loses_the_line();
+    me.sees("Reconnecting to Home");
+    me.has_the_line_again();
+    me.sees_no("Reconnecting to Home");
+    std::fs::write(me.sb.path("claude/go"), "").unwrap();
+    me.hears("Sent");
+    me.sees_no("Thinking");
+    me.stands_still();
+    me.loses_the_line();
+    me.waits(60);
+    me.sees("Home is unreachable");
+    assert_eq!(me.stands_still().times("What was running there"), 0);
 }

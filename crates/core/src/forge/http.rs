@@ -16,6 +16,10 @@ const PAGES: usize = 50;
 const QUIET: i64 = 60;
 const LOG_CAP: usize = 24 * 1024 * 1024;
 
+pub fn is_backoff(error: &str) -> bool {
+    error.contains("; retrying after ")
+}
+
 pub(super) struct LogReply {
     pub bytes: Vec<u8>,
     pub partial: bool,
@@ -452,6 +456,22 @@ fn error(github: bool, r: &Reply) -> Error {
         msg = format!("{} {msg}", r.status);
     }
     Error::Other(msg)
+}
+
+/// Drops an answer refused with 401, 403 or 404; network and server faults still fail.
+pub(super) fn optional<T>(r: Result<T>) -> Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(Error::Other(ref s))
+            if ["401", "403", "404"].iter().any(|code| {
+                s.strip_prefix(code)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']))
+            }) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 //! Board keyboard navigation and optimistic status transitions.
 
-use detached_core::tracker::{BoardData, Transition};
+use detached_core::tracker::{BoardData, TrackerSource, Transition};
 use gpui_kit::{App, Context, ScrollHandle, WeakEntity, Window, point};
 use kernel::activity::{Level, Notice};
-use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView};
+use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView, Scope};
 use kit::controls::{Menu, item, menu, show_menu};
 use kit::tokens::space;
 
@@ -11,15 +11,13 @@ use super::format::{column_for_issue, matching_transitions};
 use super::state::{OptimisticStatus, VisibleColumn};
 use crate::jira::transition_target;
 use crate::jira::view::{JiraView, ViewMode};
-use detached_core::tracker::TrackerSource;
-use kernel::calls::Scope;
 
 /// A card and the board it was dropped on, which the person may have left since.
 #[derive(Clone)]
 struct Card {
     scope: Scope,
     source: Option<TrackerSource>,
-    board_id: Option<u64>,
+    board_id: Option<String>,
     key: String,
 }
 
@@ -34,8 +32,8 @@ fn card_pos(cols: &[VisibleColumn<'_>], key: &str) -> Option<(usize, usize)> {
 
 impl JiraView {
     fn shows(&self, card: &Card) -> bool {
-        (self.scope.id(), &self.source, self.board.selected_board_id)
-            == (card.scope.id(), &card.source, card.board_id)
+        (self.scope.id(), &self.source, &self.board.selected_board_id)
+            == (card.scope.id(), &card.source, &card.board_id)
     }
 
     pub(in super::super) fn board_step_card(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -203,7 +201,7 @@ impl JiraView {
         let card = Card {
             scope: self.scope.clone(),
             source: self.source.clone(),
-            board_id: self.board.selected_board_id,
+            board_id: self.board.selected_board_id.clone(),
             key: key.clone(),
         };
         let fetch = card.scope.jira_read(

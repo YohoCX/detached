@@ -498,6 +498,48 @@ everywhere!(an_account_is_connected_where_it_is_missed, |place| {
     me.sees("!1");
 });
 
+everywhere!(
+    a_kept_merge_request_page_reloads_when_shown_again,
+    |place| {
+        let (me, forge, seed) = &mut servers(place, |_| ());
+        lists(me);
+        me.press("gitlab · !1");
+        me.sees("Ready to merge");
+        me.goes_to("Merge requests");
+        seed.projects[0].mrs[0].draft = true;
+        forge.reset(seed.clone());
+        me.press("gitlab · !1");
+        me.sees("Cannot merge: it is a draft");
+        me.cannot("Merge…");
+    }
+);
+
+#[test]
+fn opening_a_page_inside_a_list_keeps_its_menu_item_picked() {
+    let (me, _forge, _) = &mut servers(Place::Here, |_| ());
+    let picked = |me: &mut Person, name: &str| {
+        let look = me.stands_still();
+        look.called(name).into_iter().any(|e| {
+            e.visible() && e.role() == Some(gpui_kit::Role::ListItem) && e.selected() == Some(true)
+        })
+    };
+    me.goes_to("Repositories");
+    me.press("gitlab");
+    me.sees("Worktrees");
+    assert!(picked(me, "Repositories"), "Repositories stays picked");
+
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.goes_to("Less");
+    assert!(picked(me, "Merge requests"), "Merge requests is picked");
+    me.press("Add feature");
+    me.sees("Adds the feature.");
+    assert!(
+        picked(me, "Merge requests"),
+        "Merge requests stays visible and picked behind folded More"
+    );
+}
+
 everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);
@@ -541,3 +583,33 @@ everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
     me.sees_no("New merge request");
     assert!(forge.writes().is_empty());
 });
+
+everywhere!(
+    a_busy_github_repository_finds_my_requests_and_tells_when_the_list_is_cut,
+    |place| {
+        let (me, _forge, _) = &mut servers(place, |seed| {
+            let mrs = &mut seed.projects[1].mrs;
+            let mut mine = mrs[0].clone();
+            (mine.number, mine.title, mine.author) = (1, "My old request".into(), "TESTER".into());
+            mrs.clear();
+            mrs.push(mine.clone());
+            for n in 2..=61 {
+                let mut other = mine.clone();
+                (other.number, other.title, other.author) =
+                    (n, format!("Other {n}"), "maria".into());
+                other.source_branch = format!("other-{n}");
+                mrs.push(other);
+            }
+        });
+        me.goes_to("More");
+        me.goes_to("Merge requests");
+        me.sees("The 50 changed last");
+        me.press("State");
+        me.press("Mine");
+        me.sees("My old request");
+        me.sees_no("The 50 changed last");
+        me.press("State");
+        me.press("All states");
+        me.sees("The 50 changed last");
+    }
+);

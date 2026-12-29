@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use detached_core::backend::{Tool, ToolKind};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, EntityId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
@@ -179,12 +179,16 @@ impl ChatView {
     }
 
     /// The steps `entries` as one line, which opens to them.
-    pub(super) fn work_row(&self, entries: &[Entry<'_>], ctx: &RowCtx, cx: &App) -> AnyElement {
-        let Some(&(first, (at, _))) = entries.first() else {
+    pub(super) fn work_row(
+        &self,
+        key: (EntityId, usize),
+        entries: &[Entry<'_>],
+        ctx: &RowCtx,
+        cx: &App,
+    ) -> AnyElement {
+        let Some(&(first, _)) = entries.first() else {
             return div().into_any_element();
         };
-        let session = &self.session.read(cx).sessions[at.0];
-        let key = (session.entity_id(), at.1);
         let open = self.open_work.contains(&key);
         let live = self.act.clone().filter(|_| ctx.live);
         let (words, note) = match live.clone() {

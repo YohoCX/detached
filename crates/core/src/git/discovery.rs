@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::git::files::folder_name;
-use crate::git::worktree::{linked, root};
+use crate::git::worktree::{Linked, linked, root};
 use crate::state::AppState;
 
 const DEPTH: u32 = 3;
@@ -56,7 +56,7 @@ impl RepoInfo {
 pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
     let mut repos = BTreeMap::new();
     for f in folders {
-        let f = f.trim_end_matches('/');
+        let f = crate::any_path::trimmed(f);
         walk(Path::new(f), 0, f, excluded, &mut repos);
     }
     repos.into_values().collect()
@@ -65,18 +65,31 @@ pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
 /// Adds the linked worktrees of the mains in `repos` that the folder scan missed, points each at
 /// its main and names it by its path below its main's root or, in a folder named alike, its branch.
 pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[String]) {
+    let _ = add_linked_trees(state, repos, excluded);
+}
+
+/// Like `add_linked`, also returning the linked worktrees found per canonical main repository.
+pub fn add_linked_trees(
+    state: &AppState,
+    repos: &mut Vec<RepoInfo>,
+    excluded: &[String],
+) -> HashMap<PathBuf, Vec<Linked>> {
+    let mut found = HashMap::new();
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
     let env = state.env();
-    let has_linked = |main: &str| {
-        super::resolve_git_dir(&env, Path::new(main)).is_some_and(|d| d.join("worktrees").is_dir())
-    };
-    let mains: Vec<_> = repos
-        .iter()
-        .filter(|r| r.worktree_of.is_none() && has_linked(&r.path))
-        .cloned()
-        .collect();
+    let mut mains = vec![];
+    for r in repos.iter().filter(|r| r.worktree_of.is_none()) {
+        let p = Path::new(&r.path);
+        if let Some(git) = super::resolve_git_dir(&env, p) {
+            if git.join("worktrees").is_dir() {
+                mains.push(r.clone());
+            } else {
+                found.insert(crate::os::real(p), vec![]);
+            }
+        }
+    }
     if mains.is_empty() {
-        return;
+        return found;
     }
     let known: Vec<_> = repos.iter().map(|r| canon(Path::new(&r.path))).collect();
     for main in mains {
@@ -88,10 +101,10 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
             Path::new(&main.path),
             Path::new(&main.folder),
         ));
-        for tree in trees.into_iter().filter(|t| t.prunable.is_none()) {
+        for tree in trees.iter().filter(|t| t.prunable.is_none()) {
             let real = canon(&tree.path);
             let below = real.strip_prefix(&root).ok();
-            let name = below.map(|p| p.to_string_lossy().into_owned());
+            let name = below.map(|p| super::files::slashed(&p.to_string_lossy()));
             match known.iter().position(|k| *k == real) {
                 Some(i) => {
                     repos[i].worktree_of = Some(main.path.clone());
@@ -103,7 +116,7 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
                     if !excluded.contains(&path) {
                         let at = RepoInfo::at(&path);
                         let alike = at.name == folder_name(&main.path);
-                        let own = tree.branch.filter(|_| alike);
+                        let own = tree.branch.clone().filter(|_| alike);
                         repos.push(RepoInfo {
                             name: name.or(own).unwrap_or(at.name),
                             folder: main.folder.clone(),
@@ -115,7 +128,9 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
                 }
             }
         }
+        found.insert(crate::os::real(Path::new(&main.path)), trees);
     }
+    found
 }
 
 fn walk(
@@ -382,5 +397,32 @@ mod tests {
             "shop/web",
         ];
         assert_eq!(names, want);
+    }
+
+    #[test]
+    fn linked_worktrees_under_nested_branches_keep_forward_slashes() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let folder = sb.path("repos");
+        let repo = folder.join("api");
+        fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.commit(&repo, "a.txt", "a\n", "init");
+        let tree = crate::git::worktree::place(&sb.state.data_dir, &repo, &folder, "feat/login");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        sb.git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "feat/login",
+                tree.to_str().unwrap(),
+            ],
+        );
+        let folder_s = folder.to_str().unwrap().to_string();
+        let mut repos = discover(&[folder_s], &[]);
+        add_linked(&sb.state, &mut repos, &[]);
+        let wt = repos.iter().find(|r| r.worktree_of.is_some()).unwrap();
+        assert_eq!(wt.name, "feat/login");
     }
 }

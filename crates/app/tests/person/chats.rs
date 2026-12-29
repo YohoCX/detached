@@ -281,7 +281,7 @@ everywhere!(
         std::fs::remove_file(never).unwrap();
         me.goes_to("Retry payments");
         me.hears("From Claude");
-        me.key("enter");
+        me.press("Send now");
         me.hears("Both");
         me.hears("From Claude");
         me.sees_no("The transcript is unavailable.");
@@ -531,3 +531,16 @@ everywhere!(a_chat_whose_folder_is_gone_is_still_read, |place| {
     me.hears("Zebra answer");
     me.sees("Go on in a new mission");
 });
+
+everywhere!(
+    a_mission_s_only_chat_does_not_close_with_the_tab_key,
+    |place| {
+        let me = &mut begins_to(place, "Retry payments\nfake: say Payments wait", "{}");
+        me.hears("Payments wait");
+        me.press_field("Message");
+        me.key("secondary-w");
+        let look = me.stands_still();
+        assert!(look.answers("Payments wait"), "{}", look.describe());
+        assert!(!look.says("Opening the chat…"), "{}", look.describe());
+    }
+);

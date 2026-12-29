@@ -26,7 +26,7 @@ pub(crate) use closing::{
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 use drafts::save_drafts;
-pub(crate) use file_tabs::{close_other_files, file, files, move_file, select_file};
+pub(crate) use file_tabs::{close_other_files, file, files, files_of, move_file, select_file};
 use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
@@ -55,7 +55,6 @@ pub(crate) use terminals::{
     split_existing as split_existing_terminal, tabs as terminal_tabs, terminal_below_in,
     toggle_expanded as toggle_terminal_expanded, unsplit as unsplit_terminal,
 };
-
 use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
 
 use std::{
@@ -86,10 +85,10 @@ const VERSION: usize = 2;
 /// Pane and tab actions, and categories for the archive.
 pub fn register(cx: &mut App) -> Vec<Registration> {
     register_doc(cx, "tool", ToolDocs);
-    let doc = |doc, w: &mut Window, cx: &mut App| open_doc(doc, true, w, cx);
     let opener = panel::Opener {
         tool: open,
-        doc,
+        doc: |doc, w, cx| open_doc(doc, true, w, cx),
+        replace_file: file_tabs::replace_file,
         return_to_chat: place::return_to_chat,
     };
     panel::set_opener(cx, opener);

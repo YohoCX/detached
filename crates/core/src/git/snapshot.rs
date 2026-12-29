@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -55,12 +56,17 @@ struct TempIndex(PathBuf);
 
 impl TempIndex {
     fn new(env: &Env, repo: &Path, seeded: bool) -> Result<TempIndex> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = git_dir(env, repo)?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = dir.join(format!("detached-{}-{nanos}.index", std::process::id()));
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(
+            "detached-{}-{nanos}-{seq}.index",
+            std::process::id()
+        ));
         if seeded && dir.join("index").is_file() {
             copy_index(&dir.join("index"), &path)?;
         }
@@ -123,8 +129,14 @@ fn take_with(
             Kind::Read,
         )?;
         let refs: Vec<_> = refs.lines().collect();
-        for old in &refs[..refs.len().saturating_sub(KEEP)] {
-            out(env, repo, &["update-ref", "-d", old], Kind::Write)?;
+        let old = &refs[..refs.len().saturating_sub(KEEP)];
+        if !old.is_empty() {
+            let batch: String = old.iter().map(|r| format!("delete {r}\n")).collect();
+            let opts = Opts {
+                input: Some(batch.into_bytes()),
+                ..Default::default()
+            };
+            run(env, repo, &["update-ref", "--stdin"], Kind::Write, opts)?.ok()?;
         }
     }
     Ok(tree)

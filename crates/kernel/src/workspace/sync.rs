@@ -124,6 +124,7 @@ pub(crate) fn list(scope: &ScopeId, repos: RepoList, sessions: Option<Listing>, 
         let sessions = sessions.map(|s| s.sets);
         let moved = s.local(scope).apply_listing(repos, sessions, complete, cx);
         cx.emit(ProjectionChanged::Listing(scope.clone()));
+        cx.notify();
         moved
     });
     windows::tell(scope, moved, cx);
@@ -189,7 +190,9 @@ impl Workspace {
         let moved = self.sources.update(cx, |s, cx| {
             let source = s.ensure(scope.clone());
             source.scope = scope;
-            source.apply_listing(RepoList { repos, aliases }, Some(sessions), true, cx)
+            let moved = source.apply_listing(RepoList { repos, aliases }, Some(sessions), true, cx);
+            cx.notify();
+            moved
         });
         self.tell(&id, moved, cx);
     }
@@ -275,6 +278,7 @@ impl Sources {
         }
         source.apply_repos(cx);
         cx.emit(ProjectionChanged::Listing(scope.clone()));
+        cx.notify();
         true
     }
 
@@ -307,6 +311,7 @@ impl Sources {
         let mut empty = Source::new(source.scope.clone());
         empty.held = std::mem::take(&mut source.held);
         *source = empty;
+        cx.notify();
         true
     }
 

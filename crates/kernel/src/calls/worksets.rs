@@ -1,4 +1,5 @@
 mod delete;
+mod run;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -20,6 +21,8 @@ use detached_core::usage::{Period, Report};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
+pub(super) use run::run;
+
 use super::{Call, Reply, Scope, ScopeId, invalid};
 use crate::activity::Activity;
 use crate::session::resources::Load;
@@ -39,6 +42,7 @@ pub struct ProvisionPreview {
 #[derive(Serialize, Deserialize)]
 pub enum WorksetQuery {
     Candidates,
+    RepoCandidates(String),
     Preview {
         shared: Option<(String, String)>,
         requests: Vec<Request>,
@@ -197,8 +201,14 @@ impl Scope {
         })
     }
 
-    pub fn worktree_candidates(&self, cx: &App) -> Task<Result<Vec<Candidate>>> {
-        self.workset_query(cx, WorksetQuery::Candidates, |reply| match reply {
+    pub fn worktree_candidates(
+        &self,
+        cx: &App,
+        repo: Option<String>,
+    ) -> Task<Result<Vec<Candidate>>> {
+        let repo = repo.filter(|_| self.host_level() >= 2);
+        let query = repo.map_or(WorksetQuery::Candidates, WorksetQuery::RepoCandidates);
+        self.workset_query(cx, query, |r| match r {
             WorksetReply::Candidates(rows) => Some(rows),
             _ => None,
         })
@@ -376,18 +386,17 @@ impl Scope {
 }
 
 pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Reply> {
+    use WorksetQuery as Q;
+    use WorksetReply as R;
     let reply = match query {
-        WorksetQuery::Ledger => WorksetReply::Ledger(ledger::lines(core)?),
-        WorksetQuery::Usage(period) => {
-            WorksetReply::Usage(Box::new(detached_core::usage::report(core, period)?))
-        }
-        WorksetQuery::Models => WorksetReply::Models(detached_core::usage::seen_models(core)?),
-        WorksetQuery::Plan(start) => {
-            WorksetReply::Plan(sessions::plan_beginning(core, ws, &start)?)
-        }
-        WorksetQuery::Load(_) => return Err(invalid()),
-        WorksetQuery::Candidates => WorksetReply::Candidates(sessions::candidates(core, ws)?),
-        WorksetQuery::Preview { shared, requests } => WorksetReply::Preview(ProvisionPreview {
+        Q::Ledger => R::Ledger(ledger::lines(core)?),
+        Q::Usage(p) => R::Usage(Box::new(detached_core::usage::report(core, p)?)),
+        Q::Models => R::Models(detached_core::usage::seen_models(core)?),
+        Q::Plan(start) => R::Plan(sessions::plan_beginning(core, ws, &start)?),
+        Q::Load(_) => return Err(invalid()),
+        Q::Candidates => R::Candidates(sessions::candidates(core, ws)?),
+        Q::RepoCandidates(r) => R::Candidates(sessions::repo_candidates(core, ws, Path::new(&r))?),
+        Q::Preview { shared, requests } => R::Preview(ProvisionPreview {
             shared: shared.map_or(Ok(()), |(repo, branch)| {
                 check_branch(core, Path::new(&repo), &branch).map_err(|e| e.to_string())
             }),
@@ -396,36 +405,27 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
                 .map(|request| sessions::preview(core, ws, request).map_err(Refusal::from))
                 .collect(),
         }),
-        WorksetQuery::Inspect(id) => WorksetReply::Inspected(
+        Q::Inspect(id) => R::Inspected(
             sessions::cleanup_preview(core, ws, &id)?
                 .into_iter()
                 .map(|(m, p)| (m, p.map_err(|e| e.to_string())))
                 .collect(),
         ),
-        WorksetQuery::InspectTree { repo, path } => {
-            let lost = api::inspect_worktree(core, &repo, &path)?;
-            WorksetReply::TreeInspected(Box::new(lost))
+        Q::InspectTree { repo, path } => {
+            R::TreeInspected(Box::new(api::inspect_worktree(core, &repo, &path)?))
         }
-        WorksetQuery::DeletePreview(ids) => {
-            WorksetReply::Deletions(sessions::delete_preview(core, ws, &ids)?)
+        Q::DeletePreview(ids) => R::Deletions(sessions::delete_preview(core, ws, &ids)?),
+        Q::Overlaps { session, repos } => R::Overlaps(sessions::overlaps(core, &session, &repos)?),
+        Q::Compare(member) => R::Compared(api::compare_session_base(core, &member)?),
+        Q::Commits { repo, base } => R::Commits(api::range_log(core, &repo, &base, "HEAD")?),
+        Q::AssemblyRepositories => {
+            R::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)
         }
-        WorksetQuery::Overlaps { session, repos } => {
-            WorksetReply::Overlaps(sessions::overlaps(core, &session, &repos)?)
+        Q::PreviewAssembly { id, act } => {
+            R::AssemblyPreview(sessions::preview_assembly(core, ws, &id, &act)?)
         }
-        WorksetQuery::Compare(member) => {
-            WorksetReply::Compared(api::compare_session_base(core, &member)?)
-        }
-        WorksetQuery::Commits { repo, base } => {
-            WorksetReply::Commits(api::range_log(core, &repo, &base, "HEAD")?)
-        }
-        WorksetQuery::AssemblyRepositories => {
-            WorksetReply::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)
-        }
-        WorksetQuery::PreviewAssembly { id, act } => {
-            WorksetReply::AssemblyPreview(sessions::preview_assembly(core, ws, &id, &act)?)
-        }
-        WorksetQuery::Tasks => WorksetReply::Tasks(tasks::all(core, ws)?),
-        WorksetQuery::FinishDraft(id) => WorksetReply::FinishDraft(finish::draft(core, ws, &id)?),
+        Q::Tasks => R::Tasks(tasks::all(core, ws)?),
+        Q::FinishDraft(id) => R::FinishDraft(finish::draft(core, ws, &id)?),
     };
     Ok(Reply::Workset(reply))
 }
@@ -496,7 +496,13 @@ fn apply(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>
         EditSession::Archive(id) => Some(id.clone()),
         _ => None,
     };
-    let past_changed = matches!(&edit, EditSession::Resume(_) | EditSession::EraseLine(_));
+    let past_changed = matches!(
+        &edit,
+        EditSession::Adopt { .. }
+            | EditSession::Rename { .. }
+            | EditSession::Resume(_)
+            | EditSession::EraseLine(_)
+    );
     let dropped_path = match &edit {
         EditSession::Drop { id, repo } => Workspace::get(cx)
             .sessions_in(scope)
@@ -515,9 +521,8 @@ fn apply(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>
     let done = crate::blocking::run(cx, move || {
         let set = match edit {
             EditSession::Adopt { name, paths } => sessions::adopt(&core, &ws, &name, &paths)?,
-            EditSession::Rename { id, name } => {
-                return sessions::rename(&core, &ws, &id, &name).map(|()| (None, None));
-            }
+            EditSession::Rename { id, name } => sessions::rename(&core, &ws, &id, &name)
+                .and_then(|()| sessions::get(&core, &ws, &id))?,
             EditSession::AddExisting { id, path } => {
                 sessions::add_existing(&core, &ws, &id, &path)?
             }
@@ -589,212 +594,7 @@ fn check_idle(
     Ok(())
 }
 
-pub(super) fn run(
-    run: RunWorkset,
-    tag: String,
-    scope: &ScopeId,
-    cx: &mut App,
-) -> Task<Result<Reply>> {
-    let (repo, label) = match &run {
-        RunWorkset::Create { requests, .. } => (
-            requests.first().map(|r| r.repo.as_str()),
-            "Provision worktree",
-        ),
-        RunWorkset::Add { request, .. } => (Some(request.repo.as_str()), "Provision worktree"),
-        RunWorkset::Resume(id) => {
-            let member = Workspace::get(cx)
-                .sessions_in(scope)
-                .iter()
-                .find(|set| &set.id == id)
-                .and_then(|set| set.members.iter().find(|m| !m.state.usable()));
-            (
-                Some(member.map_or("", |m| m.repo.as_str())),
-                "Recreate worktrees",
-            )
-        }
-        RunWorkset::Change {
-            id,
-            repos,
-            action: Change::Remove { .. },
-        } => {
-            if let Err(e) = check_idle(scope, id, Some(repos), Except::Nothing, cx) {
-                return Task::ready(Err(e));
-            }
-            (repos.first().map(String::as_str), "Remove worktree")
-        }
-        RunWorkset::Change { repos, .. } => {
-            (repos.first().map(String::as_str), "Provision worktree")
-        }
-    };
-    let Some(repo) = repo.map(str::to_owned) else {
-        return Task::ready(Err(Error::Other("Select at least one repository".into())));
-    };
-    let expected_remove: Vec<(String, PathBuf)> = match &run {
-        RunWorkset::Change {
-            repos,
-            action: Change::Remove { expected, .. },
-            ..
-        } => expected
-            .iter()
-            .filter(|m| repos.contains(&m.repo) && m.claims_path())
-            .map(|m| (m.repo.clone(), PathBuf::from(&m.path)))
-            .collect(),
-        _ => vec![],
-    };
-    let is_resume = matches!(&run, RunWorkset::Resume(_));
-    let ws = scope.workspace.clone();
-    let done = Activity::global(cx).update(cx, |activity, cx| {
-        activity.run_tagged(
-            scope.clone(),
-            (&repo, label),
-            Some(tag),
-            move |core, op, progress| {
-                let outcome = core.op(op, |cancel| run_job(core, &ws, run, cancel, progress))?;
-                let removed: Vec<_> = expected_remove
-                    .into_iter()
-                    .filter(|(repo, _)| {
-                        outcome
-                            .set
-                            .members
-                            .iter()
-                            .find(|m| m.repo == *repo)
-                            .is_none_or(|m| m.stage == sessions::Stage::Removed)
-                    })
-                    .map(|(_, path)| {
-                        let real = detached_core::os::real(&path);
-                        (path, real)
-                    })
-                    .collect();
-                Ok((outcome, removed))
-            },
-            cx,
-        )
-    });
-    let scope = scope.clone();
-    crate::spawn_or(
-        cx,
-        || Err(crate::app_closed()),
-        async move |cx| {
-            let outcome = done.await;
-            cx.update(|cx| {
-                let saved = outcome.as_ref().ok().filter(|(r, _)| !r.discarded);
-                workset::publish(&scope, saved.map(|(r, _)| &r.set), cx);
-                if let Ok((_, removed)) = &outcome {
-                    let refresh_history = !removed.is_empty() || is_resume;
-                    chat::close_under(&scope, removed.clone(), cx);
-                    if refresh_history {
-                        session::history_changed(cx);
-                    }
-                }
-            });
-            outcome.map(|(outcome, _)| Reply::Workset(WorksetReply::Ran(outcome)))
-        },
-    )
-}
-
-fn run_job(
-    core: &AppState,
-    ws: &str,
-    run: RunWorkset,
-    cancel: &Cancel,
-    progress: &(dyn Fn(&str) + Sync),
-) -> Result<WorksetRun> {
-    if cancel.load(Ordering::SeqCst) {
-        return Err(Error::Cancelled);
-    }
-    let (mut set, repos, action) = match run {
-        RunWorkset::Create {
-            name,
-            branch,
-            requests,
-        } => (
-            sessions::begin(core, ws, &name, &branch, &requests)?,
-            requests.into_iter().map(|r| r.repo).collect(),
-            Change::Provision(None),
-        ),
-        RunWorkset::Add { id, request } => (
-            sessions::begin_add(core, ws, &id, &request)?,
-            vec![request.repo],
-            Change::Provision(None),
-        ),
-        RunWorkset::Resume(id) => {
-            let set = sessions::resume(core, ws, &id, true)?;
-            let repos = set
-                .members
-                .iter()
-                .filter(|m| m.stage == sessions::Stage::Removed)
-                .map(|m| m.repo.clone())
-                .collect();
-            (set, repos, Change::Provision(None))
-        }
-        RunWorkset::Change { id, repos, action } => (sessions::get(core, ws, &id)?, repos, action),
-    };
-    let (mut error, mut kept) = (None, vec![]);
-    for repo in &repos {
-        if cancel.load(Ordering::SeqCst) {
-            break;
-        }
-        if repos.len() > 1 && matches!(action, Change::Remove { .. }) {
-            progress(&format!("Working on {repo}"));
-        }
-        let job = Job {
-            ws,
-            id: &set.id,
-            repo,
-            cancel,
-            progress,
-        };
-        let result = match &action {
-            Change::Provision(branch) => {
-                sessions::provision(core, job, branch.as_deref()).map(|set| (set, vec![]))
-            }
-            Change::Remove {
-                force,
-                drop_member,
-                expected,
-            } => expected
-                .iter()
-                .find(|member| &member.repo == repo)
-                .ok_or_else(|| Error::Other("Inspect the worktree before removing it".into()))
-                .and_then(|member| {
-                    sessions::remove_checked(core, job, *force, *drop_member, Some(member))
-                }),
-        };
-        match result {
-            Ok((next, stay)) => {
-                set = next;
-                kept.extend(stay);
-            }
-            Err(e) => {
-                error = Some(e.to_string());
-                break;
-            }
-        }
-    }
-    let stopped = cancel.load(Ordering::SeqCst);
-    if !stopped
-        && error.is_none()
-        && set.archived.is_some()
-        && matches!(action, Change::Provision(_))
-        && set.members.iter().all(|m| {
-            m.stage != sessions::Stage::Removed
-                && (!repos.contains(&m.repo) || m.stage == sessions::Stage::Ready)
-        })
-    {
-        match sessions::resume(core, ws, &set.id, false) {
-            Ok(open) => set = open,
-            Err(e) => error = Some(e.to_string()),
-        }
-    }
-    let discarded = set.draft && sessions::discard_draft(core, ws, &set.id)?;
-    Ok(WorksetRun {
-        set,
-        discarded,
-        stopped,
-        error,
-        kept,
-    })
-}
-
+#[cfg(test)]
+use run::run_job;
 #[cfg(test)]
 mod tests;

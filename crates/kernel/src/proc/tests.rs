@@ -525,6 +525,152 @@ fn log_lines_notify_proc_without_waking_procs_global(cx: &mut gpui::TestAppConte
     assert!(global_hits.get() >= 1);
 }
 
+fn tap_pipe(
+    server: crate::calls::Pipe,
+    recorded: std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>,
+    exec: gpui::ForegroundExecutor,
+) -> crate::calls::Pipe {
+    use futures::SinkExt;
+
+    let (client, proxy) = crate::calls::Pipe::pair();
+    let (mut p_tx, mut p_rx) = (proxy.tx, proxy.rx);
+    let (mut s_tx, mut s_rx) = (server.tx, server.rx);
+    exec.spawn(async move {
+        let up = async {
+            while let Some(f) = p_rx.next().await {
+                if s_tx.send(f).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let down = async {
+            while let Some(f) = s_rx.next().await {
+                recorded.borrow_mut().push(f.clone());
+                if p_tx.send(f).await.is_err() {
+                    break;
+                }
+            }
+        };
+        futures::future::join(up, down).await;
+    })
+    .detach();
+    client
+}
+
+#[gpui::test]
+fn remote_process_log_fetches_only_new_lines_and_recovers_on_overflow_and_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use detached_core::git::testutil::Sandbox;
+
+    use crate::remote::{LinkState, Remote};
+    use crate::resource::Interest;
+
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo").display().to_string();
+    let (workspace, _) = detached_core::api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(&mut host, |cx| {
+        Workspace::get(cx).id() == Some(workspace.as_str()) && !crate::invalidate::rescanning(cx)
+    });
+
+    let recorded: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+    let exec = cx.foreground_executor().clone();
+    let remote = host.read(|server| {
+        let calls = Scope::loopback("home".into(), workspace.clone(), server);
+        let (recorded, exec) = (recorded.clone(), exec.clone());
+        cx.update(|cx| {
+            Remote::connect(
+                "home".into(),
+                workspace,
+                move || {
+                    let (calls, recorded, exec) = (calls.clone(), recorded.clone(), exec.clone());
+                    async move { Ok(tap_pipe(calls.open().await?, recorded, exec)) }
+                },
+                cx,
+            )
+        })
+    });
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let log = cx.update(|cx| Interest::new(log_in(cx, scope.clone(), &repo, "web"), cx));
+    let proc = host.update(|cx| entity(cx, &repo, "web"));
+
+    let pad = "x".repeat(180);
+    let batch = (0..200)
+        .map(|i| Output::Line(format!("line-{i:04}-{pad}")))
+        .collect();
+    host.update(|cx| proc.update(cx, |p, cx| p.on(batch, cx)));
+    crate::wait_until(cx, |cx| {
+        log.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|l| l.len() == 200 && l[199].starts_with("line-0199-"))
+    });
+
+    recorded.borrow_mut().clear();
+    let delta = vec![Output::Line("next-1".into()), Output::Line("next-2".into())];
+    host.update(|cx| proc.update(cx, |p, cx| p.on(delta, cx)));
+    crate::wait_until(cx, |cx| {
+        log.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|l| l.len() == 202 && l[201] == "next-2")
+    });
+    cx.read(|cx| {
+        let lines = log.read(cx).value.as_deref().unwrap();
+        assert!(lines[0].starts_with("line-0000-") && lines[200] == "next-1");
+    });
+    let replies: Vec<String> = recorded
+        .borrow()
+        .iter()
+        .filter_map(|f| std::str::from_utf8(f.get(4..)?).ok().map(String::from))
+        .filter(|body| body.contains("\"processLog\""))
+        .collect();
+    let bytes: usize = replies.iter().map(String::len).sum();
+    assert!(
+        !replies.is_empty() && bytes < 2048,
+        "processLog sent {bytes} bytes"
+    );
+    assert!(
+        replies.iter().all(|b| !b.contains("line-0000-")),
+        "re-sent old lines"
+    );
+
+    let over = (0..LOG + 5)
+        .map(|i| Output::Line(format!("over-{i}")))
+        .collect();
+    let last = format!("over-{}", LOG + 4);
+    host.update(|cx| proc.update(cx, |p, cx| p.on(over, cx)));
+    crate::wait_until(cx, |cx| {
+        log.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|l| l.len() == LOG && l.last() == Some(&last))
+    });
+    cx.read(|cx| assert_eq!(log.read(cx).value.as_deref().unwrap()[0], "over-5"));
+
+    host.update(|cx| {
+        proc.update(cx, |p, cx| {
+            p.log.clear();
+            p.log_revision += 1;
+            p.on(vec![Output::Line("fresh".into())], cx);
+        });
+    });
+    crate::wait_until(cx, |cx| {
+        log.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|l| l == ["fresh"])
+    });
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn a_question_is_seen_before_its_line_ends(cx: &mut gpui::TestAppContext) {

@@ -29,6 +29,7 @@ impl Act {
         Some(match self {
             Act::Resolve => ("mission.resolve", "Resolve", Icon::Agent),
             Act::Fix => ("mission.fix", "Fix it", Icon::Agent),
+            Act::Push => ("mission.push", "Push", Icon::Up),
             Act::Finish => ("mission.finish", "Finish", Icon::Check),
             // What git does is with the changes.
             _ => return None,
@@ -186,6 +187,16 @@ impl Mission {
                 tell(ask, cx).detach();
             }
             Act::Fix => fix(&of, cx),
+            Act::Push => {
+                let paths: std::collections::HashSet<&str> =
+                    of.iter().map(|r| r.path.as_str()).collect();
+                accept(
+                    self.facts.read(cx),
+                    Action::Push,
+                    |row| paths.contains(row.checkout.as_str()),
+                    cx,
+                );
+            }
             Act::Finish => {
                 let id = set(cx).map(|set| set.id.clone());
                 finish::open(id, window, cx);
@@ -273,7 +284,20 @@ pub(super) fn git(view: Entity<Mission>) -> impl IntoElement {
             this.request(w, cx);
         });
         let push = act("push", "Push", &view, |this, _, cx| {
-            accept(this.facts.read(cx), Action::Push, |_| true, cx);
+            let facts = this.facts.read(cx);
+            let paths: std::collections::HashSet<&str> = facts
+                .repos
+                .iter()
+                .zip(facts.stands(cx))
+                .filter(|(_, stand)| matches!(stand.at, At::Unpushed { .. } | At::Ahead { .. }))
+                .map(|(repo, _)| repo.path.as_str())
+                .collect();
+            accept(
+                facts,
+                Action::Push,
+                |row| paths.contains(row.checkout.as_str()),
+                cx,
+            );
         });
         let check = act(
             "check",

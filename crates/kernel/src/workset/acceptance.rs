@@ -356,8 +356,11 @@ pub(crate) fn start(
                     if let Outcome::Published(Ok(mr)) = outcome {
                         crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
                     }
-                    if matches!(outcome, Outcome::Published(_)) {
-                        invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());
+                    if matches!(outcome, Outcome::Published(_) | Outcome::Pushed) {
+                        invalidate::forge(cx, &scope, &row.checkout, On::Mrs);
+                    }
+                    if matches!(outcome, Outcome::Pushed) {
+                        invalidate::forge(cx, &scope, &row.checkout, On::Pipelines);
                     }
                     if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
                         let name = Workspace::get(cx).name_of_in(&scope, &row.repo);

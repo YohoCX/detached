@@ -2157,3 +2157,119 @@ pub(crate) fn push_for_test(s: &Entity<Session>, front: bool, cx: &mut App) {
         all.push(s.downgrade());
     }
 }
+
+#[gpui::test]
+fn a_multi_repo_chat_shares_one_trust_watcher_across_sixty_trees(cx: &mut TestAppContext) {
+    let f = boot(cx, &[]);
+    let mut spec = f.spec(Kind::Chat);
+    let mut last = std::path::PathBuf::new();
+    for i in 0..59 {
+        let dir = f.dir.path().join(format!("extra/r-{i:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        spec.session_repos
+            .push((format!("r-{i:02}"), dir.display().to_string()));
+        last = dir;
+    }
+    let s = open_spec(spec, None, cx);
+    s.read_with(cx, |s, _| {
+        assert_eq!(s.access.trees.len(), 60);
+        assert!(s._watch.is_some());
+    });
+    let codex = last.join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("config.toml"), "[mcp_servers.repo]\n").unwrap();
+    crate::wait_watched(cx, |cx| s.read(cx).state == State::Ended(End::Trust));
+}
+
+#[gpui::test]
+fn turn_snapshots_run_concurrently_without_losing_errors_or_starting_early(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let r1 = f.dir.path().join("r1");
+    Sandbox::copy_tree(Path::new(&f.repo), &r1);
+    let bad = f.dir.path().join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join(".git"), "").unwrap();
+
+    let (r1_str, bad_str) = (r1.display().to_string(), bad.display().to_string());
+    let mut spec = f.spec(Kind::Chat);
+    spec.session_repos = vec![
+        ("repo".into(), f.repo.clone()),
+        ("r1".into(), r1_str.clone()),
+        ("bad".into(), bad_str.clone()),
+    ];
+    let repos: Vec<RepoInfo> = spec
+        .session_repos
+        .iter()
+        .map(|(name, path)| RepoInfo {
+            path: path.clone(),
+            name: name.clone(),
+            folder: path.clone(),
+            worktree_of: None,
+            read_only: false,
+            held: false,
+        })
+        .collect();
+    let s = cx
+        .update(|cx| Session::open_scoped_with_plugins(spec, None, repos, Default::default(), cx));
+    wait_for(cx, START, |cx| s.read(cx).state == State::Idle);
+
+    let refs = |dir: &Path| {
+        std::fs::read_dir(dir.join(".git/refs/detached/turns")).map_or(0, |d| d.count())
+    };
+    fn poll(cx: &mut TestAppContext, mut ready: impl FnMut() -> bool) -> bool {
+        let limit = detached_core::testutil::scaled(Duration::from_secs(2));
+        let start = std::time::Instant::now();
+        while !ready() {
+            if start.elapsed() >= limit {
+                return false;
+            }
+            let tick = cx.executor().timer(Duration::from_millis(10));
+            cx.foreground_executor().block_test(tick);
+        }
+        true
+    }
+
+    let lock = f.core.locks.get(Path::new(&f.repo));
+    let guard = lock.lock().unwrap();
+    s.update(cx, |s, cx| s.prompt("wait gate; say done".into(), cx));
+    let concurrent_before = poll(cx, || refs(&r1) >= 1);
+    let waited = s.read_with(cx, |s, _| s.turn.is_none());
+    drop(guard);
+    assert!(concurrent_before, "r1 should snapshot while repo is locked");
+    assert!(waited, "prompt must wait until every snapshot finishes");
+
+    wait_until(cx, |cx| s.read(cx).turn.is_some());
+    s.read_with(cx, |s, _| {
+        let starts: Vec<&str> = s
+            .turn
+            .as_ref()
+            .unwrap()
+            .starts
+            .iter()
+            .map(|(r, _)| r.as_str())
+            .collect();
+        assert!(starts.contains(&f.repo.as_str()), "{starts:?}");
+        assert!(starts.contains(&r1_str.as_str()), "{starts:?}");
+        assert!(
+            s.items
+                .iter()
+                .any(|i| matches!(i, Item::Error(t) if t.contains("No snapshot of"))),
+            "{:?}",
+            s.items
+        );
+    });
+
+    std::fs::write(r1.join("changed.txt"), "edited\n").unwrap();
+    let guard = lock.lock().unwrap();
+    std::fs::write(f.dir.path().join("claude-config/gate"), "").unwrap();
+    let concurrent_after = poll(cx, || refs(&r1) >= 2);
+    drop(guard);
+    assert!(
+        concurrent_after,
+        "r1 should snapshot after turn while repo is locked"
+    );
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    assert_eq!(said(&s, 0, cx), "done");
+}
