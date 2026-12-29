@@ -106,58 +106,36 @@ fn globs(glob: Option<&str>) -> impl Iterator<Item = &str> {
         .filter(|g| !g.is_empty())
 }
 
+/// The paths to look in: a folder stands for all in it, and `!` leaves out.
 struct Mask {
-    include: Option<Gitignore>,
-    exclude: Option<Gitignore>,
+    only: Gitignore,
+    not: Gitignore,
 }
 
 impl Mask {
     fn new(glob: Option<&str>) -> Result<Self> {
-        let mut inc = GitignoreBuilder::new("");
-        let mut exc = GitignoreBuilder::new("");
-        let (mut has_inc, mut has_exc) = (false, false);
-        let add = |b: &mut GitignoreBuilder, pat: &str| -> Result<()> {
-            let line = match pat.starts_with(['!', '#']) {
-                true => format!("\\{pat}"),
-                false => pat.to_string(),
+        let (mut only, mut not) = (GitignoreBuilder::new(""), GitignoreBuilder::new(""));
+        let wrong = |e: ignore::Error| Error::Other(e.to_string());
+        for glob in globs(glob) {
+            let (all, mask) = match glob.strip_prefix('!') {
+                Some(mask) => (&mut not, mask.trim()),
+                None => (&mut only, glob),
             };
-            b.add_line(None, &line)
-                .map_err(|e| Error::Other(e.to_string()))?;
-            Ok(())
-        };
-        for g in globs(glob) {
-            if let Some(pat) = g.strip_prefix('!') {
-                let pat = pat.trim();
-                if !pat.is_empty() {
-                    add(&mut exc, pat)?;
-                    has_exc = true;
-                }
-            } else {
-                add(&mut inc, g)?;
-                has_inc = true;
-            }
+            let mask = mask.strip_prefix("./").unwrap_or(mask);
+            // Else it would be a comment.
+            let escape = if mask.starts_with('#') { "\\" } else { "" };
+            all.add_line(None, &format!("{escape}{mask}"))
+                .map_err(wrong)?;
         }
-        let build = |b: GitignoreBuilder, any: bool| -> Result<Option<Gitignore>> {
-            any.then(|| b.build().map_err(|e| Error::Other(e.to_string())))
-                .transpose()
-        };
         Ok(Self {
-            include: build(inc, has_inc)?,
-            exclude: build(exc, has_exc)?,
+            only: only.build().map_err(wrong)?,
+            not: not.build().map_err(wrong)?,
         })
     }
 
-    fn matches(&self, path: &str) -> bool {
-        let p = Path::new(path);
-        let included = self
-            .include
-            .as_ref()
-            .is_none_or(|g| g.matched_path_or_any_parents(p, false).is_ignore());
-        let excluded = self
-            .exclude
-            .as_ref()
-            .is_some_and(|g| g.matched_path_or_any_parents(p, false).is_ignore());
-        included && !excluded
+    fn takes(&self, path: &str) -> bool {
+        let among = |masks: &Gitignore| masks.matched_path_or_any_parents(path, false).is_ignore();
+        (self.only.is_empty() || among(&self.only)) && !among(&self.not)
     }
 }
 
@@ -233,7 +211,7 @@ fn worktree(find: &Find, repo: &str) {
             let rel = e.path().strip_prefix(root).ok().and_then(Path::to_str);
             if let (Some(path), true) = (rel, e.file_type().is_some_and(|t| t.is_file())) {
                 let path = slashed(path);
-                if find.mask.matches(&path) {
+                if find.mask.takes(&path) {
                     let sink = Lines {
                         find,
                         repo,
@@ -267,7 +245,7 @@ fn at_rev(env: &Env, find: &Find, repo: &str, rev: &str, q: &FindQuery) -> Resul
         };
         let name = String::from_utf8_lossy(name);
         let path = name.strip_prefix(&prefix).unwrap_or(&name);
-        if !find.mask.matches(path) {
+        if !find.mask.takes(path) {
             return !find.stopped();
         }
         let line = std::str::from_utf8(line)
@@ -561,6 +539,7 @@ mod tests {
             ),
             ("src", &["src/a.rs", "src/a.test.rs", "src/sub/b.rs"]),
             ("src/*.rs", &["src/a.rs", "src/a.test.rs"]),
+            ("./src/*.rs", &["src/a.rs", "src/a.test.rs"]),
             ("src, !*.test.rs", &["src/a.rs", "src/sub/b.rs"]),
             ("!src", &["other/c.rs"]),
             ("*.log", &[]),
