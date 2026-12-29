@@ -281,7 +281,7 @@ impl Thread {
         };
         self.busy = true;
         // The button is grey while it is busy, and would lose the keyboard.
-        let text = (self.text.as_ref()).filter(|_| close && self.closes());
+        let text = (self.text.as_ref()).filter(|_| sent.is_some() && self.closes());
         let text = text.map(|(text, _)| text.read(cx).focus_handle(cx));
         if let Some(text) = &text {
             window.focus(text, cx);

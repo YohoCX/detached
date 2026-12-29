@@ -349,13 +349,15 @@ impl Processes {
         kernel::spawn_entity(cx, async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
-                let is_sent = |f: &form::Form| Some(f.name.entity_id()) == form;
+                let is_own = |f: &form::Form| {
+                    (sent.as_ref()).is_some_and(|(id, _)| f.name.entity_id() == *id)
+                };
                 if this.job != job {
                     match done {
                         Ok(()) => {
                             let left = this.left.values_mut().map(|[form, _]| form);
                             for form in left.chain([&mut this.form]) {
-                                form.take_if(|f| is_sent(f));
+                                form.take_if(|f| is_own(f));
                             }
                             cx.notify();
                         }
@@ -364,9 +366,6 @@ impl Processes {
                     return;
                 }
                 this.busy.remove(&name);
-                let is_own = |f: &form::Form| {
-                    (sent.as_ref()).is_some_and(|(id, _)| f.name.entity_id() == *id)
-                };
                 let forms = [&mut this.form, &mut this.draft].into_iter().flatten();
                 for f in forms.filter(|f| is_own(f)) {
                     f.saving = false;

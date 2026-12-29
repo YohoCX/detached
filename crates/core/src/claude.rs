@@ -19,8 +19,8 @@ use crate::adapters::{self, Cli, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
     self, Account, Answer, Ask, Backend, Caps, Choice, Config, Event, Events, Exit, Failure, Kind,
-    Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting, SlashCommand, Spec,
-    SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
+    Model, Opened, Past, Piece, Prompt, Question, Reply, Setting, SlashCommand, Spec, SteerAck,
+    SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::os;

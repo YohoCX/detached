@@ -404,7 +404,7 @@ impl Tasks {
         }
         let s = s
             .folded(self.field.is_none() && super::folded("tasks", all_done, cx))
-            .on_fold(|to, w, cx| super::set_folded("tasks", to, w, cx))
+            .on_fold(|to, _, cx| super::set_folded("tasks", to, cx))
             .above(stopped.into_iter().chain(above_field))
             .rows(rows)
             .children(decided);
@@ -452,7 +452,7 @@ impl Tasks {
         let (state, near) = (task.state, neighbours(list, task));
         let mission = cx.weak_entity();
         let for_menu = mission.clone();
-        let row = row.menu(move |_| acts(id, state, near, &for_menu));
+        let row = row.right_click(move |_| acts(id, state, near, &for_menu));
         if !waits(state) {
             return row;
         }

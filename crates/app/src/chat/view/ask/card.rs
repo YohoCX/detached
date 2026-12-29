@@ -15,7 +15,7 @@ use kernel::session::{Answer, Item, Session};
 use kernel::waiting::{Entry, Kind as Waits, Waiting};
 use kernel::workset::tasks;
 use kit::basis::small;
-use kit::controls::{FieldEvent, FieldState, button, field, tip};
+use kit::controls::{Button, FieldEvent, FieldState, button, field, tip};
 use kit::patterns::{Ask, ask, choice};
 use kit::tokens::{height, space};
 
