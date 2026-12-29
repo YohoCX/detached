@@ -10,6 +10,7 @@ use kernel::workspace::Workspace;
 
 use super::history::SessionChat;
 use crate::chat::tabs::Tab;
+use crate::chat::view::ChatView;
 use crate::dock;
 
 impl SessionChat {
@@ -35,9 +36,9 @@ impl SessionChat {
                 if let Err(e) = done {
                     return activity::say(e.to_string(), true, cx);
                 }
-                // A draft over another machine's chat is kept here.
-                if let (Some(chat), Some(said)) = (chat, &said) {
-                    chat.update(cx, |chat, cx| chat.put_by(&said.id, cx));
+                if let Some(chat) = chat.filter(|chat| chat.read(cx).is_mirror()) {
+                    let said = said.as_ref().map(|said| said.id.as_str());
+                    ChatView::leave(&chat, said, window, cx);
                 }
                 if scope.id().is_local() {
                     dock::close_chat(owner.as_ref(), &Doc::Chat { repo, n }, window, cx);

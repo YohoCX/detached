@@ -42,6 +42,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             .cloned()
             .collect();
         let mut open_after = Vec::new();
+        let kept = redirects.iter().any(|c| session::has_draft(c, cx));
         for chat in redirects {
             let redirect = chat.update(cx, |c, _| c.take_archived_redirect());
             model::close(&chat, cx);
@@ -61,6 +62,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             cx.defer(move |cx| {
                 for r in open_after {
                     open::open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
+                }
+                if kept {
+                    let kept = "What you wrote is kept with the chat until its folder is back.";
+                    kernel::activity::say(kept, false, cx);
                 }
             });
         }

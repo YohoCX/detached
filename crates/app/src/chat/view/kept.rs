@@ -3,11 +3,14 @@
 use std::path::PathBuf;
 
 use detached_core::backend::{Part, StopReason};
-use gpui_kit::{App, AppContext, Context, Entity};
-use kernel::chat::{Chat, DRAFT, KeptPart, delete_copies, draft_file, save_part};
+use gpui_kit::{App, AppContext, Context, Entity, Window};
+use kernel::calls::ScopeId;
+use kernel::chat::{Chat, DRAFT, KeptPart, by_id, delete_copies, draft_file, save_part};
 use kernel::session::{End, Item, State};
 use kernel::{blocking, ui_state};
+use kit::controls::fill;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{ChatView, Outgoing};
 use crate::chat::state::Attached;
@@ -43,6 +46,18 @@ pub(super) enum KeptFile {
     /// Read again from where it is.
     At(PathBuf),
     Copied(KeptPart),
+}
+
+/// The folder and the number of each chat of a mission here that has something in its box.
+pub(in crate::chat) fn written(scope: &ScopeId, mission: &str, cx: &App) -> Vec<(String, u32)> {
+    let under = scope.ui_key(DRAFT, &[mission, ""]);
+    let place = |(key, value): (&String, &Value)| {
+        let (repo, n) = key.strip_prefix(&under)?.rsplit_once('.')?;
+        let kept = Kept::deserialize(value).ok()?;
+        let empty = kept.text.is_empty() && kept.pasted.is_empty() && kept.files.is_empty();
+        Some((repo.to_owned(), n.parse().ok()?)).filter(|_| !empty)
+    };
+    ui_state::values(cx).filter_map(place).collect()
 }
 
 impl Kept {
@@ -114,6 +129,10 @@ impl ChatView {
         let sent = sent.filter_map(|entry| entry.update(cx, |p, cx| p.keep(&self.session, cx)));
         let sent = sent.collect();
         let chat = self.session.read(cx);
+        if !chat.is_mirror() && by_id(chat.scope(), chat.id(), cx).is_none() {
+            // It was closed, and its words are put by.
+            return;
+        }
         let run = chat.current().map(|s| s.read(cx));
         let (cut, stop) = match run {
             // What was cut off goes on there.
@@ -150,6 +169,33 @@ impl ChatView {
             false => ui_state::set(&key, &kept, cx),
         }
         self.kept = kept;
+    }
+
+    /// Which conversation a chat of another machine has is known late, and so are the words put by
+    /// with it.
+    pub(super) fn take_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = self.session.read(cx);
+        let said = chat.conversation(cx);
+        if self.left.is_some() && self.left.as_deref() != said {
+            self.left = None;
+        }
+        let written = !self.input.read(cx).value().is_empty() || !self.attached.is_empty();
+        if !chat.is_mirror() || said.is_none() || self.left.is_some() || written {
+            return;
+        }
+        if self
+            .session
+            .update(cx, |chat, cx| chat.take_down(DRAFT, cx))
+        {
+            let kept = Kept::of(&self.session, cx);
+            self.pasted = kept.pasted.clone();
+            (self.input).update(cx, |s, cx| fill(s, &kept.text, window, cx));
+            self.hold_again(kept.files.clone(), cx);
+            if self.outgoing.is_empty() {
+                self.send_again(kept.sent, cx);
+            }
+            self.composer_changed(cx);
+        }
     }
 
     /// Holds again what the draft held, in its order.

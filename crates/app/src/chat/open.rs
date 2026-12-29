@@ -17,6 +17,7 @@ use kernel::workspace::Workspace;
 
 use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
+use super::view;
 use crate::dock::{self, add_chat, panel_alone};
 use crate::pages::{self, Work};
 pub(super) use control::active_stoppable;
@@ -412,13 +413,29 @@ pub(crate) fn open_there(repo: Option<String>, prompt: Option<String>, cx: &mut 
     opening(w.scope().clone(), open, None, cx)
 }
 
+/// The chat in one of the folders that `fits`, not begun yet, whose tab was closed with something in
+/// its box.
+fn written(session: &str, fits: impl Fn(&str) -> bool, cx: &App) -> Option<(String, u32)> {
+    let scope = Workspace::get(cx).local_id().clone();
+    let tabs = tabs(cx);
+    let placed = model::placed(&scope.workspace, session, cx);
+    let all = view::written(&scope, session, cx).into_iter();
+    all.filter(|(repo, _)| fits(repo)).find(|(repo, n)| {
+        let chat = model::find(&scope, session, repo, *n, cx);
+        !tabs.iter().any(|t| t.repo == *repo && t.n == *n)
+            && !(placed.iter()).any(|(_, _, cwd, home)| cwd == repo && home.tab == Some(*n))
+            && chat.is_none_or(|chat| chat.read(cx).is_new(cx))
+    })
+}
+
 pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {
     if !can_start(cx) {
         return None;
     }
     if Workspace::get(cx).session_id() == MAIN {
         let repo = main_chat_folder(cx)?;
-        let n = fresh_for(&repo, Some(true), cx);
+        let left = written(MAIN, |at| at == repo, cx).map(|(_, n)| n);
+        let n = left.unwrap_or_else(|| fresh_for(&repo, Some(true), cx));
         let chat = session(&repo, n, cx);
         chat.update(cx, |s, cx| {
             s.all_repos = true;
@@ -427,6 +444,12 @@ pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Ch
         return Some((repo, n, chat));
     }
     let root = session_chat_root(cx)?;
+    let mission = Workspace::get(cx).session_id().to_owned();
+    let inside = |at: &str| Path::new(at).parent() == Some(root.as_path());
+    if let Some((repo, n)) = written(&mission, inside, cx) {
+        let chat = session(&repo, n, cx);
+        return Some((repo, n, chat));
+    }
     if let Some(blank) = session_tabs(cx).into_iter().find_map(|tab| {
         let chat = tab.chat?;
         let state = chat.read(cx);
@@ -492,7 +515,9 @@ pub fn new_chat(repo: String, cx: &mut App) {
     if !can_open_here(&repo, cx) || !can_start(cx) {
         return;
     }
-    let n = fresh(&repo, cx);
+    let (_, mission) = owner_of(&repo, cx);
+    let left = written(&mission, |at| at == repo, cx).map(|(_, n)| n);
+    let n = left.unwrap_or_else(|| fresh(&repo, cx));
     let chat = session(&repo, n, cx);
     chat.update(cx, |s, cx| s.refresh_defaults(cx));
     reveal(&chat, cx);

@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use detached_core::backend::{Chip, Part};
+use detached_core::sessions::MAIN;
 use gpui_kit::{Entity, Global};
 use kernel::calls::{Attachment, IMAGE_MAX, ScopeId};
-use kernel::chat::KeptPart;
+use kernel::chat::{Chat, KeptPart};
 use kit::input::InputContent;
 
 use super::view::Outgoing;
@@ -146,3 +147,11 @@ pub(super) struct Composer {
 pub(super) struct HostDrafts(pub(super) HashMap<(ScopeId, String, String, u32), Composer>);
 
 impl Global for HostDrafts {}
+
+impl HostDrafts {
+    pub(super) fn key(chat: &Chat) -> (ScopeId, String, String, u32) {
+        let mission = chat.owner().map_or(MAIN, |(_, id)| id).to_owned();
+        let (scope, repo) = (chat.scope().clone(), chat.repo.clone());
+        (scope, mission, repo, chat.number)
+    }
+}

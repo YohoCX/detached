@@ -519,6 +519,7 @@ impl DocKind for ChatDocs {
             && let Doc::Chat { repo, n } = doc
             && let Some(chat) = model::find(scope, workset, repo, *n, cx)
             && chat.read(cx).is_new(cx)
+            && !super::session::has_draft(&chat, cx)
         {
             model::close(&chat, cx);
         }

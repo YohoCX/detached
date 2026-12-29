@@ -74,7 +74,8 @@ hands a local Claude or Codex conversation to a terminal tab.
 - Any pane's active tab counts as on screen, focused or not; in Chat only, the shown chat does.
 - Chat ids and entry ids are stable on the host; a resume keeps the chat id and adds an entry,
   and a mirror reuses its entities when ids recur.
-- Remote drafts are kept per machine, workspace and chat id. An offline composer pauses sending
+- Remote drafts are kept per machine, workspace, mission, folder and tab number, and go with the
+  conversation when it ends. An offline composer pauses sending
   and clears once the mirror reports the prompt sent; reconnect never resends a draft. The host keeps the
   receipts of the last 32 messages that the agent has, so Try again after its restart sends none twice.
   See the [outgoing row and receipt](../../../decisions/2026-12-07-remote-reconnect.md#remote-send-in-the-desktop-090-candidate).

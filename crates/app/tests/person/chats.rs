@@ -313,3 +313,69 @@ fn a_chat_over_all_repositories_knows_each() {
     me.sees(&own("repos/api"));
     me.sees(&own("repos/web"));
 }
+
+everywhere!(what_is_written_in_a_new_chat_outlives_its_tab, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    let anew = |me: &mut Person| {
+        me.goes_to("Home");
+        me.press_by("Terminal", "New chat");
+        me.sees("What should we work on");
+    };
+    anew(me);
+    me.types("Half a task");
+    me.finds_written("Half a task");
+    me.key("secondary-w");
+    me.comes_to("the tab stays", |look| !look.holds("Half a task"));
+    anew(me);
+    me.finds_written("Half a task");
+    me.key("secondary-w");
+    me.comes_to("the tab stays", |look| !look.holds("Half a task"));
+    me.restarts();
+    anew(me);
+    me.finds_written("Half a task");
+});
+
+#[test]
+fn what_is_written_to_a_chat_whose_folder_is_gone_waits_for_the_folder() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    chats(me, "Zebra question\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    me.restarts();
+    me.key("secondary-k");
+    me.types("zebra");
+    me.key("enter");
+    me.hears("Zebra answer");
+    let (here, away) = (me.sb.path("repos"), me.sb.path("away"));
+    std::fs::rename(&here, &away).unwrap();
+    me.says("Not sent yet");
+    me.sees("What you wrote is kept with the chat");
+    std::fs::rename(&away, &here).unwrap();
+    me.key("secondary-w");
+    me.press("History");
+    me.press_by("Search or run a command", "More");
+    me.press("Chats without a mission");
+    me.stands_still();
+    me.menu_of_words("Zebra question");
+    me.press("Unarchive conversation");
+    me.key("secondary-k");
+    me.types("zebra");
+    me.key("enter");
+    me.finds_written("Not sent yet");
+}
+
+#[test]
+fn what_is_written_over_an_ended_chat_goes_with_it() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    chats(me, "Zebra question\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    me.types("Not sent yet");
+    me.finds_written("Not sent yet");
+    me.menu_of("Zebra question");
+    me.press("End chat");
+    me.sees("Zebra question is in History");
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    let look = me.stands_still();
+    assert!(!look.holds("Not sent yet"), "{}", look.describe());
+}

@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use detached_core::backend::Past;
 use detached_core::limits::Snapshot;
-use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -32,7 +31,7 @@ use gpui_kit::{
 };
 use kernel::agents::Agents;
 use kernel::calls::ChatQuery;
-use kernel::chat::Chats;
+use kernel::chat::{Chats, DRAFT, forget_kept};
 use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -45,6 +44,7 @@ use kit::input::{InputEvent, TextareaState};
 
 pub(crate) use ask::{AskPicks, ask_card, entry_online, entry_summary};
 pub(crate) use format::{tool_summary_in, tool_title_in};
+pub(super) use kept::written;
 pub(super) use late::{Late, is_settled};
 pub(super) use outgoing::Outgoing;
 pub(crate) use transcript::{doing_now, last_words};
@@ -114,6 +114,8 @@ pub struct ChatView {
     /// The provider the box's placeholder names.
     named: &'static str,
     me: WeakEntity<ChatView>,
+    /// The conversation that went from here to History with its words.
+    left: Option<String>,
     unlisted: bool,
     /// Entries before this one were there on open and do not animate in.
     seen: usize,
@@ -223,6 +225,7 @@ impl ChatView {
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,
+            left: None,
             seen: 0,
             earlier: None,
             _files: None,
@@ -273,6 +276,7 @@ impl ChatView {
                 this.changed.get_or_insert(now);
                 this.follow_edited(window, cx);
                 this.keep(cx);
+                this.take_down(window, cx);
                 if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
                     this.put_back(prompt, window, cx);
                 } else {
@@ -307,6 +311,27 @@ impl ChatView {
         subscriptions
     }
 
+    /// What was written over the `chat` of another machine, which ended, goes with its conversation.
+    pub(super) fn leave(chat: &Entity<Chat>, said: Option<&str>, w: &mut Window, cx: &mut App) {
+        chat.update(cx, |chat, cx| match said {
+            Some(id) => chat.put_by(id, cx),
+            None => forget_kept(&chat.ui_key(DRAFT), cx),
+        });
+        let key = HostDrafts::key(chat.read(cx));
+        cx.default_global::<HostDrafts>().0.remove(&key);
+        let views = crate::dock::open_views(cx).into_iter();
+        for view in views.filter_map(|(_, view)| view.downcast::<Self>().ok()) {
+            if view.read(cx).shows(chat) {
+                view.update(cx, |view, cx| {
+                    view.left = said.map(str::to_owned);
+                    view.kept = Default::default();
+                    view.outgoing.clear();
+                    view.clear_composer(w, cx);
+                });
+            }
+        }
+    }
+
     /// Takes over what was typed for `session` before, and leaves it behind on release.
     fn take_up(session: &Entity<Chat>, cx: &mut Context<Self>) -> Composer {
         if !session.read(cx).is_mirror() {
@@ -317,20 +342,13 @@ impl ChatView {
                 if !closed {
                     view.leave_edited(cx);
                 } else if !chat.put_away(cx) {
-                    kernel::chat::forget_kept(&chat.ui_key(kernel::chat::DRAFT), cx);
+                    forget_kept(&chat.ui_key(DRAFT), cx);
                 }
             })
             .detach();
             return Composer::default();
         }
-        let chat = session.read(cx);
-        let mission = chat.owner().map_or(MAIN, |(_, id)| id).to_owned();
-        let key = (
-            chat.scope().clone(),
-            mission,
-            chat.repo.clone(),
-            chat.number,
-        );
+        let key = HostDrafts::key(session.read(cx));
         let saved = cx
             .default_global::<HostDrafts>()
             .0
