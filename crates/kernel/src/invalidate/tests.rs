@@ -403,10 +403,11 @@ fn watch_dir_notifies_on_edits(cx: &mut TestAppContext) {
         watch(cx);
     });
     wait_until(cx, watching);
-    // What came before it was watched is told once.
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    // What came before it was watched is told once, and macOS may tell of the new folder too.
+    let told = hits.load(Ordering::SeqCst);
+    assert!((1..=2).contains(&told), "{told}");
     std::fs::write(watched.join("a.json"), "{}").unwrap();
-    crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) >= 2);
+    crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) > told);
 }
 
 #[gpui::test]
