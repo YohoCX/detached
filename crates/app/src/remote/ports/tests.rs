@@ -61,7 +61,7 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     let host_id = addr.id.to_string();
 
     // Whether the last forward has closed.
-    let last: Rc<RefCell<Option<Box<dyn Fn() -> bool>>>> = Rc::default();
+    let last = Rc::new(RefCell::new(None::<Box<dyn Fn() -> bool>>));
     let gate: Rc<RefCell<Option<oneshot::Receiver<()>>>> = Rc::default();
     let entered = Arc::new(AtomicBool::new(false));
     let (opener_gate, opener_entered, opener_link, opener_addr) =
