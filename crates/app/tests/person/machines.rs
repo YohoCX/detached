@@ -1052,7 +1052,7 @@ fn a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks() {
     let me = &mut begins_to(Place::OtherMachine, words, "{}");
     me.hears("Ready");
     me.calls_are_lost(true);
-    me.types("Check the screenshot");
+    me.types("Check the screenshot\nfake: say Seen");
     me.pastes_a_picture();
     me.sees_no("Reading");
     me.key("enter");
@@ -1077,6 +1077,7 @@ fn a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks() {
     me.over_there(|me| {
         me.goes_to("Look at this");
         me.sees("Check the screenshot");
+        me.hears("Seen");
     });
     me.answers_are_lost(false);
     me.press("Put back in the box");
