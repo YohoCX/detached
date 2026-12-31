@@ -49,8 +49,8 @@ pub struct Named {
     pub branch: Option<String>,
 }
 
-/// The agent's naming: the mission only while it has the default name or its first prompt's, its
-/// branch while that waits for a name. Without `branch` an English `label` names both.
+/// The agent's naming: the mission until the owner names it, and its branch while that waits for
+/// a name. Without `branch` an English `label` names both.
 pub fn name_mission(
     core: &AppState,
     ws: &str,
@@ -191,17 +191,13 @@ fn retitle(core: &AppState, workspace: &str, id: &str, label: &str, by: By) -> R
     let unnamed = value["name"] == NEW_MISSION;
     let free = match by {
         By::Owner => true,
-        By::Agent => unnamed || value["prompted"] == true,
+        By::Agent => unnamed || value["prompted"] == true || value["by_agent"] == true,
         By::Prompt => unnamed,
     };
     if !free {
-        let by = match value["by_agent"] == true {
-            true => "You",
-            false => "The owner",
-        };
-        return Err(Error::Other(format!(
-            "{by} named this session; keep its name."
-        )));
+        return Err(Error::Other(
+            "The owner named this session; keep its name.".into(),
+        ));
     }
     value["name"] = name.clone().into();
     value["prompted"] = (by == By::Prompt).into();

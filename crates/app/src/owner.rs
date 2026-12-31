@@ -484,28 +484,40 @@ fn query_scope(tab: Option<u64>, cx: &App) -> ScopeId {
 
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     let ptys = kernel::pty::Ptys::get(cx);
-    let Some((workspace, cwd)) = ptys.tab_context(tab) else {
+    if ptys.cwd(tab).is_none() {
         return Task::ready(Err(Error::Other(owner::REFUSED.into())));
-    };
-    let key = (tab, profile.clone());
-    let owner = cx.global_mut::<Owner>();
-    owner.allowed.retain(|(tab, _), _| ptys.cwd(*tab).is_some());
-    let allowed = match owner.allowed.get(&key) {
-        Some(allowed) => allowed.clone(),
-        None => {
-            let allowed = ask(key.clone(), workspace.clone(), &cwd, cx).shared();
-            cx.global_mut::<Owner>()
-                .allowed
-                .insert(key, allowed.clone());
-            allowed
-        }
-    };
+    }
     let core = kernel::core(cx).clone();
     kernel::spawn_or(
         cx,
         || Err(kernel::app_closed()),
         async move |cx| {
-            allowed.await.map_err(|e| Error::Other(e.into()))?;
+            let probe = ptys.clone();
+            let found = cx
+                .update(|cx| blocking::run(cx, move || probe.tab_env(tab)))
+                .await;
+            let Some((workspace, cwd, is_shell)) = found else {
+                return Err(Error::Other(owner::REFUSED.into()));
+            };
+            let allowed = cx.update(|cx| {
+                let key = (tab, profile.clone());
+                let owner = cx.global_mut::<Owner>();
+                owner.allowed.retain(|(tab, _), _| ptys.cwd(*tab).is_some());
+                if let Some(allowed) = owner.allowed.get(&key) {
+                    return Some(allowed.clone());
+                }
+                if cx.windows().is_empty() && is_shell {
+                    return None;
+                }
+                let allowed = ask(key.clone(), workspace.clone(), &cwd, is_shell, cx).shared();
+                cx.global_mut::<Owner>()
+                    .allowed
+                    .insert(key, allowed.clone());
+                Some(allowed)
+            });
+            if let Some(allowed) = allowed {
+                allowed.await.map_err(|e| Error::Other(e.into()))?;
+            }
             let values = cx.update(|cx| {
                 blocking::run(cx, move || {
                     secrets::values_for(&core, &profile, (workspace.as_str(), &cwd))
@@ -524,6 +536,7 @@ fn ask(
     key: (u64, String),
     workspace: String,
     cwd: &std::path::Path,
+    is_shell: bool,
     cx: &mut App,
 ) -> Task<std::result::Result<(), &'static str>> {
     let refused = "The owner did not allow it.";
@@ -539,9 +552,6 @@ fn ask(
         async move |cx| {
             let _turn = turn.lock().await;
             let asked = cx.update(|cx| {
-                let go = ("Allow this profile", |_: &mut Window, _: &mut App| ());
-                let sheet = crate::window::confirm("env.allow", title, says, go);
-                let ask = |_, w: &mut Window, cx: &mut App| sheet.answer(w, cx);
                 let target = (!workspace.is_empty())
                     .then(|| {
                         let scope = kernel::calls::ScopeId::local(workspace.clone());
@@ -552,13 +562,29 @@ fn ask(
                     })
                     .flatten()
                     .or_else(|| crate::shell::main_window(cx));
-                target.and_then(|w| w.update(cx, ask).ok())
+                let Some(target) = target else {
+                    return None;
+                };
+                let go = ("Allow this profile", |_: &mut Window, _: &mut App| ());
+                let sheet = crate::window::confirm("env.allow", title, says, go);
+                let ask = |_, w: &mut Window, cx: &mut App| sheet.answer(w, cx);
+                target.update(cx, ask).ok()
             });
+            let mut cache = true;
             let answer = match asked {
-                None => Err("No window to ask in."),
                 Some(yes) => yes.await.map_or(Err(refused), |_| Ok(())),
+                None if cx.update(|cx| cx.windows().is_empty()) => {
+                    cache = false;
+                    match is_shell {
+                        true => Ok(()),
+                        false => {
+                            Err("No window is open to approve env run from an agent terminal.")
+                        }
+                    }
+                }
+                None => Err("No window is open to ask in."),
             };
-            if answer.is_err() {
+            if answer.is_err() || !cache {
                 cx.update_global::<Owner, _>(|o, _| o.allowed.remove(&key));
             }
             answer

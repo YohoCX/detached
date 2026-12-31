@@ -1,6 +1,6 @@
 //! Process-tree handles for live local PTYs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
@@ -59,6 +59,33 @@ impl Ptys {
             .get(&id)
             .filter(|run| !run.ended.load(Ordering::Acquire))
             .map(|run| run.processes.clone())
+    }
+
+    /// The workspace, live folder and whether `id` is a user shell rather than a resumed agent.
+    pub fn tab_env(&self, id: u64) -> Option<(String, PathBuf, bool)> {
+        let (workspace, fallback, processes, is_shell) = self.tab_env_parts(id)?;
+        let cwd = processes.and_then(|p| p.cwd()).unwrap_or(fallback);
+        Some((workspace, cwd, is_shell))
+    }
+
+    fn tab_env_parts(&self, id: u64) -> Option<(String, PathBuf, Option<Arc<os::Session>>, bool)> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(unix)]
+        if let Some(run) = state.durable.get(&Id(id)) {
+            return Some((
+                run.place.workspace.clone(),
+                run.place.cwd.clone(),
+                Some(run.processes.clone()),
+                true,
+            ));
+        }
+        let run = state.runs.get(&Id(id))?;
+        Some((
+            run.place.workspace.clone(),
+            run.place.cwd.clone(),
+            (!run.ended.load(Ordering::Acquire)).then(|| run.processes.clone()),
+            matches!(run.kind, RunKind::Shell),
+        ))
     }
 
     /// Busy non-broker local shells and `run_command` programs that exit with the app.
