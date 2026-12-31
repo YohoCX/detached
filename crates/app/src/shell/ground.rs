@@ -24,5 +24,13 @@ pub(super) fn behind(menu: Pixels, panel: Pixels, c: Colors, cx: &App) -> impl I
 }
 
 pub(super) fn picker(cx: &App) -> GroundPicker {
-    ground_picker(tiles(cx))
+    let picker = ground_picker(tiles(cx));
+    if kernel::ground::offers_snow(cx) {
+        picker.offer(
+            |_, cx| kernel::ground::answer_snow_offer(true, cx),
+            |_, cx| kernel::ground::answer_snow_offer(false, cx),
+        )
+    } else {
+        picker
+    }
 }

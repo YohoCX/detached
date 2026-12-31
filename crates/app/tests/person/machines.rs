@@ -832,12 +832,7 @@ fn a_local_fault_says_so_instead_of_blaming_the_other_machine() {
     });
     me.waits(35);
     me.sees("Retry now");
-    let look = me.stands_still();
-    assert!(
-        look.times(LOCKED) > 0,
-        "machine page hid local error{}",
-        look.describe()
-    );
+    me.comes_to("machine page hid local error", |l| l.times(LOCKED) > 0);
     assert_eq!(look.times("Home is unreachable"), 0, "{}", look.describe());
     assert_eq!(look.times("awake and online"), 0, "{}", look.describe());
 
@@ -1057,7 +1052,7 @@ fn a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks() {
     let me = &mut begins_to(Place::OtherMachine, words, "{}");
     me.hears("Ready");
     me.calls_are_lost(true);
-    me.types("Check the screenshot");
+    me.types("Check the screenshot\nfake: say Seen");
     me.pastes_a_picture();
     me.sees_no("Reading");
     me.key("enter");
@@ -1082,6 +1077,7 @@ fn a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks() {
     me.over_there(|me| {
         me.goes_to("Look at this");
         me.sees("Check the screenshot");
+        me.hears("Seen");
     });
     me.answers_are_lost(false);
     me.press("Put back in the box");

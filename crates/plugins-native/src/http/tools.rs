@@ -58,6 +58,7 @@ pub fn list() -> Value {
         {
             "name": "save",
             "description": "Saves requests to a private file, outside of git. \
+                            Pass `replace: true` to write over a file that is there already. \
                             Secrets are written as {{name}} and are never shown.",
             "inputSchema": {
                 "type": "object",
@@ -65,6 +66,10 @@ pub fn list() -> Value {
                     "name": text("The file's name, as login.http."),
                     "text": text("Its text in the .http format."),
                     "path": text("The repository's folder, absolute."),
+                    "replace": {
+                        "type": "boolean",
+                        "description": "Write over an existing private file of the same name.",
+                    },
                 },
                 "required": ["name", "text"],
             },
@@ -264,8 +269,19 @@ fn save(host: &mut dyn Host, args: &Value) -> Result<String, String> {
         true => name.to_owned(),
         false => format!("{name}.http"),
     };
+    let path = name_of(&args["path"]);
+    if !args["replace"].as_bool().unwrap_or(false)
+        && let Some((existing, file)) = private(host, path)?
+            .into_iter()
+            .find(|(file, _)| file.eq_ignore_ascii_case(&name))
+        && !(existing == name && fs::read_to_string(&file).ok().as_deref() == Some(text))
+    {
+        return Err(format!(
+            "Private file `{existing}` already exists; pass `replace: true` to write over it."
+        ));
+    }
     let mut params = json!({"name": name, "text": text});
-    if let Some(path) = name_of(&args["path"]) {
+    if let Some(path) = path {
         params["path"] = json!(path);
     }
     let saved = host.call("host/private/write", params)?;

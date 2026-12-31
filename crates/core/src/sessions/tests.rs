@@ -147,13 +147,24 @@ fn a_mission_is_named_once_and_never_over_the_owner() {
     let named = |label| name_mission(&sb.state, &ws, &set.id, label, None).map(|n| n.name);
     assert!(named(" ").is_err());
     assert_eq!(named(" Faster search ").unwrap(), "Faster search");
-    assert_eq!(
-        named("Again").unwrap_err().to_string(),
-        "You named this session; keep its name."
-    );
+    assert_eq!(named("Again").unwrap(), "Again");
     let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
     rename(&sb.state, &ws, &other.id, "Owner's").unwrap();
     let refused = name_mission(&sb.state, &ws, &other.id, "Agent's", None).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "The owner named this session; keep its name."
+    );
+    // A manifest from before `by_agent` existed counts as named by the owner.
+    let (_, legacy) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let manifest = provision::path(&sb.state, &ws, &legacy.id).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    saved["name"] = "Legacy".into();
+    saved.as_object_mut().unwrap().remove("by_agent");
+    saved.as_object_mut().unwrap().remove("prompted");
+    fs::write(&manifest, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+    let refused = name_mission(&sb.state, &ws, &legacy.id, "Agent's", None).unwrap_err();
     assert_eq!(
         refused.to_string(),
         "The owner named this session; keep its name."
@@ -165,7 +176,7 @@ fn a_mission_is_named_once_and_never_over_the_owner() {
         .map(|s| s.name)
         .collect();
     names.sort();
-    assert_eq!(names, ["Faster search", "Owner's"]);
+    assert_eq!(names, ["Again", "Legacy", "Owner's"]);
 }
 
 #[test]
@@ -181,7 +192,12 @@ fn a_first_prompt_names_a_mission_until_the_agent_or_the_owner_does() {
     assert!(by_prompt(&set.id, "Second prompt").is_err());
     let agent = |label| name_mission(&sb.state, &ws, &set.id, label, None).map(|n| n.name);
     assert_eq!(agent("Faster search").unwrap(), "Faster search");
-    assert!(agent("Again").is_err());
+    assert_eq!(agent("Again").unwrap(), "Again");
+    rename(&sb.state, &ws, &set.id, "Mine now").unwrap();
+    assert_eq!(
+        agent("Third").unwrap_err().to_string(),
+        "The owner named this session; keep its name."
+    );
     let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
     by_prompt(&other.id, "Try it").unwrap();
     rename(&sb.state, &ws, &other.id, "Owner's").unwrap();

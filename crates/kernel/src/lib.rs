@@ -8,7 +8,7 @@ pub mod autofetch;
 pub mod blocking;
 pub mod calls;
 pub mod chat;
-mod clock;
+pub mod clock;
 pub mod council;
 pub mod crash;
 pub mod diff_notes;

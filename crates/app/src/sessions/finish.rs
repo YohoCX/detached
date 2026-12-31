@@ -20,13 +20,13 @@ use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, Subscription, Task,
     WeakEntity, Window,
 };
-use kernel::calls::Scope;
+use kernel::calls::{Scope, ScopeId};
 use kernel::own::{owned, set_own};
 use kernel::workspace::Workspace;
 use kernel::{activity, ui_state};
 use kit::controls::{FieldEvent, FieldState};
 
-use crate::settings;
+use crate::{notices, repos, settings, window};
 use drafts::Unseen;
 use left::{Left, Stock, Tree};
 
@@ -34,6 +34,76 @@ use left::{Left, Stock, Tree};
 const PATIENCE: Duration = Duration::from_secs(3);
 
 pub(super) const FIELDS: [&str; 4] = ["Goal", "Result", "Checks", "What remains"];
+
+/// Waits for another workspace or machine to open before showing the sheet there.
+struct Waiting {
+    _sub: Option<Subscription>,
+}
+
+pub(super) fn register(cx: &mut App) {
+    notices::opens("finish", reopen, cx);
+}
+
+fn reopen(of: &str, window: &mut Window, cx: &mut App) {
+    let Ok((scope, target)) = serde_json::from_str::<(ScopeId, Target)>(of) else {
+        return;
+    };
+    reopen_in(scope, target, window, cx);
+}
+
+fn reopen_in(scope: ScopeId, target: Target, window: &mut Window, cx: &mut App) {
+    set_own(Waiting { _sub: None }, cx);
+    if let Some(other) = window::elsewhere(&scope, cx) {
+        let open = move |w: &mut Window, cx: &mut App| reopen_in(scope, target, w, cx);
+        return window::go_to(other, open, cx);
+    }
+    let session = match target {
+        Target::Session(id) => Some(id),
+        Target::Workspace => None,
+    };
+    let start_scope = Workspace::get(cx).scope().id().clone();
+    window::clear(window, cx);
+    repos::open_place(scope.clone(), session.clone(), window, cx);
+    if Workspace::get(cx).scope().id() == &scope {
+        open_ready(&scope, session, window, cx);
+        return;
+    }
+    let handle = window.window_handle();
+    let ws = Workspace::global(cx);
+    let sub = cx.observe(&ws, move |w, cx| {
+        let (switching, cur) = {
+            let v = w.read(cx).view(cx);
+            (v.switching(), v.scope().id().clone())
+        };
+        if switching {
+            return;
+        }
+        if cur == scope {
+            set_own(Waiting { _sub: None }, cx);
+            let _ = handle.update(cx, |_, window, cx| {
+                if !window::covered(window, cx) {
+                    open_ready(&scope, session.clone(), window, cx);
+                }
+            });
+        } else if cur != start_scope {
+            set_own(Waiting { _sub: None }, cx);
+        }
+    });
+    set_own(Waiting { _sub: Some(sub) }, cx);
+}
+
+fn open_ready(scope: &ScopeId, session: Option<String>, window: &mut Window, cx: &mut App) {
+    if let Some(id) = &session {
+        let live = Workspace::get(cx)
+            .sessions_in(scope)
+            .iter()
+            .any(|set| set.id == *id && set.visible());
+        if !live {
+            return activity::say("That mission is no longer open", false, cx);
+        }
+    }
+    open(session, window, cx);
+}
 
 /// The missions being finished; the first that has something to say is over the window.
 struct Finish(Vec<Entity<Sheet>>);
@@ -87,8 +157,10 @@ struct Sheet {
     remove: bool,
     /// Until something needs an answer there is nothing on screen.
     shown: bool,
+    closed: bool,
     busy: bool,
     error: Option<String>,
+    since: window::Since,
     _fill: Option<Task<()>>,
     _task: Option<Task<()>>,
     _patience: Task<()>,
@@ -125,15 +197,17 @@ impl Sheet {
             history: None,
             remove: true,
             shown: false,
+            closed: false,
             target,
             busy: false,
             error: None,
+            since: window::Since::now(window, cx),
             _fill: None,
             _task: None,
             _patience: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 let _ = this.update(cx, |sheet, cx| {
-                    if !sheet.busy {
+                    if !sheet.busy && sheet.since.here_in(cx) {
                         sheet.show(cx);
                     }
                     cx.notify();
@@ -234,7 +308,7 @@ impl Sheet {
     fn landed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let sheet = cx.entity().downgrade();
-        if let Some(window) = crate::window::main_window(cx) {
+        if let Some(window) = window::main_window(cx) {
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| {
                     sheet.update(cx, |sheet, cx| sheet.decide(window, cx))
@@ -274,7 +348,8 @@ impl Sheet {
     /// Shows the sheet once something is left; finishes when nothing is.
     fn decide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.shown || self.busy || self.history.is_none() || self._fill.is_some() {
+        if self.closed || self.shown || self.busy || self.history.is_none() || self._fill.is_some()
+        {
             return;
         }
         let asks = self.target != Target::Workspace && self.scope.is_connected();
@@ -345,7 +420,7 @@ impl Sheet {
     }
 
     /// Closes the sheet and lets go of a finish that stopped on the way.
-    fn cancel(&self, cx: &mut Context<Self>) {
+    fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(record) = self.pending() {
             let drop = self.scope.edit_finish(cx, Edit::Drop { id: record.id });
             kernel::spawn(cx, async move |cx| {
@@ -358,8 +433,57 @@ impl Sheet {
         self.close(cx);
     }
 
-    /// Comes over the window, behind those that are there already.
+    fn target_name(&self, cx: &App) -> String {
+        let sets = Workspace::get(cx).sessions_in(self.scope.id());
+        match &self.target {
+            Target::Workspace => self.workspace.clone(),
+            Target::Session(id) => sets
+                .iter()
+                .find(|set| set.id == *id)
+                .map_or("The mission", |set| &set.name)
+                .to_owned(),
+        }
+    }
+
+    fn tell_left(&self, cx: &mut App) {
+        let name = self.target_name(cx);
+        let (title, body, level) = match &self.error {
+            Some(why) => (
+                format!("{name} is not finished"),
+                Some(why.clone()),
+                activity::Level::Error,
+            ),
+            None => (
+                format!("{name} is not finished: something is left"),
+                None,
+                activity::Level::Warn,
+            ),
+        };
+        let of = serde_json::to_string(&(self.scope.id(), &self.target)).unwrap_or_default();
+        let notice = activity::Notice {
+            level,
+            title,
+            body,
+            action: Some((
+                "Open".into(),
+                activity::ToastAction::Open { what: "finish", of },
+            )),
+            ..Default::default()
+        };
+        activity::notify(notice, cx);
+    }
+
+    /// Comes over the window, behind those that are there already; if the person has moved on,
+    /// closes quietly and leaves a notice that goes back to the sheet.
     fn show(&mut self, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        if !self.shown && !self.since.here_in(cx) {
+            self.tell_left(cx);
+            self.close(cx);
+            return;
+        }
         let all = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
         if let Some(all) = all.filter(|_| !self.shown) {
             let own = cx.entity_id();
@@ -374,7 +498,8 @@ impl Sheet {
         self.shown = true;
     }
 
-    fn close(&self, cx: &mut Context<Self>) {
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.closed = true;
         let own = cx.entity_id();
         let all = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
         if let Some(all) = all {

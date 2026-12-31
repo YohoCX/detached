@@ -73,6 +73,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::settings::register_close_shells(cx, crate::terminal::close_in);
     crate::repos::register_workspace_activity(cx, state::workspace_activity);
     register_dock(cx);
+    finish::register(cx);
     mission::register(cx);
     changes::register(cx);
     checks::register(cx);

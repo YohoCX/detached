@@ -474,7 +474,6 @@ everywhere!(what_is_written_while_a_mission_is_prepared_waits, |place| {
         common::pushed(sb, "api");
         std::fs::write(sb.path("repos/api/.git/worktrees"), "").unwrap();
     });
-    me.press("api");
     me.key("secondary-n");
     me.types("Look around\nfake: say Looked");
     me.key("enter");

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
-use detached_core::api;
 use detached_core::state::AppState;
 use detached_core::types::{MergeRequest, MrFilter, MrState, Pipeline, PipelineStatus, Project};
+use detached_core::{api, forge};
 use gpui::App;
 use serde_json::{Value, json};
 
@@ -14,6 +14,7 @@ use crate::calls::ForgeView;
 use crate::forge::Listed;
 
 const LOG_TAIL_BYTES: usize = 4096;
+const LOG_TAIL_FETCH: usize = 64 * 1024;
 const MAX_FAILED_JOBS: usize = 10;
 
 pub(super) enum SeenMr {
@@ -268,6 +269,10 @@ fn observe_pipelines(workspace: &str, repo: &str, list: &[Pipeline], cx: &mut Ap
     let mut to_fire = Vec::new();
     {
         let hooks = cx.default_global::<Hooks>();
+        let primed = hooks
+            .pipelines_primed
+            .insert(repo.to_string(), ())
+            .is_some();
         for p in latest.into_values() {
             if p.status != PipelineStatus::Failed {
                 continue;
@@ -278,7 +283,7 @@ fn observe_pipelines(workspace: &str, repo: &str, list: &[Pipeline], cx: &mut Ap
                 p.ref_.clone(),
                 p.id,
             );
-            if hooks.fired_pipelines.insert(edge, ()).is_none() {
+            if hooks.fired_pipelines.insert(edge, ()).is_none() && primed {
                 to_fire.push(p.clone());
             }
         }
@@ -365,9 +370,9 @@ fn fetch_failed_jobs(core: &AppState, repo: &str, pipeline: &Pipeline) -> Vec<Va
         .into_iter()
         .take(MAX_FAILED_JOBS)
         .map(|(stage, job)| {
-            let log_tail = api::job_log(core, repo, &pipeline.project, job.id, 0)
+            let log_tail = api::job_log_tail(core, repo, &pipeline.project, job.id, LOG_TAIL_FETCH)
                 .ok()
-                .map(|chunk| tail_utf8(&chunk.text, LOG_TAIL_BYTES))
+                .map(|chunk| tail_utf8(&forge::strip_ansi(&chunk.text), LOG_TAIL_BYTES))
                 .unwrap_or_default();
             json!({
                 "id": job.id,

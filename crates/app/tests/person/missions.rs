@@ -570,7 +570,6 @@ everywhere!(services_of_a_mission_run_where_it_is, |place| {
 fn a_mission_on_a_slow_machine_opens_when_it_comes() {
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
     me.news_is_late();
-    me.press("api");
     me.key("secondary-n");
     me.types("Retry payments\nfake: first begun say ok; say Payments wait");
     me.key("enter");
@@ -789,8 +788,6 @@ fn switching_mission_or_workspace_while_a_local_mission_starts_stays_there() {
     me.sees("api work");
 
     let start_late = |me: &mut Person, name: &str, answer: &str| {
-        me.key("secondary-n");
-        me.press("api");
         me.key("secondary-n");
         me.types(&format!("{name}\nfake: say {answer}"));
         let held = me.work_waits();
