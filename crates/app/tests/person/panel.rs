@@ -1029,9 +1029,10 @@ everywhere!(
         me.sees("Repository's check failed");
         me.press("Fix it");
         me.sees("The check `Repository's check` failed in api.");
-        let look = me.stands_still();
-        let mut said = look.things.iter().filter(|e| e.visible());
-        let sent = said.find_map(|e| e.label()?.strip_prefix("You: ")).unwrap();
+        let sent = me.until("the log was not sent", |look| {
+            let mut said = look.things.iter().filter(|e| e.visible());
+            said.find_map(|e| Some(e.label()?.strip_prefix("You: ")?.to_owned()))
+        });
         assert!(sent.contains("CHECK_LOG_FIRST_LINE"), "{sent}");
         assert!(sent.contains("CHECK_LOG_FAIL_REASON"), "{sent}");
     }

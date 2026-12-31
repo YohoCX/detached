@@ -767,7 +767,7 @@ fn bulk_history_acts_on_reachable_missions_when_a_machine_is_away() {
     me.press("Delete");
     me.sees("Deleted");
     me.press_by("Repository", "State");
-    me.press("Archived");
+    me.press_item("Archived");
     me.sees("1 mission ");
     me.sees("docs work");
     me.sees_no("api work");

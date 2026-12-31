@@ -270,7 +270,8 @@ mod tests {
     #[test]
     fn resolve_cli_resolves_configured_cmd_shims_and_keeps_custom_cmd_runnable() {
         let dir = tempfile::tempdir().unwrap();
-        let pkg = dir.path().join("node_modules/@anthropic-ai/claude-code");
+        let pkg = ["node_modules", "@anthropic-ai", "claude-code"];
+        let pkg = dir.path().join(pkg.iter().collect::<PathBuf>());
         fs::create_dir_all(&pkg).unwrap();
         let script = pkg.join("cli.js");
         fs::write(&script, "").unwrap();

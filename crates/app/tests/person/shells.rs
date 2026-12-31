@@ -252,8 +252,8 @@ everywhere!(a_file_path_in_a_shell_opens_at_its_line, |place| {
         std::fs::write(sb.path("home/notes.txt"), "home note\n").unwrap();
         let body = format!(
             "at {}:2\nat {}:2\nat ~/notes.txt\nat ~/tool.sh\nlinks-ready\n",
-            api.join("src/main.rs").display(),
-            api.join("scripts/run.sh").display(),
+            sb.path("repos/api/src/main.rs").display(),
+            sb.path("repos/api/scripts/run.sh").display(),
         );
         std::fs::write(sb.path("paths.txt"), body).unwrap();
     });

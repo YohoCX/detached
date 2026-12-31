@@ -570,7 +570,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     fn resolves_shim_with_sibling_node_and_package_folder_fallback() {
         let dir = tempfile::tempdir().unwrap();
         let npm = dir.path().join("npm");
-        let pkg = npm.join("node_modules/@anthropic-ai/claude-code");
+        let pkg = join_rel(&npm, "node_modules/@anthropic-ai/claude-code");
         fs::create_dir_all(&pkg).unwrap();
         let script = pkg.join("cli.js");
         fs::write(&script, "// cli\n").unwrap();

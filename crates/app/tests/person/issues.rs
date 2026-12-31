@@ -1473,6 +1473,7 @@ fn transitions_name_their_state_in_menus_notices_and_chats() {
     me.goes_to("More");
     me.goes_to("Issues");
     me.sees("Fix login timeout");
+    me.stands_still();
     me.press("In Progress");
     me.sees("In Review (Send to QA)");
     me.sees("Done");
