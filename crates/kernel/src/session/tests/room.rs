@@ -1481,7 +1481,18 @@ fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
             .any(|s| s.id == mission.id && s.name == "Faster search")
     });
     let again = json!({"action": "name", "args": {"name": "Other"}});
-    assert!(turn(&conductor, &format!("act {again}"), cx).contains("keep its name"));
+    assert!(turn(&conductor, &format!("act {again}"), cx).contains("Other"));
+    wait_until(cx, |cx| {
+        Workspace::get(cx)
+            .sessions()
+            .iter()
+            .any(|s| s.id == mission.id && s.name == "Other")
+    });
+    sessions::rename(&f.core, &ws, &mission.id, "Owner's").unwrap();
+    let refused = json!({"action": "name", "args": {"name": "Third"}});
+    assert!(turn(&conductor, &format!("act {refused}"), cx).contains("keep its name"));
+    let got = sessions::get(&f.core, &ws, &mission.id).unwrap();
+    assert_eq!(got.name, "Owner's");
 }
 
 #[cfg(unix)]
