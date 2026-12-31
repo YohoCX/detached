@@ -43,6 +43,11 @@ impl ChatView {
                     "Install",
                     format!("{} has no adapter installed", provider.short_name),
                 ),
+                Hindrance::NeedsPath(_) => (
+                    "chat.setup",
+                    "Set up",
+                    format!("{} is installed, enter its path", provider.short_name),
+                ),
                 Hindrance::BrokenCli(_) => (
                     "chat.setup",
                     "Set up",

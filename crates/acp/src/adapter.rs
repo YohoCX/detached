@@ -83,7 +83,7 @@ pub(super) enum Event {
 }
 
 pub(super) struct UsageProbe {
-    cli: PathBuf,
+    cli: adapters::CliCommand,
     env: Vec<(String, OsString)>,
     pub(super) lacks: AtomicBool,
 }
@@ -146,6 +146,7 @@ impl Adapter {
         deadline: Option<Instant>,
         exit_guard: Option<proc::ExitGuard>,
         temp: Option<proc::AgentTemp>,
+        usage_cli: Option<adapters::CliCommand>,
         on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Adapter> {
         let mut proc = Proc::spawn_agent(spec, exit_guard.clone(), temp)?;
@@ -217,8 +218,9 @@ impl Adapter {
             .recv_timeout(left())
             .map_err(|e| fail(e.to_string()))?;
         let usage = (provider.id == ANTIGRAVITY.id).then(|| {
+            let cli = usage_cli.unwrap_or_else(|| adapters::CliCommand::direct(&spec.program));
             Arc::new(UsageProbe {
-                cli: spec.program.clone(),
+                cli,
                 env: spec.env.clone(),
                 lacks: AtomicBool::new(false),
             })

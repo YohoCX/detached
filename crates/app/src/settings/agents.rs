@@ -1,7 +1,6 @@
 //! Installed agents: which work here, their version and login, and in each row's details the
 //! program it runs.
 
-use std::path::Path;
 use std::time::Duration;
 
 use detached_core::adapters::{self, Config, LoginStatus, PROVIDERS};
@@ -94,7 +93,10 @@ pub(super) fn agent_page(
         }
         let login = (agents.read(cx).rows.iter())
             .find(|r| log_in && Some(r.provider.id) == open)
-            .and_then(|r| Some(adapters::login(r.provider, &r.cli.as_ref()?.path)));
+            .and_then(|r| {
+                let cli = r.cli.as_ref().filter(|c| !c.unreadable_shim)?;
+                Some(adapters::login(r.provider, &cli.path))
+            });
         let mut page = Page {
             agents,
             scope,
@@ -363,7 +365,7 @@ impl Page {
         }
         let local = self.scope.id().is_local();
         let line = match &r.cli {
-            Some(cli) if cli.login == LoginStatus::LoggedIn => None,
+            Some(cli) if cli.login == LoginStatus::LoggedIn || cli.unreadable_shim => None,
             Some(cli) => {
                 let cmd = local.then(|| adapters::login(p, &cli.path));
                 Some(("login", "Log in", cmd))
@@ -409,13 +411,16 @@ impl Page {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let (p, id) = (r.provider, r.provider.id);
-        let found = r.cli.as_ref().map(|c| c.path.as_path());
         let own = config.cli.get(id);
-        let about = match found.map(Path::display) {
+        let about = match &r.cli {
             Some(_) if own.is_some() => "Your own path".into(),
-            Some(path) => format!(
+            Some(cli) if cli.unreadable_shim => format!(
+                "Found at {}; enter the program path",
+                shown_path(&cli.path.display().to_string(), self.scope.id().is_local())
+            ),
+            Some(cli) => format!(
                 "Found at {}",
-                shown_path(&path.to_string(), self.scope.id().is_local())
+                shown_path(&cli.path.display().to_string(), self.scope.id().is_local())
             ),
             None if !a.loaded() => "Looking for it…".into(),
             None => match own {

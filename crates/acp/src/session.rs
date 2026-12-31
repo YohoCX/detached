@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use detached_core::adapters::{HostToolMatch, Provider};
+use detached_core::adapters::{CliCommand, HostToolMatch, Provider};
 use detached_core::backend::{
-    self, Answer, Ask, Config, Events, Exit, Failure, Mode, Opened, Prompt, Setting, StopReason,
-    Tool, Turn, TurnConfig, Update,
+    self, Answer, Ask, Config, Events, Exit, Failure, Mode, Opened, OutputBeat, Prompt, Setting,
+    StopReason, Tool, Turn, TurnConfig, Update,
 };
 use detached_core::error::{Error, Result};
 use detached_core::host::http as mcp;
@@ -52,12 +52,22 @@ impl Live {
         entry: Option<(Weak<Adapters>, Key)>,
         exit_guard: Option<proc::ExitGuard>,
         temp: Option<proc::AgentTemp>,
+        usage_cli: Option<CliCommand>,
     ) -> Result<Self> {
         let demux = Arc::new(Mutex::new(Demux::new(provider)));
+        demux.lock().unwrap().flusher = Some(Arc::downgrade(&demux));
         let to = demux.clone();
-        let adapter = Adapter::start(provider, spec, deadline, exit_guard, temp, move |e| {
-            to.lock().unwrap().got(e);
-        })?;
+        let adapter = Adapter::start(
+            provider,
+            spec,
+            deadline,
+            exit_guard,
+            temp,
+            usage_cli,
+            move |e| {
+                to.lock().unwrap().got(e);
+            },
+        )?;
         Ok(Self {
             adapter,
             demux,
@@ -77,6 +87,9 @@ impl Live {
     pub(super) fn end(&self, id: &str, text: &str) {
         let mut demux = self.demux.lock().unwrap();
         demux.configs.remove(id);
+        demux.calls.remove(id);
+        demux.names.remove(id);
+        demux.output_beat.finish_where(|(s, _)| s == id);
         self.adapter.cancel(id);
         if let Some(mut sink) = demux.sinks.remove(id) {
             let text = text.into();
@@ -252,6 +265,9 @@ pub(super) struct Demux {
     /// Each session's tool calls of its turn, by id: Codex asks with the call's id alone, and sends
     /// a command's output in pieces.
     calls: HashMap<String, HashMap<String, Tool>>,
+    output_beat: OutputBeat<(String, String)>,
+    flusher: Option<Weak<Mutex<Demux>>>,
+    flush_scheduled: bool,
     /// Programmatic tool names by session and call id for providers that omit `name` in asks.
     names: HashMap<String, HashMap<String, String>>,
     /// Each session's config options as last reported, which a switch is checked against.
@@ -269,6 +285,9 @@ impl Demux {
             orphans: vec![],
             hosts: HashMap::new(),
             calls: HashMap::new(),
+            output_beat: OutputBeat::default(),
+            flusher: None,
+            flush_scheduled: false,
             names: HashMap::new(),
             configs: HashMap::new(),
             exit: None,
@@ -281,28 +300,28 @@ impl Demux {
                 self.names.entry(id).or_default().insert(call, name);
                 return;
             }
-            Event::Update(id, Update::Tool(mut t)) => {
-                if t.id == ACP_PLAN_ID {
-                    let turn = self.configs.get(&id).map_or(0, |s| s.turns);
-                    t.id = format!("{ACP_PLAN_ID}-{turn}");
-                }
-                let calls = self.calls.entry(id.clone()).or_default();
-                let call = calls.entry(t.id.clone()).or_default();
-                call.title = t.title.clone().or(call.title.take());
-                call.kind = t.kind.clone().or(call.kind.take());
-                call.input = t.input.clone().or(call.input.take());
+            Event::Update(id, Update::Tool(t)) => {
+                let t = self.got_tool(&id, t);
                 (id, backend::Event::Update(Update::Tool(t)))
             }
             Event::Output(id, call, data) => {
                 let calls = self.calls.entry(id.clone()).or_default();
                 let was = calls.entry(call.clone()).or_default();
                 was.append_output(&data);
-                let t = Tool {
-                    id: call,
-                    output: was.output.clone(),
-                    ..Tool::default()
-                };
-                (id, backend::Event::Update(Update::Tool(Box::new(t))))
+                if self
+                    .output_beat
+                    .push((id.clone(), call.clone()), Instant::now())
+                {
+                    let t = Tool {
+                        id: call,
+                        output: was.output.clone(),
+                        ..Tool::default()
+                    };
+                    (id, backend::Event::Update(Update::Tool(Box::new(t))))
+                } else {
+                    self.schedule_flush();
+                    return;
+                }
             }
             Event::Config(id, mut c, wire_ids) => {
                 if let Some(state) = self.configs.get_mut(&id) {
@@ -351,6 +370,7 @@ impl Demux {
                 return;
             }
             Event::Ended(id, r, config) => {
+                self.flush_session(&id);
                 self.calls.remove(&id);
                 self.names.remove(&id);
                 (id, backend::Event::Ended(r, config))
@@ -358,6 +378,7 @@ impl Demux {
             Event::Closed(id) => {
                 self.early.remove(&id);
                 self.hosts.remove(&id);
+                self.output_beat.finish_where(|(s, _)| s == &id);
                 self.calls.remove(&id);
                 self.names.remove(&id);
                 self.configs.remove(&id);
@@ -367,6 +388,7 @@ impl Demux {
                 return;
             }
             Event::Exited(x, asked) => {
+                self.output_beat.clear();
                 self.calls.clear();
                 self.names.clear();
                 self.configs.clear();
@@ -379,10 +401,91 @@ impl Demux {
                 return;
             }
         };
+        self.emit(id, e);
+    }
+
+    fn got_tool(&mut self, id: &str, mut t: Box<Tool>) -> Box<Tool> {
+        if t.id == ACP_PLAN_ID {
+            let turn = self.configs.get(id).map_or(0, |s| s.turns);
+            t.id = format!("{ACP_PLAN_ID}-{turn}");
+        }
+        let calls = self.calls.entry(id.to_owned()).or_default();
+        let call = calls.entry(t.id.clone()).or_default();
+        call.title = t.title.clone().or(call.title.take());
+        call.kind = t.kind.clone().or(call.kind.take());
+        call.input = t.input.clone().or(call.input.take());
+        let key = (id.to_owned(), t.id.clone());
+        let dirty = match t.status.as_deref() {
+            Some("completed" | "failed" | "denied") => self.output_beat.finish(&key),
+            _ => self.output_beat.flush(&key, Instant::now()),
+        };
+        if dirty && t.output.is_none() {
+            t.output = call.output.clone();
+        }
+        t
+    }
+
+    fn emit(&mut self, id: String, e: backend::Event) {
         match self.sinks.get_mut(&id) {
             Some(sink) => sink(e),
             None => self.early.entry(id).or_default().push(e),
         }
+    }
+
+    fn emit_output(&mut self, id: String, call: String) {
+        let Some(output) = self
+            .calls
+            .get(&id)
+            .and_then(|calls| calls.get(&call))
+            .and_then(|tool| tool.output.clone())
+        else {
+            return;
+        };
+        let t = Tool {
+            id: call,
+            output: Some(output),
+            ..Tool::default()
+        };
+        self.emit(id, backend::Event::Update(Update::Tool(Box::new(t))));
+    }
+
+    pub(super) fn flush_due(&mut self, now: Instant) {
+        for (id, call) in self.output_beat.take_due(now) {
+            self.emit_output(id, call);
+        }
+    }
+
+    fn flush_session(&mut self, id: &str) {
+        for (sid, call) in self.output_beat.finish_where(|(s, _)| s == id) {
+            self.emit_output(sid, call);
+        }
+    }
+
+    fn schedule_flush(&mut self) {
+        if self.flush_scheduled || self.output_beat.next_due().is_none() {
+            return;
+        }
+        let Some(weak) = self.flusher.clone() else {
+            return;
+        };
+        self.flush_scheduled = true;
+        thread::spawn(move || {
+            loop {
+                let wait = {
+                    let Some(demux) = weak.upgrade() else { return };
+                    let mut demux = demux.lock().unwrap();
+                    demux.flush_due(Instant::now());
+                    let Some(at) = demux.output_beat.next_due() else {
+                        demux.flush_scheduled = false;
+                        return;
+                    };
+                    at.saturating_duration_since(Instant::now())
+                };
+                if !wait.is_zero() {
+                    thread::sleep(wait);
+                }
+            }
+        });
     }
 
     fn handle_ask(
@@ -429,6 +532,7 @@ impl Demux {
         if !self.sinks.contains_key(&id) {
             return;
         }
+        self.flush_session(&id);
         let (tokens, cache_read, cache_write) = match &turn {
             Ok(t) => (t.tokens, t.cache_read, t.cache_write),
             Err(_) => (None, None, None),

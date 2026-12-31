@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::adapters::{self, Provider, Version};
+use crate::adapters::{self, CliCommand, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
     self, Account, Answer, Ask, Backend, Caps, Choice, Config, Event, Events, Exit, Failure, Kind,
@@ -205,17 +205,17 @@ fn wsl(
 }
 
 /// The distro's `claude`, on its PATH or where its installer puts it, and its version.
-fn distro_cli(distro: &str, env: &[(String, OsString)]) -> Result<(OsString, adapters::Version)> {
+fn distro_cli(distro: &str, env: &[(String, OsString)]) -> Result<(CliCommand, Version)> {
     let script =
         r#"c=$(command -v claude || echo "$HOME/.local/bin/claude"); echo "$c"; "$c" --version"#;
     let out = String::from_utf8_lossy(&wsl(distro, env, None, script, &[])?).into_owned();
     let (cli, version) = out.split_once('\n').unwrap_or((&out, ""));
     let v = version.split_whitespace().find_map(|w| w.parse().ok());
     let v = v.ok_or_else(|| Error::Other(format!("{cli} in {distro} printed no version")))?;
-    Ok((cli.into(), v))
+    Ok((CliCommand::direct(cli), v))
 }
 
-fn command(spec: &Spec, cli: OsString, flags: Vec<String>) -> (PathBuf, Vec<OsString>) {
+fn command(spec: &Spec, cli: CliCommand, flags: Vec<String>) -> (PathBuf, Vec<OsString>) {
     let flags = flags.into_iter().map(OsString::from);
     if let Some(distro) = &spec.wsl {
         let args = [
@@ -225,12 +225,12 @@ fn command(spec: &Spec, cli: OsString, flags: Vec<String>) -> (PathBuf, Vec<OsSt
             "wsl.exe".into(),
             args.map(OsString::from)
                 .into_iter()
-                .chain([cli])
+                .chain([cli.program.into_os_string()])
                 .chain(flags)
                 .collect(),
         );
     }
-    (cli.into(), flags.collect())
+    cli.into_parts(flags)
 }
 
 /// Checks the CLI, spawns it on `spec`'s flags and initializes it.
@@ -248,10 +248,10 @@ fn configured_cli(
     core: &AppState,
     p: &'static Provider,
     deadline: Option<Instant>,
-) -> Result<(OsString, Version)> {
-    let (cli, env) = adapters::installed_cli(core, p)?;
-    let has = core.cli_version(p, &cli, &env, deadline, false)?;
-    Ok((cli.into_os_string(), has))
+) -> Result<(CliCommand, Version)> {
+    let (cli, env) = adapters::installed_command(core, p)?;
+    let has = core.cli_version(p, &cli.path, &env, deadline, false)?;
+    Ok((cli.command, has))
 }
 
 fn start_in(
@@ -260,7 +260,7 @@ fn start_in(
     resume: Option<&str>,
     events: Events,
     mut env: Vec<(String, OsString)>,
-    (cli, has): (OsString, Version),
+    (cli, has): (CliCommand, Version),
 ) -> Result<Live> {
     let p = spec.provider;
     let catalog = adapters::stored(&core.data_dir);

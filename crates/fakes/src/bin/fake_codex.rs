@@ -86,9 +86,29 @@ impl Fake {
             Some("account/rateLimits/read") => {
                 let limited = self.turns.last().is_some_and(|t| t["status"] == "failed");
                 let used = if limited { 100 } else { 12 + self.turns.len() };
-                json!({"rateLimits": {
+                let body = json!({"rateLimits": {
                     "limitId": "codex", "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": 1800000000}
-                }})
+                }});
+                let n = self.turns.len();
+                let gate = self.home.join(format!("hold-limits-{n}"));
+                let fail = self.home.join("fail-limits").exists();
+                if gate.exists() {
+                    let (id, done) = (id.clone(), self.home.join(format!("limits-{n}-sent")));
+                    std::thread::spawn(move || {
+                        wait_lock(&gate);
+                        if fail {
+                            error(&id, "limits failed");
+                        } else {
+                            reply(&id, body);
+                        }
+                        let _ = fs::write(done, "");
+                    });
+                    return;
+                }
+                if fail {
+                    return error(id, "limits failed");
+                }
+                body
             }
             Some("model/list") => {
                 if p["cursor"] == "more" {
@@ -303,6 +323,23 @@ impl Fake {
                     self.notify(
                         "item/commandExecution/outputDelta",
                         json!({"itemId": run, "delta": delta}),
+                    );
+                }
+                tool["status"] = json!("completed");
+                self.notify("item/completed", json!({"item": tool}));
+                self.items.push(tool);
+                self.end("completed", "ok");
+            }
+            "run burst" => {
+                let mut tool = json!({
+                    "type":"commandExecution", "id":run, "status":"inProgress",
+                    "command":"echo burst", "cwd":self.cwd
+                });
+                self.notify("item/started", json!({"item": tool}));
+                for i in 0..40 {
+                    self.notify(
+                        "item/commandExecution/outputDelta",
+                        json!({"itemId": run, "delta": format!("{i}\n")}),
                     );
                 }
                 tool["status"] = json!("completed");

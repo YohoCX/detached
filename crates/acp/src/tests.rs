@@ -43,7 +43,7 @@ fn spec(cwd: &Path) -> proc::Spec {
 
 fn start(cwd: &Path) -> (Adapter, Receiver<Event>, String) {
     let (tx, rx) = mpsc::channel();
-    let adapter = Adapter::start(&CODEX, &spec(cwd), None, None, None, move |e| {
+    let adapter = Adapter::start(&CODEX, &spec(cwd), None, None, None, None, move |e| {
         _ = tx.send(e)
     })
     .unwrap();
@@ -898,8 +898,10 @@ fn a_codex_command_s_output_comes_in_pieces_and_shows_whole() {
     let (open, rx, _) = codex_chat(&acp, &sb);
     open.prompt(&"run hi".into()).unwrap();
     let mut seen = Tool::default();
+    let mut outputs = vec![];
     until(&rx, |e| match e {
         backend::Event::Update(Update::Tool(t)) => {
+            outputs.push(t.output.clone());
             seen.output = t.output.or(seen.output.take());
             seen.status = t.status.or(seen.status.take());
             None
@@ -907,8 +909,88 @@ fn a_codex_command_s_output_comes_in_pieces_and_shows_whole() {
         backend::Event::Ended(..) => Some(()),
         _ => None,
     });
+    assert_eq!(
+        outputs,
+        [None, Some(json!("hi\n")), Some(json!("hi\nhi\n"))]
+    );
     assert_eq!(seen.output, Some(json!("hi\nhi\n")));
     assert_eq!(seen.status.as_deref(), Some("completed"));
+}
+
+#[test]
+fn acp_output_deltas_coalesce_per_beat_and_flush_on_completion_or_turn_end() {
+    let mut demux = Demux::new(&CODEX);
+    let (tx, rx) = mpsc::channel();
+    let opened = Opened {
+        id: "s".into(),
+        ..Opened::default()
+    };
+    demux.open(
+        Some((opened, Default::default())),
+        None,
+        false,
+        Box::new(move |e| _ = tx.send(e)),
+    );
+    assert!(matches!(rx.try_recv(), Ok(backend::Event::Opened(_))));
+
+    for i in 0..40 {
+        demux.got(Event::Output("s".into(), "c1".into(), format!("{i}\n")));
+    }
+    let tools = |rx: &Receiver<backend::Event>| {
+        rx.try_iter()
+            .filter_map(|e| match e {
+                backend::Event::Update(Update::Tool(t)) => Some(*t),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let immediate = tools(&rx);
+    assert_eq!(immediate.len(), 1);
+    assert_eq!(immediate[0].output, Some(json!("0\n")));
+
+    demux.flush_due(Instant::now() + detached_core::backend::OUTPUT_BEAT);
+    let flushed = tools(&rx);
+    assert_eq!(flushed.len(), 1);
+    let expected: String = (0..40).map(|i| format!("{i}\n")).collect();
+    assert_eq!(flushed[0].output, Some(json!(expected)));
+
+    demux.got(Event::Output("s".into(), "c1".into(), "tail\n".into()));
+    assert!(tools(&rx).is_empty());
+    demux.got(Event::Update(
+        "s".into(),
+        Update::Tool(Box::new(Tool {
+            id: "c1".into(),
+            status: Some("completed".into()),
+            ..Tool::default()
+        })),
+    ));
+    let done = tools(&rx);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].status.as_deref(), Some("completed"));
+    assert_eq!(done[0].output, Some(json!(format!("{expected}tail\n"))));
+
+    // Buffered output on a call without a completion update flushes before turn end.
+    demux.got(Event::Output("s".into(), "c2".into(), "a\n".into()));
+    demux.got(Event::Output("s".into(), "c2".into(), "b\n".into()));
+    assert_eq!(tools(&rx).len(), 1);
+    demux.got(Event::Ended(
+        "s".into(),
+        Ok(Turn {
+            stop: StopReason::EndTurn,
+            tokens: None,
+            cache_read: None,
+            cache_write: None,
+        }),
+        TurnConfig::default(),
+    ));
+    let events: Vec<_> = rx.try_iter().collect();
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        &events[0],
+        backend::Event::Update(Update::Tool(t))
+            if t.id == "c2" && t.output == Some(json!("a\nb\n"))
+    ));
+    assert!(matches!(&events[1], backend::Event::Ended(..)));
 }
 
 #[test]

@@ -121,8 +121,8 @@ fn connect(
     project: Option<(&Path, bool)>,
     deadline: Instant,
 ) -> Result<(Transport, String, Option<String>, Option<String>)> {
-    let (cli, env) = adapters::installed_cli(core, &CODEX)?;
-    let version = core.cli_version(&CODEX, &cli, &env, Some(deadline), false)?;
+    let (cli, env) = adapters::installed_command(core, &CODEX)?;
+    let version = core.cli_version(&CODEX, &cli.path, &env, Some(deadline), false)?;
     let catalog = adapters::stored(&core.data_dir);
     let verdict = adapters::check_own_cli(&CODEX, catalog.as_ref(), &version);
     let note = adapters::check_launch(&CODEX, verdict, &version, spec.kind)?;
@@ -140,7 +140,7 @@ fn connect(
         vars.retain(|(k, _)| k != "CODEX_HOME");
         vars.push(("CODEX_HOME".into(), home.into()));
     }
-    let mut args = vec![];
+    let mut args = cli.command.args;
     if let Some((cwd, trusted)) = project {
         let level = if trusted { "trusted" } else { "untrusted" };
         let path = json!(cwd.display().to_string());
@@ -167,7 +167,7 @@ fn connect(
     };
     let mut client = Transport::spawn(
         &proc::Spec {
-            program: cli,
+            program: cli.command.program,
             args,
             cwd,
             env: vars,

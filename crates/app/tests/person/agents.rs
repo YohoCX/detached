@@ -633,3 +633,44 @@ fn closing_settings_stops_agent_login_console_and_late_launch_does_not_steal_foc
     me.types("in chat");
     me.finds_written("still in chat");
 }
+
+#[test]
+fn an_unreadable_shim_says_the_agent_is_installed_and_asks_for_its_path() {
+    use detached_core::adapters::LoginStatus;
+    use kernel::agents::CliInfo;
+
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        sb.state.env.write().unwrap().path.clear();
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| {
+                c.cli.remove(CODEX.id);
+                c.codex = true;
+            })
+            .unwrap();
+    });
+    me.opens_settings("Agents", "Installed agents");
+    me.sees("Not installed");
+    me.cx.update(|_, cx| {
+        Agents::global(cx).update(cx, |a, cx| {
+            a.rows
+                .iter_mut()
+                .find(|r| r.provider.id == CODEX.id)
+                .unwrap()
+                .cli = Some(CliInfo {
+                path: "/npm/codex.cmd".into(),
+                version: None,
+                login: LoginStatus::Unknown,
+                unreadable_shim: true,
+            });
+            cx.notify();
+        });
+    });
+    me.sees("Installed, enter its path");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Install"), 0);
+    assert_eq!(look.buttons("Log in"), 0);
+    me.press_by("Use Codex", "Details");
+    me.sees("codex.cmd");
+    me.sees("enter the program path");
+}

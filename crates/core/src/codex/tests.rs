@@ -535,7 +535,7 @@ fn a_direct_turn_streams_resumes_and_archives() {
         Event::Ended(r, c) => Some((r.unwrap(), c)),
         _ => None,
     });
-    assert_eq!(outputs, ["", "hi", "hi\nhi\n", "hi\nhi\n"]);
+    assert_eq!(outputs, ["", "hi", "hi\nhi\n"]);
     assert_eq!(context, Some((16, 200)));
     assert_eq!(ended.tokens, Some((12, 4)));
     assert_eq!(config.model.as_deref(), Some("gpt-5.5-mini"));
@@ -810,19 +810,73 @@ fn a_refused_clean_is_a_note_and_the_session_goes_on() {
 fn a_turn_ends_without_waiting_out_the_limits_read() {
     let (sb, home, spec) = setup();
     let (session, rx, _) = open(&sb, &spec, None);
-    until(&rx, |e| {
-        matches!(e, Event::Update(Update::Limits { .. })).then_some(())
+    let opening = until(&rx, |e| match e {
+        Event::Update(Update::Limits { before_turn, .. }) => Some(before_turn),
+        _ => None,
     });
-    std::fs::write(home.join("no-limits"), "").unwrap();
-    session.prompt(&"say hi".into()).unwrap();
-    assert_eq!(turn(&rx).0, "hi");
-    // The read gives up only after the turn's end went out.
+    assert!(opening);
+
+    let hold_one = std::fs::File::create(home.join("hold-limits-1")).unwrap();
+    hold_one.lock().unwrap();
+    std::fs::write(home.join("fail-limits"), "").unwrap();
+    session.prompt(&"say one".into()).unwrap();
+    assert_eq!(turn(&rx).0, "one");
+
+    // While turn 1's late limits read is still in flight, turn 2 starts without waiting out WAIT.
+    std::fs::remove_file(home.join("fail-limits")).unwrap();
+    session.prompt(&"say two".into()).unwrap();
+    let mut lacked = false;
+    let mut turn_two_limits = None;
+    let mut said = String::new();
+    until(&rx, |e| match e {
+        Event::Update(Update::Lacks(seam::Piece::Limits)) => {
+            lacked = true;
+            None
+        }
+        Event::Update(Update::Limits { before_turn, .. }) => {
+            turn_two_limits = Some(before_turn);
+            None
+        }
+        Event::Update(Update::Text(t)) => {
+            said.push_str(&t);
+            None
+        }
+        Event::Ended(r, _) => {
+            r.unwrap();
+            Some(())
+        }
+        _ => None,
+    });
+    assert_eq!(said, "two");
+    assert_eq!(turn_two_limits, Some(false));
+
+    // Turn 1's late failure drops its sample without disabling limits for later turns.
+    drop(hold_one);
+    crate::testutil::eventually("turn 1 failed limits sent", || {
+        home.join("limits-1-sent").exists()
+    });
+    let hold_three = std::fs::File::create(home.join("hold-limits-3")).unwrap();
+    hold_three.lock().unwrap();
+    session.prompt(&"say three".into()).unwrap();
+    assert_eq!(turn(&rx).0, "three");
+    drop(hold_three);
+    let late_before = until(&rx, |e| match e {
+        Event::Update(Update::Lacks(seam::Piece::Limits)) => {
+            lacked = true;
+            None
+        }
+        Event::Update(Update::Limits { before_turn, .. }) => Some(before_turn),
+        _ => None,
+    });
+    assert!(!late_before);
+    assert!(!lacked);
+    close(session, &rx);
+
+    // An opening read failure still turns limits off for the session.
+    std::fs::write(home.join("fail-limits"), "").unwrap();
+    let (session, rx, _) = open(&sb, &spec, None);
     until(&rx, |e| {
-        matches!(
-            e,
-            Event::Update(Update::Lacks(crate::backend::Piece::Limits))
-        )
-        .then_some(())
+        matches!(e, Event::Update(Update::Lacks(seam::Piece::Limits))).then_some(())
     });
     close(session, &rx);
 }
@@ -1258,7 +1312,7 @@ fn codex_delta_stream_and_wire_tool_keep_a_64k_tail() {
         Event::Ended(r, _) => Some(r.unwrap()),
         _ => None,
     });
-    assert!(outputs.len() >= 4, "{outputs:?}");
+    assert!(outputs.len() >= 3, "{outputs:?}");
     for output in &outputs {
         assert!(output.len() <= seam::TOOL_OUTPUT);
     }
@@ -1530,4 +1584,26 @@ fn server_request_resolved_emits_ask_gone_and_sends_no_response() {
         !frames(&home).iter().any(|f| f["id"] == "permission"),
         "sent response for resolved request"
     );
+}
+
+#[test]
+fn rapid_command_output_deltas_coalesce_and_complete_with_full_output() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"run burst".into()).unwrap();
+    let mut outputs = vec![];
+    until(&rx, |e| match e {
+        Event::Update(Update::Tool(t)) => {
+            outputs.push(t.output_text());
+            None
+        }
+        Event::Ended(r, _) => Some(r.unwrap()),
+        _ => None,
+    });
+    assert_eq!(outputs[0], "");
+    assert_eq!(outputs[1], "0\n");
+    assert!(outputs.len() < 20, "expected coalescing: {}", outputs.len());
+    let expected: String = (0..40).map(|i| format!("{i}\n")).collect();
+    assert_eq!(outputs.last().map(String::as_str), Some(expected.as_str()));
+    close(session, &rx);
 }

@@ -256,32 +256,53 @@ impl Acp {
             ))
         };
         let setting = config.cli.get(p.id).map(String::as_str);
-        let cli = adapters::find_cli(p, setting, &env).ok_or_else(|| missing("CLI"))?;
+        let (cli_path, cli_cmd) = match adapters::resolve_cli(p, setting, &env) {
+            Some(adapters::ResolvedCli::Ready { path, command }) => (path, command),
+            Some(adapters::ResolvedCli::UnreadableShim(path)) => {
+                return Err(Error::Other(format!(
+                    "{} was found at {}, enter its program path in Settings › Installed agents",
+                    p.name,
+                    path.display()
+                )));
+            }
+            None => return Err(missing("CLI")),
+        };
         let catalog = adapters::stored(&core.data_dir);
-        let has = core.cli_version(p, &cli, &env, spec.open_deadline, false)?;
+        let has = core.cli_version(p, &cli_path, &env, spec.open_deadline, false)?;
         let mut vars = proc::env(p.env, proc::parent(&env));
         if spec.local_git {
             vars.push((detached_core::git::ALLOW_PROTOCOL.into(), OsString::new()));
         }
-        let (program, mut args, verdict) = match p.launch {
+        let (program, mut args, verdict, usage_cli) = match p.launch {
             Launch::AcpAdapter { name, cli_var } => {
                 let version = adapters::installed(&core.data_dir, name)
                     .current
                     .ok_or_else(|| missing("adapter installed"))?;
                 let entry = catalog.as_ref().and_then(|c| c.entry(name, &version));
-                vars.push((cli_var.into(), cli.into()));
+                let cli_for_adapter = if cli_cmd.args.is_empty() {
+                    cli_cmd.program
+                } else {
+                    cli_path
+                };
+                vars.push((cli_var.into(), cli_for_adapter.into()));
                 let program = adapters::exe(&core.data_dir, name, &version);
                 (
                     program,
                     vec![],
                     adapters::check_cli_for(p, entry, catalog.as_ref(), &has),
+                    None,
                 )
             }
-            Launch::AcpCli { args } => (
-                cli,
-                args.iter().map(OsString::from).collect(),
-                adapters::check_own_cli(p, catalog.as_ref(), &has),
-            ),
+            Launch::AcpCli { args } => {
+                let usage_cli = (p.id == ANTIGRAVITY.id).then(|| cli_cmd.clone());
+                let (program, cmd_args) = cli_cmd.into_parts(args.iter().map(OsString::from));
+                (
+                    program,
+                    cmd_args,
+                    adapters::check_own_cli(p, catalog.as_ref(), &has),
+                    usage_cli,
+                )
+            }
             Launch::Direct => {
                 return Err(Error::Other(format!("{} is not an ACP provider", p.name)));
             }
@@ -327,9 +348,10 @@ impl Acp {
                 None,
                 spec.exit_guard.clone(),
                 temp,
+                usage_cli,
             )?)
         } else {
-            self.live(p, spec_proc, self.start_wait.unwrap_or(START))?
+            self.live(p, spec_proc, self.start_wait.unwrap_or(START), usage_cli)?
         };
         Ok((live, note, gradle))
     }
@@ -340,6 +362,7 @@ impl Acp {
         provider: &'static Provider,
         spec: proc::Spec,
         wait: Duration,
+        usage_cli: Option<adapters::CliCommand>,
     ) -> Result<Arc<Live>> {
         let key = (spec.program.clone(), spec.args.clone(), spec.env.clone());
         let slot = (self.adapters.lock().unwrap().entry(key.clone()))
@@ -351,7 +374,7 @@ impl Acp {
         }
         let entry = (Arc::downgrade(&self.adapters), key);
         let until = Some(Instant::now() + wait);
-        let live = Live::start(provider, &spec, until, Some(entry), None, None)?;
+        let live = Live::start(provider, &spec, until, Some(entry), None, None, usage_cli)?;
         let live = Arc::new(live);
         *slot = Arc::downgrade(&live);
         Ok(live)

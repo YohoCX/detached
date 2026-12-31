@@ -621,6 +621,7 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
             path: PathBuf::from("/bin/claude"),
             version: None,
             login: LoginStatus::Unknown,
+            unreadable_shim: false,
         });
     });
     cx.read(|cx| {
@@ -633,6 +634,34 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
         assert!(a.usable(&CLAUDE, &config).is_none());
         assert!(a.available(&config).unwrap().is_empty());
     });
+
+    // Unreadable shim reports that the agent is installed but its path must be entered.
+    agents.update(cx, |a, _| {
+        a.row_mut(CLAUDE.id).unwrap().cli = Some(CliInfo {
+            path: PathBuf::from("/npm/claude.cmd"),
+            version: None,
+            login: LoginStatus::Unknown,
+            unreadable_shim: true,
+        });
+    });
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        let h = a.hindrance(&CLAUDE, &config).unwrap();
+        assert_eq!(h, Hindrance::NeedsPath(PathBuf::from("/npm/claude.cmd")));
+        assert_eq!(h.short(), "needs path");
+        assert_eq!(h.why(&CLAUDE), "Installed, enter its path");
+        assert!(!a.missing(&CLAUDE, &config));
+        assert!(a.usable(&CLAUDE, &config).is_none());
+        assert!(a.available(&config).unwrap().is_empty());
+    });
+    let old_wire = serde_json::json!({
+        "path": "/bin/claude",
+        "version": null,
+        "login": "Unknown"
+    });
+    let parsed: CliInfo = serde_json::from_value(old_wire.clone()).unwrap();
+    assert!(!parsed.unreadable_shim);
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), old_wire);
 
     // Direct Codex checks the signed catalog in Row::verdict, usable() and hindrance().
     let catalog = Catalog {
@@ -650,6 +679,7 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
             path: PathBuf::from("/bin/codex"),
             version: Some(ver("0.170.0")),
             login: LoginStatus::LoggedIn,
+            unreadable_shim: false,
         });
     });
     cx.read(|cx| {
@@ -674,11 +704,13 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
             path: PathBuf::from("/bin/claude"),
             version: Some(ver("2.1.400")),
             login: LoginStatus::LoggedOut,
+            unreadable_shim: false,
         });
         a.row_mut(CODEX.id).unwrap().cli = Some(CliInfo {
             path: PathBuf::from("/bin/codex"),
             version: Some(ver("0.180.0")),
             login: LoginStatus::LoggedIn,
+            unreadable_shim: false,
         });
     });
     cx.read(|cx| {
@@ -748,6 +780,7 @@ fn a_failed_download_does_not_block_a_working_agent_and_clears_on_check(cx: &mut
             path: cli.clone(),
             version: Some(ver("0.166.0")),
             login: LoginStatus::LoggedIn,
+            unreadable_shim: false,
         });
         row.installed.current = Some(ver("0.1.0"));
         row.state = State::Failed("download failed".into());

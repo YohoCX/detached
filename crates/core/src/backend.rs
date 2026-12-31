@@ -18,6 +18,8 @@ mod ask;
 pub use ask::{Answer, AnswerKind, Ask, Choice, Question, Reply};
 mod mode;
 pub use mode::Mode;
+mod output_beat;
+pub use output_beat::{OUTPUT_BEAT, OutputBeat};
 mod spec;
 pub use spec::{AgentChoice, KnowledgeRoot, SESSION_CHAT_INSTRUCTIONS, Sandbox, Spec};
 mod tool;

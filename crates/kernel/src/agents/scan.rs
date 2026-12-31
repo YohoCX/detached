@@ -17,27 +17,36 @@ pub(super) fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
     let probe = |p: &'static Provider| {
         let setting = config.cli.get(p.id).map(String::as_str);
         let (mut limits_updated, mut switched) = (false, false);
-        let cli = adapters::find_cli(p, setting, &env).map(|path| {
-            let ver = || core.cli_version(p, &path, &env, None, fresh).ok();
-            let version = config.shows(p).then(ver).flatten();
-            let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
-                let (status, probed, limits) = adapters::login_probe(p, &path, &env);
-                let saved = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
-                let account = probed.as_ref().or(saved);
-                if probed.as_ref().is_some_and(|a| saved != Some(a)) {
-                    switched = saved.is_some();
-                    limits_updated |= limits::select(core, p.id, account).is_ok();
-                }
-                if !limits.is_empty() {
-                    let _ = limits::select(core, p.id, account);
-                    limits_updated |= limits::record(core, p.id, account, &limits).is_ok();
-                }
-                status
-            });
-            CliInfo {
+        let cli = adapters::resolve_cli(p, setting, &env).map(|found| match found {
+            adapters::ResolvedCli::UnreadableShim(path) => CliInfo {
                 path,
-                version,
-                login,
+                version: None,
+                login: LoginStatus::Unknown,
+                unreadable_shim: true,
+            },
+            adapters::ResolvedCli::Ready { path, .. } => {
+                let ver = || core.cli_version(p, &path, &env, None, fresh).ok();
+                let version = config.shows(p).then(ver).flatten();
+                let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
+                    let (status, probed, limits) = adapters::login_probe(p, &path, &env);
+                    let saved = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
+                    let account = probed.as_ref().or(saved);
+                    if probed.as_ref().is_some_and(|a| saved != Some(a)) {
+                        switched = saved.is_some();
+                        limits_updated |= limits::select(core, p.id, account).is_ok();
+                    }
+                    if !limits.is_empty() {
+                        let _ = limits::select(core, p.id, account);
+                        limits_updated |= limits::record(core, p.id, account, &limits).is_ok();
+                    }
+                    status
+                });
+                CliInfo {
+                    path,
+                    version,
+                    login,
+                    unreadable_shim: false,
+                }
             }
         });
         let installed = p.adapter().map(|a| adapters::installed(&core.data_dir, a));
