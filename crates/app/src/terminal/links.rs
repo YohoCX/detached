@@ -1,6 +1,7 @@
 //! Terminal link detection (visible text and OSC 8), hover plate and hint overlays.
 //! Visible-text link detection is ported from shellio (MIT, see `LICENSE-shellio.txt`).
 
+use std::path::Path;
 use std::rc::Rc;
 
 use detached_core::links::LinkKind;
@@ -64,9 +65,9 @@ impl TerminalLink {
 
 /// Opens a link of a terminal, `away` being its place on another machine; a refused one shows a
 /// notice.
-pub(super) fn open(link: &TerminalLink, away: Option<&Scope>, cx: &mut App) {
+pub(super) fn open(link: &TerminalLink, away: Option<&Scope>, cwd: &Path, cx: &mut App) {
     let Some(scope) = away else {
-        return crate::util::open_link_as(&link.target, link.kind, cx);
+        return files::open_local_link(&link.display, cwd, link.kind, cx);
     };
     if path_prefix_len(&link.target).is_none() {
         return files::open_link_in(scope, &link.target, cx);
@@ -283,7 +284,7 @@ fn clamp(value: usize) -> u16 {
 pub(super) fn render_overlays(
     links: &[TerminalLink],
     hovered: Option<&TerminalLink>,
-    away: Option<&Scope>,
+    (away, cwd): (Option<&Scope>, &Path),
     cell: Size<Pixels>,
     line: Pixels,
     fg: Hsla,
@@ -294,11 +295,11 @@ pub(super) fn render_overlays(
             continue;
         };
         let is_hovered = hovered == Some(link);
-        let (pinned, away) = (link.clone(), away.cloned());
+        let (pinned, away, cwd) = (link.clone(), away.cloned(), cwd.to_path_buf());
         // Mouse Mod+click is handled by the terminal surface; hints fire keyboard clicks.
         let press: Press = Rc::new(move |e, _, cx| {
             if matches!(e, ClickEvent::Keyboard(_)) {
-                open(&pinned, away.as_ref(), cx);
+                open(&pinned, away.as_ref(), &cwd, cx);
             }
         });
         let click = press.clone();

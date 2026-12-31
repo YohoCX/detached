@@ -1,6 +1,6 @@
 //! App-specific markdown link resolution and scoped inline image loading on top of `kit::markdown`.
 
-mod policy;
+pub(super) mod policy;
 pub mod web;
 
 use std::any::Any;
@@ -723,18 +723,18 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
         .session_repos()
         .iter()
         .chain(workspace.repos())
+        .filter(|_| origin.0.is_local())
         .map(|r| (Some(r.name.clone()), r.path.clone()))
         .collect();
     let (url, folder) = (url.to_owned(), folder.to_owned());
     let core = kernel::core(cx).clone();
     let job = blocking::run(cx, move || {
-        let home = core.home_dir();
         agent_file_in(
             &url,
             &folder,
             &repos,
             rev.as_deref().map(|rev| (&*core, rev)),
-            home.as_deref(),
+            core.home_dir().as_deref(),
         )
     });
     kernel::spawn(cx, async move |cx| {

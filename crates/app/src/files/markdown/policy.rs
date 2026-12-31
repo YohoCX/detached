@@ -1,6 +1,8 @@
 //! Link-policy routing for markdown links in repo, loose, and agent views.
 
-use detached_core::links::{self, LinkTarget, Refusal};
+use std::path::Path;
+
+use detached_core::links::{self, LinkKind, LinkTarget, Refusal};
 use gpui_kit::App;
 use kernel::calls::Scope;
 use kit::markdown::has_scheme;
@@ -79,6 +81,15 @@ pub(super) fn open_policy_link(scope: &Scope, links: &Links, url: &str, cx: &mut
         super::super::open::open_link_in(scope, url, cx);
     }
     routed
+}
+
+/// Opens a link met on this machine: web and refused ones by the policy, paths as in an answer.
+pub(crate) fn open_local_link(url: &str, folder: &Path, kind: LinkKind, cx: &mut App) {
+    if agent_uses_policy_on(url, cfg!(windows)) {
+        crate::util::open_link_as(url, kind, cx);
+    } else {
+        super::open_agent_link(url, folder, None, cx).detach();
+    }
 }
 
 #[cfg(test)]

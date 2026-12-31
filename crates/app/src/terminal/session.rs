@@ -355,10 +355,9 @@ impl Session {
         if self.command {
             return !self.ended;
         }
-        match (self.shell_running, &self.processes) {
-            (Some(running), _) => running,
-            (None, Some(here)) => here.busy(),
-            (None, None) => matches!(self.work, Some(Work::Front(_))),
+        match self.shell_running {
+            Some(running) => running,
+            None => matches!(self.work, Some(Work::Front(_))),
         }
     }
 
@@ -372,6 +371,21 @@ impl Session {
             _ if self.running() => Work::Front(self.running_command()),
             Some(Work::Behind(job)) => Work::Behind(job.clone()),
             _ => Work::Idle,
+        }
+    }
+
+    /// Asks this machine anew at the moment of closing.
+    pub(super) fn work_now(&self) -> Work {
+        if self.command || self.ended {
+            return self.work();
+        }
+        let Some(here) = &self.processes else {
+            return self.work();
+        };
+        match self.shell_running {
+            Some(true) => Work::Front(self.running_command().or_else(|| here.in_front())),
+            Some(false) => here.job().map_or(Work::Idle, Work::Behind),
+            None => Work::of(here),
         }
     }
 
@@ -400,13 +414,12 @@ impl Session {
         if !self.running() {
             return None;
         }
-        let told = || match &self.work {
+        let told = match &self.work {
             Some(Work::Front(name)) => name.clone(),
             _ => None,
         };
         non_empty(self.shell_command.as_deref())
-            .or_else(|| self.processes.as_ref()?.in_front())
-            .or_else(told)
+            .or(told)
             .or_else(|| non_empty(self.title.as_deref()))
     }
 

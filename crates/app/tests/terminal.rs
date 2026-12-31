@@ -119,7 +119,6 @@ fn closing_a_tab_ends_its_conpty_session_and_its_child(cx: &mut TestAppContext) 
         .parse()
         .unwrap();
     assert!(detached_core::testutil::alive(child_pid));
-    assert!(session(cx, Session::running));
     cx.update(|_, cx| {
         assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
     });
@@ -127,6 +126,7 @@ fn closing_a_tab_ends_its_conpty_session_and_its_child(cx: &mut TestAppContext) 
     assert!(cx.find("closing").is_some());
     cx.click("closing.cancel");
     settle(cx);
+    wait_until(cx, |cx| session(cx, Session::running));
     assert_eq!(sessions(cx), 1);
     assert!(detached_core::testutil::alive(child_pid));
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));

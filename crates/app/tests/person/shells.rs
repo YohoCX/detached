@@ -234,6 +234,93 @@ fn a_link_in_a_shell_opens_unless_it_is_not_safe() {
     assert_eq!(me.cx.opened_url().unwrap(), "https://example.com/two");
 }
 
+everywhere!(a_file_path_in_a_shell_opens_at_its_line, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "src/main.rs", "first line\nsecond line\n", "main");
+        sb.commit(&api, "scripts/run.sh", "#!/bin/sh\necho second\n", "run");
+        sb.git(&api, &["push", "-q"]);
+        let tool = sb.path("home/tool.sh");
+        std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exec = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(api.join("scripts/run.sh"), exec.clone()).unwrap();
+            std::fs::set_permissions(&tool, exec).unwrap();
+        }
+        std::fs::write(sb.path("home/notes.txt"), "home note\n").unwrap();
+        let body = format!(
+            "at {}:2\nat {}:2\nat ~/notes.txt\nat ~/tool.sh\nlinks-ready\n",
+            api.join("src/main.rs").display(),
+            api.join("scripts/run.sh").display(),
+        );
+        std::fs::write(sb.path("paths.txt"), body).unwrap();
+    });
+    let main_link = format!("{}:2", me.sb.path("repos/api/src/main.rs").display());
+    let script_link = format!("{}:2", me.sb.path("repos/api/scripts/run.sh").display());
+    me.press("Terminal");
+    let show = os("cat ../../paths.txt", r"Get-Content ..\..\paths.txt");
+    runs(me, show);
+    me.sees("links-ready");
+
+    let held = me.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    let main = link(me, &main_link);
+    me.cx.simulate_click(main, held);
+    me.press_tab("main.rs");
+    me.finds_written("second line");
+    me.press_tab("main.rs");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("second line");
+
+    let script = link(me, &script_link);
+    me.clicks(script, true);
+    me.press("Open link");
+    me.press_tab("run.sh");
+    me.finds_written("echo second");
+    me.press_tab("run.sh");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("echo second");
+
+    for (target, file, text) in [
+        ("~/notes.txt", "notes.txt", "home note"),
+        ("~/tool.sh", "tool.sh", "exit 0"),
+    ] {
+        let at = link(me, target);
+        me.cx.simulate_click(at, held);
+        if place == Place::OtherMachine {
+            me.press_tab(file);
+            me.finds_written(text);
+        } else {
+            me.finder_shows(file);
+        }
+    }
+
+    if place == Place::OtherMachine {
+        let (local, shown) = {
+            let own = me.own.as_ref().unwrap();
+            let local = own.path("repos/note.txt");
+            std::fs::write(&local, "local note\n").unwrap();
+            let line = format!("at {}\nlocal-ready\n", local.display());
+            std::fs::write(own.path("repos/local.txt"), line).unwrap();
+            (local, own.path("shown"))
+        };
+        me.press("New terminal");
+        me.press("Local terminal");
+        me.sees_no("links-ready");
+        runs(me, os("cat local.txt", "Get-Content local.txt"));
+        me.sees("local-ready");
+        let at = link(me, &local.display().to_string());
+        me.cx.simulate_click(at, held);
+        me.comes_to("local file did not open", |_| {
+            std::fs::read_to_string(&shown)
+                .is_ok_and(|s| s.replace('\\', "/").ends_with("note.txt"))
+        });
+    }
+});
+
 #[test]
 fn a_shell_of_a_machine_goes_on_where_the_line_broke() {
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));

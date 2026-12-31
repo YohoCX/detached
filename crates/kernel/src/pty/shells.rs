@@ -167,12 +167,19 @@ pub(crate) fn told_in(
 /// Makes `ptys` those of the app; every change of its shells rings `Shells`.
 pub fn install(ptys: Ptys, cx: &mut App) {
     let (news, mut changed) = mpsc::channel(0);
-    ptys.0.lock().unwrap().news = Some(news);
+    let has_shells = {
+        let mut state = ptys.0.lock().unwrap();
+        state.news = Some(news);
+        !state.shells().is_empty()
+    };
     if let Some(core) = crate::try_core(cx) {
         let ptys = ptys.clone();
         core.on_leaving(move |folder| ptys.close_under(folder));
     }
     cx.set_global(ptys);
+    if has_shells {
+        watch(cx);
+    }
     crate::spawn(cx, async move |cx| {
         while changed.next().await.is_some() {
             cx.update(|cx| {

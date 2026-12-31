@@ -59,12 +59,12 @@ pub fn parse_osc7(raw: &[u8], hostname: &str) -> Result<String, PwdRejected> {
     if decoded.contains(&0) {
         return Err(PwdRejected::Nul);
     }
+    let decoded = String::from_utf8(decoded).map_err(|_| PwdRejected::NotUtf8)?;
     // The slash of `/C:/dir` is the URI's, not the path's.
-    let decoded = match &decoded[..] {
-        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &decoded[1..],
-        all => all,
-    };
-    String::from_utf8(decoded.to_vec()).map_err(|_| PwdRejected::NotUtf8)
+    Ok(match decoded.strip_prefix('/') {
+        Some(tail) if detached_core::any_path::is_drive(tail) => tail.to_owned(),
+        _ => decoded,
+    })
 }
 
 fn percent_decode(bytes: &[u8]) -> Result<Vec<u8>, PwdRejected> {
@@ -216,7 +216,18 @@ mod tests {
 
     #[test]
     fn a_drive_of_windows_stands_without_the_slash_of_the_uri() {
-        let want = if cfg!(windows) { "C:/me" } else { "/C:/me" };
-        assert_eq!(parse_osc7(b"file:///C%3A/me", "pc").as_deref(), Ok(want));
+        for (raw, want) in [
+            ("file:///C%3A/me", "C:/me"),
+            ("file://pc/c:/Users/me", "c:/Users/me"),
+            ("file://pc/D:%5Cwork", r"D:\work"),
+            ("file:///C:/", "C:/"),
+            ("file:///a:b", "/a:b"),
+        ] {
+            assert_eq!(
+                parse_osc7(raw.as_bytes(), "pc").as_deref(),
+                Ok(want),
+                "{raw}"
+            );
+        }
     }
 }

@@ -12,6 +12,7 @@ pub(crate) use super::changes::{
 };
 pub(crate) use super::content::format as image_format;
 pub use super::diff::DiffView;
+pub(crate) use super::markdown::policy::open_local_link;
 pub use super::markdown::web::ImageFetch;
 pub(crate) use super::markdown::{agent_link_menu, first_agent_file_link, reveal_agent_link};
 pub use super::markdown::{markdown_options, markdown_options_in};

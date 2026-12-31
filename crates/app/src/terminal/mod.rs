@@ -222,6 +222,32 @@ fn live_shell(doc: &Doc, cx: &App) -> Option<HostedPty> {
 /// A shell in a tab of its own.
 struct TerminalDocs;
 
+impl TerminalDocs {
+    fn running_work(
+        &self,
+        doc: &Doc,
+        view: Option<&AnyView>,
+        fresh: bool,
+        cx: &App,
+    ) -> Option<String> {
+        let mounted = view
+            .and_then(|v| v.clone().downcast::<Session>().ok())
+            .or_else(|| docked_doc(doc, cx).cloned());
+        let work = match mounted {
+            Some(s) if fresh => s.read(cx).work_now(),
+            Some(s) => s.read(cx).work(),
+            // Not drawn since the app began.
+            None => told(doc, fresh, cx)?,
+        };
+        let title = self.title(doc, view, cx);
+        match work {
+            Work::Idle => None,
+            Work::Front(_) => Some(format!("A foreground command is running in {title}.")),
+            Work::Behind(job) => Some(format!("{job} runs in the background of {title}.")),
+        }
+    }
+}
+
 impl DocKind for TerminalDocs {
     fn keeps(&self, doc: &Doc, cx: &App) -> bool {
         Workspace::get(cx).scope().id().is_local()
@@ -295,7 +321,7 @@ impl DocKind for TerminalDocs {
             if let Some(s) = docked_doc(doc, cx) {
                 return s.read(cx).tab_title(cx).into();
             }
-            if let Some(Work::Front(Some(name))) = told(doc, cx) {
+            if let Some(Work::Front(Some(name))) = told(doc, false, cx) {
                 return name.into();
             }
             return folder_title(cwd, cx).into();
@@ -378,20 +404,11 @@ impl DocKind for TerminalDocs {
     }
 
     fn running(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
-        let mounted = view
-            .and_then(|v| v.clone().downcast::<Session>().ok())
-            .or_else(|| docked_doc(doc, cx).cloned());
-        let work = match mounted {
-            Some(s) => s.read(cx).work(),
-            // Not drawn since the app began.
-            None => told(doc, cx)?,
-        };
-        let title = self.title(doc, view, cx);
-        match work {
-            Work::Idle => None,
-            Work::Front(_) => Some(format!("A foreground command is running in {title}.")),
-            Work::Behind(job) => Some(format!("{job} runs in the background of {title}.")),
-        }
+        self.running_work(doc, view, false, cx)
+    }
+
+    fn running_now(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
+        self.running_work(doc, view, true, cx)
     }
 
     fn close_blocked(&self, doc: &Doc, scope: &ScopeId, cx: &App) -> Option<String> {
@@ -478,16 +495,17 @@ impl DocKind for TerminalDocs {
     }
 }
 
-/// What runs in the shell of a tab: asked of this machine, else as last told.
-fn told(doc: &Doc, cx: &App) -> Option<Work> {
+/// What runs in the shell of a tab, as its machine last told; `fresh` asks this machine anew.
+fn told(doc: &Doc, fresh: bool, cx: &App) -> Option<Work> {
     let shell = shared::shell_of(doc)?;
     let w = Workspace::get(cx);
     if !shell.is_local() {
         return kernel::pty::told(w.scope().id(), &shell, cx);
     }
-    let here = Ptys::get(cx).processes(shell.id).filter(|p| p.busy());
-    here.map(|p| Work::Front(p.in_front()))
-        .or_else(|| kernel::pty::told(w.local_id(), &shell, cx))
+    if fresh && let Some(here) = Ptys::get(cx).processes(shell.id) {
+        return Some(Work::of(&here));
+    }
+    kernel::pty::told(w.local_id(), &shell, cx)
 }
 
 struct UnavailableTerminal {
@@ -518,11 +536,103 @@ fn memory_mb(bytes: u64) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::proc::pty::CommandBuilder;
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
     #[test]
     fn hides_no_reading_and_rounds_a_small_one_up() {
         assert_eq!(super::memory_mb(0), None);
         assert_eq!(super::memory_mb(300 << 10), Some(1));
         assert_eq!(super::memory_mb(3 << 20), Some(3));
         assert_eq!(super::memory_mb((3 << 20) + (100 << 10)), Some(3));
+    }
+
+    #[gpui_kit::test]
+    fn drawing_reads_kept_work_while_closing_asks_the_system_anew(cx: &mut TestAppContext) {
+        let Sandbox { dir, state } = Sandbox::new();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            cx.set_global(kit::Theme::default());
+            kernel::ui_state::init(dir.path(), cx);
+            kernel::init(Arc::new(state), cx);
+            register_emulator(cx);
+        });
+        let workspace = cx.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let cwd = dir.path().to_path_buf();
+        let folder = cx.read(|cx| folder_title(&cwd.to_string_lossy(), cx));
+        let mut cmd = if cfg!(windows) {
+            let mut c = CommandBuilder::new("powershell");
+            c.args(["-NoProfile"]);
+            c
+        } else {
+            let mut c = CommandBuilder::new("/bin/sh");
+            c.arg("-i");
+            c
+        };
+        cmd.cwd(&cwd);
+        let id = cx.read(|cx| {
+            let place = kernel::pty::Place::new(workspace.clone(), cwd.clone());
+            Ptys::get(cx).open_shell(place, Some(cmd), None).unwrap()
+        });
+        let scope = Scope::local(workspace.clone());
+        let hosted = HostedPty::local(id);
+        let session = cx
+            .update(|cx| Session::attach_hosted(cwd.clone(), scope, hosted.clone(), cx))
+            .unwrap();
+        let doc = Doc::terminal(0, cwd.display().to_string()).hosted_by(Some(hosted.clone()));
+        let view: AnyView = session.clone().into();
+        kernel::wait_until(cx, |cx| {
+            let s = session.read(cx);
+            let work = kernel::pty::told(Workspace::get(cx).local_id(), &hosted, cx);
+            s.host_status().is_none() && !s.viewing_host() && work == Some(Work::Idle)
+        });
+        let run = if cfg!(windows) {
+            "Start-Process -NoNewWindow -FilePath powershell \
+             -ArgumentList '-NoProfile','-Command','Start-Sleep 60'\r\n"
+        } else {
+            "sleep 60\n"
+        };
+        session.update(cx, |s, cx| assert!(s.write(run.as_bytes().to_vec(), cx)));
+        let processes = cx.read(|cx| Ptys::get(cx).processes(id).unwrap());
+        detached_core::testutil::eventually("shell has a running child", || {
+            processes.busy() && (!cfg!(unix) || processes.in_front().as_deref() == Some("sleep"))
+        });
+
+        // Drawing reads only the kept idle state, while closing asks the system anew.
+        cx.read(|cx| {
+            let s = session.read(cx);
+            assert!(!s.running());
+            assert_eq!(s.running_command(), None);
+            assert_eq!(s.work(), Work::Idle);
+            assert_eq!(TerminalDocs.title(&doc, Some(&view), cx), folder.as_str());
+            assert_eq!(TerminalDocs.title(&doc, None, cx), folder.as_str());
+            assert_eq!(TerminalDocs.running(&doc, Some(&view), cx), None);
+            assert_eq!(TerminalDocs.running(&doc, None, cx), None);
+            assert!(TerminalDocs.running_now(&doc, Some(&view), cx).is_some());
+            assert!(TerminalDocs.running_now(&doc, None, cx).is_some());
+        });
+
+        // Once the 2 s look runs, drawing sees the running program too.
+        cx.executor().advance_clock(Duration::from_secs(2));
+        kernel::wait_until(cx, |cx| session.read(cx).running());
+        cx.read(|cx| {
+            assert!(TerminalDocs.running(&doc, Some(&view), cx).is_some());
+            assert!(TerminalDocs.running(&doc, None, cx).is_some());
+            #[cfg(unix)]
+            {
+                assert_eq!(TerminalDocs.title(&doc, Some(&view), cx), "sleep");
+                assert_eq!(TerminalDocs.title(&doc, None, cx), "sleep");
+            }
+        });
+
+        cx.read(|cx| _ = Ptys::get(cx).close(&workspace, id));
+        session.update(cx, |s, cx| s.close(cx));
+        cx.update(kernel::end);
     }
 }

@@ -25,7 +25,10 @@ pub(in crate::dock) fn confirm_close(
         .filter(|tab| ids.contains(&tab.panel_id(cx)))
         .collect();
     let held = tabs.clone();
-    let busy: Vec<_> = tabs.iter().filter_map(|t| t.read(cx).running(cx)).collect();
+    let busy: Vec<_> = tabs
+        .iter()
+        .filter_map(|t| t.read(cx).running_now(cx))
+        .collect();
     let changed: Vec<_> = tabs
         .into_iter()
         .filter(|t| t.read(cx).unsaved(cx))

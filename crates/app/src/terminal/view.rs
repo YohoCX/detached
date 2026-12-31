@@ -87,7 +87,7 @@ impl Render for Session {
         let link_overlays = links::render_overlays(
             &self.links,
             self.hovered_link.as_ref(),
-            self.away(),
+            (self.away(), &self.cwd),
             cell,
             line,
             c.t1,
@@ -486,7 +486,7 @@ impl Session {
             && let Some(link) = self.pressed_link.take()
         {
             if self.link_at(e.position).as_ref() == Some(&link) {
-                links::open(&link, self.away(), cx);
+                links::open(&link, self.away(), &self.cwd, cx);
             }
             return;
         }

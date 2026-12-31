@@ -78,6 +78,10 @@ pub trait DocKind {
     fn running(&self, _: &Doc, _: Option<&AnyView>, _: &App) -> Option<String> {
         None
     }
+    /// Like `running`, asking this machine anew at the moment of closing.
+    fn running_now(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
+        self.running(doc, view, cx)
+    }
     /// Why this tab cannot be closed right now.
     fn close_blocked(&self, _: &Doc, _: &ScopeId, _: &App) -> Option<String> {
         None
@@ -315,6 +319,10 @@ impl DocTab {
 
     pub(super) fn running(&self, cx: &App) -> Option<String> {
         self.kind.running(&self.doc, self.view.as_ref(), cx)
+    }
+
+    pub(super) fn running_now(&self, cx: &App) -> Option<String> {
+        self.kind.running_now(&self.doc, self.view.as_ref(), cx)
     }
 
     pub(super) fn repo(&self, cx: &App) -> Option<String> {

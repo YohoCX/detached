@@ -64,7 +64,7 @@ fn running_where(scope: Option<&ScopeId>, cx: &App) -> Vec<String> {
         Some(scope) => {
             let tab_runs: Vec<_> = tabs_in(scope, cx)
                 .into_iter()
-                .filter_map(|t| t.read(cx).running(cx))
+                .filter_map(|t| t.read(cx).running_now(cx))
                 .collect();
             if tab_runs.is_empty() && scope.is_local() {
                 live.extend(Ptys::get(cx).ends_with_app_in(&scope.workspace));
