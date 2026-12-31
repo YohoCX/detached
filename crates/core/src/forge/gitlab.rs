@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use super::http::{Api, optional};
-use super::log::chunk_reply;
+use super::log::{chunk_reply, chunk_tail};
 use super::*;
 use crate::logger;
 use crate::said::Hold;
@@ -680,17 +680,27 @@ impl Forge for GitLab {
             .map(drop)
     }
 
-    fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk> {
-        let st = s(&self.api.get(&format!("{}/jobs/{id}", pr(p)))?["status"]);
+    fn job_log(
+        &self,
+        p: &Project,
+        id: u64,
+        offset: Option<u64>,
+        limit: usize,
+    ) -> Result<JobLogChunk> {
+        let complete = match offset {
+            None => true,
+            Some(_) => {
+                let st = s(&self.api.get(&format!("{}/jobs/{id}", pr(p)))?["status"]);
+                !ACTIVE.contains(&st.as_str()) && st != "canceling"
+            }
+        };
         let log = self
             .api
             .log_range(&format!("{}/jobs/{id}/trace", pr(p)), offset, limit)?;
-        Ok(chunk_reply(
-            &log,
-            offset,
-            !ACTIVE.contains(&st.as_str()) && st != "canceling",
-            limit,
-        ))
+        Ok(match offset {
+            Some(offset) => chunk_reply(&log, offset, complete, limit),
+            None => chunk_tail(&log, complete),
+        })
     }
 
     fn workflows(&self, _p: &Project) -> Result<Vec<Workflow>> {

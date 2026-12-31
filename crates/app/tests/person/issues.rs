@@ -594,11 +594,15 @@ fn the_marked_issue_stays_in_sight_with_the_keyboard() {
         }
     });
     let mut marked = |keys: &[(&str, usize)], within: &str, key: &str| {
+        let place = ElementId::from(SharedString::from(within.to_owned()));
+        me.comes_to(&format!("no {within}"), |look| {
+            look.things.iter().any(|e| e.path().last() == Some(&place))
+        });
+        me.stands_still();
         for (key, times) in keys {
             (0..*times).for_each(|_| me.key(key));
         }
         me.comes_to(&format!("{key} is marked out of sight"), |look| {
-            let place = ElementId::from(SharedString::from(within.to_owned()));
             let place = look.things.iter().find(|e| e.path().last() == Some(&place));
             let mut marked = look.things.iter().filter(|e| {
                 let is_key = e.label().is_some_and(|label| label.contains(key));

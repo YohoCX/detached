@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use detached_core::error::{Error, Result};
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
@@ -5,6 +7,9 @@ use gpui::AsyncApp;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{Reply, Response};
+use crate::remote::Version;
+
+thread_local!(static COMPACT_BYTES: Cell<bool> = const { Cell::new(false) });
 
 pub(in super::super) const BUFFER: usize = 4;
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -58,6 +63,60 @@ pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     }
     bytes[..4].copy_from_slice(&(len as u32).to_be_bytes());
     Ok(bytes)
+}
+
+/// Encodes with base64 byte fields only when `peer` reads them.
+pub(crate) fn encode_for(value: &impl Serialize, peer: &Version) -> Result<Vec<u8>> {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            COMPACT_BYTES.set(self.0);
+        }
+    }
+    let _reset = Reset(COMPACT_BYTES.replace(peer.reads_base64()));
+    encode(value)
+}
+
+pub(crate) mod bytes {
+    use std::fmt;
+
+    use detached_core::base64;
+    use serde::de::{SeqAccess, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        if super::COMPACT_BYTES.get() {
+            serializer.serialize_str(&base64::encode(bytes))
+        } else {
+            serializer.collect_seq(bytes)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        struct Bytes;
+
+        impl<'de> Visitor<'de> for Bytes {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("base64 string or byte sequence")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<u8>, E> {
+                base64::decode(v).map_err(E::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(byte) = seq.next_element()? {
+                    out.push(byte);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(Bytes)
+    }
 }
 
 pub(in super::super) fn payload(bytes: &[u8]) -> Result<&[u8]> {

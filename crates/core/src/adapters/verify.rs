@@ -38,16 +38,56 @@ mod test_keys {
     }
 }
 
+const CATALOG: &str = "catalog.json";
+const SIG: &str = "catalog.json.minisig";
+const PREV_CATALOG: &str = "catalog.json.prev";
+const PREV_SIG: &str = "catalog.json.minisig.prev";
+
+fn read_pair(dir: &Path, json: &str, sig: &str, key: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let body = fs::read(dir.join(json)).ok()?;
+    let signature = fs::read(dir.join(sig)).ok()?;
+    update::verify(&body, &String::from_utf8_lossy(&signature), key).ok()?;
+    Some((body, signature))
+}
+
+fn read_catalog<T: DeserializeOwned>(dir: &Path, json: &str, sig: &str, key: &str) -> Option<T> {
+    let (body, _) = read_pair(dir, json, sig, key)?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn stage_file(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    Ok(file)
+}
+
 /// Keeps a catalog and its signature in `dir`.
 pub(crate) fn save(dir: &Path, key: &str, json: &[u8], signature: &[u8]) -> Result<()> {
+    save_with(dir, key, json, signature, || Ok(()))
+}
+
+fn save_with(
+    dir: &Path,
+    key: &str,
+    json: &[u8],
+    signature: &[u8],
+    between: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     fs::create_dir_all(dir)?;
     let _lock = crate::store::file_lock(&dir.join(".catalog.lock"))?;
-    crate::store::atomic(&dir.join("catalog.json.minisig"), signature)?;
-    crate::store::atomic(&dir.join("catalog.json"), json)?;
+    if let Some((old_json, old_sig)) = read_pair(dir, CATALOG, SIG, key) {
+        crate::store::atomic(&dir.join(PREV_SIG), &old_sig)?;
+        crate::store::atomic(&dir.join(PREV_CATALOG), &old_json)?;
+    }
+    let next_sig = stage_file(dir, signature)?;
+    let next_json = stage_file(dir, json)?;
+    crate::store::persist_atomic(next_sig, &dir.join(SIG))?;
+    between()?;
+    crate::store::persist_atomic(next_json, &dir.join(CATALOG))?;
+    let _ = fs::remove_file(dir.join(PREV_SIG));
+    let _ = fs::remove_file(dir.join(PREV_CATALOG));
     #[cfg(any(test, feature = "testutil"))]
     test_keys::remember(dir, key);
-    #[cfg(not(any(test, feature = "testutil")))]
-    let _ = key;
     Ok(())
 }
 
@@ -69,10 +109,10 @@ pub(crate) fn stored_with_key<T: DeserializeOwned>(dir: &Path, key: &str) -> Opt
         f.lock_shared().ok()?;
         Some(f)
     });
-    let json = fs::read(dir.join("catalog.json")).ok()?;
-    let sig = fs::read(dir.join("catalog.json.minisig")).ok()?;
-    update::verify(&json, &String::from_utf8_lossy(&sig), key).ok()?;
-    serde_json::from_slice(&json).ok()
+    if let Some(catalog) = read_catalog(dir, CATALOG, SIG, key) {
+        return Some(catalog);
+    }
+    read_catalog(dir, PREV_CATALOG, PREV_SIG, key)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -279,6 +319,43 @@ mod tests {
         // Restoring the matching signature succeeds again.
         fs::write(&sig_path, &orig_sig).unwrap();
         assert_eq!(stored(d.path()).unwrap().serial, 3);
+    }
+
+    #[test]
+    fn interrupted_catalog_save_keeps_earlier_pair_and_rollback_check() {
+        let f = Fixture::new();
+        let d = tempfile::tempdir().unwrap();
+        let adapter = CODEX.adapter().unwrap();
+        f.publish(3, &[f.entry(adapter, "0.1.0")]);
+        fetch(&f.url(), &f.key, d.path()).unwrap();
+
+        let dir = d.path().join("adapters");
+        for serial in [5u64, 6] {
+            let next_json = format!(r#"{{"serial":{serial},"adapters":[],"cli":[]}}"#);
+            let next_sig = (f.sign)(next_json.as_bytes());
+            let (json, sig) = (next_json.as_bytes(), next_sig.as_bytes());
+            let stop = || Err(crate::error::Error::Other("stop".into()));
+            assert!(super::save_with(&dir, &f.key, json, sig, stop).is_err());
+
+            let kept = stored(d.path()).unwrap();
+            assert_eq!(kept.serial, 3);
+            assert_eq!(kept.adapters.len(), 1);
+            assert_eq!(stored_with_key(d.path(), &f.key).unwrap().serial, 3);
+
+            f.publish(2, &[]);
+            let err = fetch(&f.url(), &f.key, d.path()).unwrap_err();
+            assert!(err.to_string().contains("older than 3"), "{err}");
+        }
+
+        f.publish(5, &[]);
+        fetch(&f.url(), &f.key, d.path()).unwrap();
+        assert_eq!(stored(d.path()).unwrap().serial, 5);
+        assert!(!dir.join(super::PREV_CATALOG).exists());
+        assert!(!dir.join(super::PREV_SIG).exists());
+
+        let bad = r#"{"serial":999,"adapters":[],"cli":[]}"#;
+        fs::write(dir.join(super::CATALOG), bad).unwrap();
+        assert!(stored(d.path()).is_none());
     }
 
     #[test]

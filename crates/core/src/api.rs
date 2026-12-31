@@ -649,6 +649,9 @@ pub fn job_log(
     forge::job_log(s, Path::new(repo), project, id, offset)
 }
 
+// JSON can use six bytes for each byte of a trace.
+const JOB_LOG_PAGE: usize = 4 << 20;
+
 pub fn job_log_page(
     s: &AppState,
     repo: &str,
@@ -656,8 +659,17 @@ pub fn job_log_page(
     id: u64,
     offset: u64,
 ) -> Result<JobLogChunk> {
-    // JSON can use six bytes for each byte of a trace.
-    forge::job_log_page(s, Path::new(repo), project, id, offset, 4 << 20)
+    forge::job_log_page(s, Path::new(repo), project, id, offset, JOB_LOG_PAGE)
+}
+
+pub fn job_log_tail(
+    s: &AppState,
+    repo: &str,
+    project: &Project,
+    id: u64,
+    limit: usize,
+) -> Result<JobLogChunk> {
+    forge::log::tail(s, Path::new(repo), project, id, limit.min(JOB_LOG_PAGE))
 }
 
 pub fn workflows(s: &AppState, repo: &str, project: &Project) -> Result<Vec<Workflow>> {

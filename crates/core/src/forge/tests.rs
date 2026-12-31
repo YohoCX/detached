@@ -1006,15 +1006,22 @@ fn job_log_pages_send_bounded_ranges_on_gitlab_and_github() {
         ),
         ("efgh", 8, false, true)
     );
+    let tail = log::tail(&t.sb.state, &t.repo, &p, 70, 4).unwrap();
+    assert_eq!(
+        (tail.text.as_str(), tail.complete, tail.more),
+        ("efgh", true, false)
+    );
     let traces: Vec<_> = t
         .fake
         .reqs()
         .into_iter()
         .filter(|r| r.path == gl_trace)
         .collect();
-    assert_eq!(traces.len(), 2);
+    assert_eq!(traces.len(), 3);
     assert_eq!(traces[0].header("range").as_deref(), Some("bytes=0-3"));
     assert_eq!(traces[1].header("range").as_deref(), Some("bytes=4-7"));
+    assert_eq!(traces[2].header("range").as_deref(), Some("bytes=-4"));
+    assert_eq!(t.fake.reqs().iter().filter(|r| r.path == gl_job).count(), 2);
 
     let gh_job = json!({"id": 70, "status": "completed"});
     let t = github(vec![
@@ -1044,6 +1051,11 @@ fn job_log_pages_send_bounded_ranges_on_gitlab_and_github() {
         ),
         ("efgh", 8, false, true)
     );
+    let tail = log::tail(&t.sb.state, &t.repo, &p, 70, 4).unwrap();
+    assert_eq!(
+        (tail.text.as_str(), tail.complete, tail.more),
+        ("efgh", true, false)
+    );
     let reqs = t.fake.reqs();
     let api_logs: Vec<_> = reqs
         .iter()
@@ -1054,9 +1066,10 @@ fn job_log_pages_send_bounded_ranges_on_gitlab_and_github() {
         .iter()
         .filter(|r| r.path.starts_with("/blob/"))
         .collect();
-    assert_eq!(blobs.len(), 2);
+    assert_eq!(blobs.len(), 3);
     assert_eq!(blobs[0].header("range").as_deref(), Some("bytes=0-3"));
     assert_eq!(blobs[1].header("range").as_deref(), Some("bytes=4-7"));
+    assert_eq!(blobs[2].header("range").as_deref(), Some("bytes=-4"));
     assert!(blobs.iter().all(|r| r.header("authorization").is_none()));
 
     let fake = detached_forge_fake::Forge::start().unwrap();
@@ -1177,6 +1190,11 @@ fn job_log_pages_send_bounded_ranges_on_gitlab_and_github() {
             assert_eq!(
                 (eof.text.as_str(), eof.next, eof.more, eof.complete),
                 ("", body.len() as u64, false, true)
+            );
+            let tail = log::tail(&sb.state, &repo, project, *id, 6).unwrap();
+            assert_eq!(
+                (tail.text.as_str(), tail.complete, tail.more),
+                ("89ab", true, false)
             );
         }
     }

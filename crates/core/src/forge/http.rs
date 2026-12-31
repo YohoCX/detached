@@ -28,6 +28,12 @@ pub(super) struct LogReply {
     pub more: bool,
 }
 
+#[derive(Clone, Copy)]
+enum ByteRange {
+    From(u64, Option<u64>),
+    Tail(usize),
+}
+
 #[derive(Clone)]
 struct Reply {
     status: u16,
@@ -166,7 +172,7 @@ impl Api {
         url: &str,
         body: Option<&Value>,
         log: bool,
-        range: Option<(u64, Option<u64>)>,
+        range: Option<ByteRange>,
     ) -> Result<(Arc<Reply>, bool, u64)> {
         let (now, cache) = (now(), &self.cache);
         let who = (self.base.clone(), self.account.id.clone());
@@ -229,7 +235,7 @@ impl Api {
         let status = resp.status().as_u16();
         let headers = resp.headers().clone();
         let (body, read, truncated) = if log {
-            read_tail(resp.body_mut().as_reader(), LOG_CAP)
+            read_tail(resp.body_mut().as_reader(), tail_cap(range))
                 .map_err(|e| Error::Other(format!("{url}: {e}")))?
         } else {
             let body = resp.body_mut().read_to_vec().map_err(fail)?;
@@ -345,15 +351,30 @@ impl Api {
         Ok(v["data"].clone())
     }
 
-    /// A job log, sending a bounded `Range` when `limit < usize::MAX`, or `bytes=<offset>-` when `offset > 0`.
-    pub(super) fn log_range(&self, path: &str, offset: u64, limit: usize) -> Result<LogReply> {
-        let range = if limit < usize::MAX {
-            let end = offset.saturating_add(limit.saturating_sub(1) as u64);
-            Some((offset, Some(end)))
-        } else if offset > 0 {
-            Some((offset, None))
-        } else {
-            None
+    /// A job log: `Some(offset)` reads forward up to `limit`; `None` reads the last `limit` bytes.
+    pub(super) fn log_range(
+        &self,
+        path: &str,
+        offset: Option<u64>,
+        limit: usize,
+    ) -> Result<LogReply> {
+        if offset.is_none() && limit == 0 {
+            return Ok(LogReply {
+                bytes: Vec::new(),
+                partial: true,
+                truncated: false,
+                read: 0,
+                more: false,
+            });
+        }
+        let range = match offset {
+            None => Some(ByteRange::Tail(limit.min(LOG_CAP))),
+            Some(offset) if limit < usize::MAX => {
+                let end = offset.saturating_add(limit.saturating_sub(1) as u64);
+                Some(ByteRange::From(offset, Some(end)))
+            }
+            Some(offset) if offset > 0 => Some(ByteRange::From(offset, None)),
+            Some(_) => None,
         };
         let api_range = (!self.github).then_some(range).flatten();
         let (r, truncated, read) = self.call_raw("GET", &self.url(path), None, true, api_range)?;
@@ -368,7 +389,9 @@ impl Api {
         }
         if r.status < 300 {
             let partial = r.status == 206 && api_range.is_some();
-            let more = partial && partial_more(r.header("content-range"), offset, read, limit);
+            let more = partial
+                && offset
+                    .is_some_and(|at| partial_more(r.header("content-range"), at, read, limit));
             return Ok(LogReply {
                 bytes: Arc::unwrap_or_clone(r).body,
                 partial,
@@ -409,9 +432,10 @@ impl Api {
             .get("content-range")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let (bytes, read, truncated) = read_tail(resp.body_mut().as_reader(), LOG_CAP)
+        let (bytes, read, truncated) = read_tail(resp.body_mut().as_reader(), tail_cap(range))
             .map_err(|e| Error::Other(format!("job log: {e}")))?;
-        let more = partial && partial_more(content_range.as_deref(), offset, read, limit);
+        let more = partial
+            && offset.is_some_and(|at| partial_more(content_range.as_deref(), at, read, limit));
         Ok(LogReply {
             bytes,
             partial,
@@ -422,11 +446,18 @@ impl Api {
     }
 }
 
-fn range_header(range: Option<(u64, Option<u64>)>) -> Option<String> {
-    let (offset, end) = range?;
-    Some(match end {
-        Some(end) => format!("bytes={offset}-{end}"),
-        None => format!("bytes={offset}-"),
+fn tail_cap(range: Option<ByteRange>) -> usize {
+    match range {
+        Some(ByteRange::Tail(limit)) => limit.min(LOG_CAP),
+        _ => LOG_CAP,
+    }
+}
+
+fn range_header(range: Option<ByteRange>) -> Option<String> {
+    Some(match range? {
+        ByteRange::From(offset, Some(end)) => format!("bytes={offset}-{end}"),
+        ByteRange::From(offset, None) => format!("bytes={offset}-"),
+        ByteRange::Tail(limit) => format!("bytes=-{limit}"),
     })
 }
 

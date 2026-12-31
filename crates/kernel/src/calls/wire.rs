@@ -36,7 +36,7 @@ use crate::update::{HostAction, HostStatus};
 
 pub(super) use frame::{BUFFER, payload, response};
 pub use frame::{MAX_FRAME, Pipe};
-pub(crate) use frame::{closed, decode, decode_apart, encode, invalid, send};
+pub(crate) use frame::{bytes, closed, decode, decode_apart, encode, encode_for, invalid, send};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -681,7 +681,7 @@ pub(crate) enum Reply {
     WorkHistory(Vec<detached_core::sessions::finish::Record>),
     FinishRecord(detached_core::sessions::finish::Record),
     ReportManifest(detached_core::report::Manifest),
-    ReportChunk(Vec<u8>),
+    ReportChunk(#[serde(with = "bytes")] Vec<u8>),
     AccountSaved(detached_core::types::Account),
     AccountVerified(detached_core::types::VerifyResult),
     FileSaved(TextWrite),
