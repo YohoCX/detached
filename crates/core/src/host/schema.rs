@@ -18,8 +18,8 @@ const WORKER_ACTIONS: &str = " `work` starts a worker in a trusted worktree and 
 const MISSION_ACTIONS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`. \
      `track` updates and returns the task list (`{}` reads it; running tasks cannot be redefined \
      and `title` is at most 80 characters); \
-     `name` names the mission and its branch once, as soon as the task is clear and before the first \
-     commit (refused if the owner named them).";
+     `name` names the mission (and its branch once, before the first commit) as soon as the task \
+     is clear (refused if the owner named the mission).";
 
 const CONDUCTOR_READS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`; \
      pass `repo` for a checkout's override, or omit it for the built-in.";

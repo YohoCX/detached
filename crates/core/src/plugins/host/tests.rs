@@ -1476,4 +1476,34 @@ fn private_files_follow_the_requested_repository() {
 
     let sent = call("send", json!({"file": "saved-web", "path": &web})).unwrap();
     assert!(sent.contains("200 OK") && sent.contains("/saved"), "{sent}");
+
+    let original = format!("GET {}/saved\n", server.url);
+    let updated = format!("GET {}/replaced\n", server.url);
+    let save_json =
+        |args: Value| -> Value { serde_json::from_str(&call("save", args).unwrap()).unwrap() };
+    let refused = save_json(json!({"name": "saved-web", "text": &updated, "path": &web}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    let text = refused["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("saved-web.http") && text.contains("replace: true"),
+        "{text}"
+    );
+    let same = save_json(json!({"name": "saved-web", "text": &original, "path": &web}));
+    assert_eq!(same["isError"], false, "{same}");
+    let replaced =
+        save_json(json!({"name": "saved-web", "text": &updated, "path": &web, "replace": true}));
+    assert_eq!(replaced["isError"], false, "{replaced}");
+    let store = RepoStore::open(&sb.state, &web).unwrap();
+    let saved_file = store
+        .list_private("Requests")
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name == "saved-web.http")
+        .unwrap();
+    assert_eq!(fs::read_to_string(&saved_file.path).unwrap(), updated);
+    let trashed: Vec<_> = fs::read_dir(store.local.join("trash"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path().join("saved-web.http")).unwrap())
+        .collect();
+    assert_eq!(trashed, [original]);
 }

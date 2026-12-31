@@ -26,8 +26,8 @@ provisions, archives, resumes and removes members.
 - `list`/`list_for` read every manifest and verify members against Git; `get` reads one as saved.
 - `candidates` lists linked worktrees with a refusal reason; `adopt` makes a session of them,
   `add_existing` adds one to an open session.
-- `rename` sets the name; `name_mission` (the conductor's `name` act) only while it is still
-  `NEW_MISSION`, so the owner's name stays.
+- `rename` sets the name; `name_mission` (the conductor's `name` act) names or renames the
+  mission until the owner names it, so the owner's name stays.
 - `new_mission(core, workspace)` saves a live empty session; with no workspace it takes the
   active or first one, or creates Default.
 - `begin`/`begin_add` record pending members from a `Request`; `preview` previews one worktree.
