@@ -652,19 +652,22 @@ fn an_unreadable_shim_says_the_agent_is_installed_and_asks_for_its_path() {
     me.opens_settings("Agents", "Installed agents");
     me.sees("Not installed");
     me.cx.update(|_, cx| {
-        Agents::global(cx).update(cx, |a, cx| {
-            a.rows
-                .iter_mut()
-                .find(|r| r.provider.id == CODEX.id)
-                .unwrap()
-                .cli = Some(CliInfo {
-                path: "/npm/codex.cmd".into(),
-                version: None,
-                login: LoginStatus::Unknown,
-                unreadable_shim: true,
+        let agents = Agents::global(cx);
+        // A scan that ends later would take the row away.
+        cx.observe(&agents, |agents, cx| {
+            agents.update(cx, |a, _| {
+                let mut rows = a.rows.iter_mut();
+                let codex = rows.find(|r| r.provider.id == CODEX.id).unwrap();
+                codex.cli = Some(CliInfo {
+                    path: "/npm/codex.cmd".into(),
+                    version: None,
+                    login: LoginStatus::Unknown,
+                    unreadable_shim: true,
+                });
             });
-            cx.notify();
-        });
+        })
+        .detach();
+        agents.update(cx, |_, cx| cx.notify());
     });
     me.sees("Installed, enter its path");
     let look = me.stands_still();
