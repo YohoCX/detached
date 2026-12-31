@@ -707,8 +707,8 @@ mod tests {
         api.get("/pong").unwrap();
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
 
-        api.log_range("/log", 0, 10).unwrap();
-        api.log_range("/log", 0, 10).unwrap();
+        api.log_range("/log", Some(0), 10).unwrap();
+        api.log_range("/log", Some(0), 10).unwrap();
         assert_eq!(accepts.load(Ordering::SeqCst), 2);
 
         drop(api);
