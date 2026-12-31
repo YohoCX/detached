@@ -561,10 +561,7 @@ fn ask(
                             .find(|w| w.window_id() == id)
                     })
                     .flatten()
-                    .or_else(|| crate::shell::main_window(cx));
-                let Some(target) = target else {
-                    return None;
-                };
+                    .or_else(|| crate::shell::main_window(cx))?;
                 let go = ("Allow this profile", |_: &mut Window, _: &mut App| ());
                 let sheet = crate::window::confirm("env.allow", title, says, go);
                 let ask = |_, w: &mut Window, cx: &mut App| sheet.answer(w, cx);
