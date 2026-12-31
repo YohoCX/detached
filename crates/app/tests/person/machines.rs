@@ -833,6 +833,7 @@ fn a_local_fault_says_so_instead_of_blaming_the_other_machine() {
     me.waits(35);
     me.sees("Retry now");
     me.comes_to("machine page hid local error", |l| l.times(LOCKED) > 0);
+    let look = me.stands_still();
     assert_eq!(look.times("Home is unreachable"), 0, "{}", look.describe());
     assert_eq!(look.times("awake and online"), 0, "{}", look.describe());
 
