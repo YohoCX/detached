@@ -1705,10 +1705,10 @@ fn a_hung_start_fails_at_its_deadline_and_frees_the_slot_for_the_next() {
     };
     let acp = Acp::default();
     let short = detached_core::testutil::scaled(Duration::from_millis(500));
-    let e = acp.live(&CODEX, hung(), short).err().unwrap();
+    let e = acp.live(&CODEX, hung(), short, None).err().unwrap();
     assert!(e.to_string().contains("did not start"), "{e}");
     std::fs::remove_file(&hang).unwrap();
-    assert!(acp.live(&CODEX, hung(), wait()).is_ok());
+    assert!(acp.live(&CODEX, hung(), wait(), None).is_ok());
 }
 
 #[test]
@@ -1716,7 +1716,10 @@ fn an_agent_that_dies_at_its_start_is_quoted() {
     let dir = tempfile::tempdir().unwrap();
     let mut spec = spec(dir.path());
     spec.env.push(("FAKE_ACP_DIE".into(), "1".into()));
-    let e = Acp::default().live(&CODEX, spec, wait()).err().unwrap();
+    let e = Acp::default()
+        .live(&CODEX, spec, wait(), None)
+        .err()
+        .unwrap();
     let e = e.to_string();
     assert!(
         e.contains("code 3") && e.contains("no key in the keychain"),
