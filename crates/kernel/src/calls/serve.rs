@@ -11,7 +11,7 @@ use super::dispatch::{dispatch, dispatch_write};
 use super::pages;
 use super::{
     Call, MAX_FRAME, OPEN_TIMEOUT, Pipe, Reply, Request, Response, ScopeId, closed, decode, encode,
-    invalid, transfer_timeout, until_disconnect,
+    encode_for, invalid, transfer_timeout, until_disconnect,
 };
 use crate::pty;
 use crate::remote::devices;
@@ -190,7 +190,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
                 pages::send(&mut tx, Response { id, reply }, cx).await?;
                 continue;
             }
-            let frame = match encode(&Response { id, reply }) {
+            let frame = match encode_for(&Response { id, reply }, &version) {
                 Ok(frame) => frame,
                 Err(error) => {
                     op.cancel();

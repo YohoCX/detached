@@ -52,8 +52,12 @@ impl Version {
             protocol: 18,
             build: env!("CARGO_PKG_VERSION").into(),
             plugin_files: true,
-            level: 4,
+            level: 5,
         }
+    }
+
+    pub(crate) fn reads_base64(&self) -> bool {
+        self.level >= 5
     }
 
     /// Builds that speak the same protocol link; the build is only shown.

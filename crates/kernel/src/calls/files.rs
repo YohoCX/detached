@@ -46,7 +46,7 @@ pub enum FileSettingsEdit {
 #[derive(Serialize, Deserialize)]
 pub enum FileData {
     Content(Content),
-    Image(Vec<u8>),
+    Image(#[serde(with = "super::wire::bytes")] Vec<u8>),
 }
 
 #[derive(Serialize, Deserialize)]
