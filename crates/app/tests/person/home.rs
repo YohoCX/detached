@@ -98,7 +98,6 @@ everywhere!(a_mission_that_cannot_be_prepared_says_why, |place| {
         common::pushed(sb, "api");
         fs::write(sb.path("repos/api/.git/worktrees"), "").unwrap();
     });
-    me.press("api");
     me.key("secondary-n");
     me.types("Look around\nfake: say Looked");
     me.key("enter");
@@ -312,7 +311,6 @@ fn what_ended_while_one_was_away_is_told_until_it_is_read() {
     });
     for errand in ["Mend the first thing", "Try another one"] {
         me.press("New");
-        me.press("api");
         me.key("secondary-n");
         me.types(&format!("{errand}\nfake: wait gate; say Done with it"));
         me.key("enter");
@@ -542,7 +540,6 @@ everywhere!(a_mission_begun_offline_says_what_it_started_from, |place| {
         let gone = sb.path("gone.git").display().to_string();
         sb.git(&api, &["remote", "set-url", "origin", &gone]);
     });
-    me.press("api");
     me.key("secondary-n");
     me.types("Look around\nfake: say Looked");
     me.key("enter");
@@ -1141,3 +1138,28 @@ fn ready_to_ship_reports_preview_errors_instead_of_looking_forever() {
     me.cannot_as("Merge", "Its branches could not be read");
     assert_eq!(me.stands_still().times("looking at its branches"), 0);
 }
+
+everywhere!(the_only_repository_stays_unticked_when_unticked, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.sees("New branch from main");
+    me.press("api");
+    me.sees("Choose a repository first");
+    me.cx.update(|_, cx| {
+        kernel::workspace::Workspace::global(cx).update(cx, |_, cx| cx.notify());
+    });
+    me.key("secondary-n");
+    me.sees("Choose a repository first");
+    assert_eq!(me.stands_still().times("New branch from main"), 0);
+    me.types("Look around\nfake: say Looked");
+    me.restarts();
+    me.goes_to("Home");
+    me.finds_written("Look around");
+    me.sees("Choose a repository first");
+    me.press("Start");
+    me.hears("Looked");
+    me.comes_to_rest();
+    let trees = me.sb.git(&me.sb.path("repos/api"), &["worktree", "list"]);
+    assert_eq!(trees.lines().count(), 1, "{trees}");
+    me.goes_to("Home");
+    me.sees("New branch from main");
+});

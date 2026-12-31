@@ -335,6 +335,7 @@ impl Form {
             self.preview = Some(Err(missing.clone()));
         }
         // A dropped preview would leave its "Check !n" operation unfinished, so a stale one runs out.
+        self._tasks.retain(|t| !t.is_ready());
         self._tasks.push(cx.spawn(async move |this, cx| {
             let p = t.await.map_err(|e| e.to_string());
             this.update(cx, |f, cx| {
@@ -357,6 +358,7 @@ impl Form {
 
     fn after(&mut self, t: Task<detached_core::error::Result<()>>, cx: &mut Context<Self>) {
         self.busy = true;
+        self._tasks.retain(|t| !t.is_ready());
         self._tasks.push(cx.spawn(async move |this, cx| {
             let r = t.await;
             this.update(cx, |f, cx| {

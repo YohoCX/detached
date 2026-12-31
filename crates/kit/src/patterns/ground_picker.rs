@@ -13,9 +13,9 @@ use gpui_kit::{
 };
 
 use crate::basis::{
-    Ground, Icon, KEYS, body, column, divider, panel, ring, row, still, target, tiny,
+    Ground, Icon, KEYS, body, column, divider, panel, ring, row, small, still, target, tiny,
 };
-use crate::controls::{Toggle, toggle};
+use crate::controls::{Toggle, button, toggle};
 use crate::theme::{Colors, colors};
 use crate::tokens::{HAIR, RING, grounds, height, radius, space};
 
@@ -67,11 +67,24 @@ pub fn ground_tiles(
 #[derive(IntoElement)]
 pub struct GroundPicker {
     tiles: GroundTiles,
+    offer: Option<(Act, Act)>,
 }
 
 /// The tiles and the switches as a popover; the one who shows it takes it away.
 pub fn ground_picker(tiles: GroundTiles) -> GroundPicker {
-    GroundPicker { tiles }
+    GroundPicker { tiles, offer: None }
+}
+
+impl GroundPicker {
+    /// Offers Snow once, with actions to turn it on or turn it down.
+    pub fn offer(
+        mut self,
+        accept: impl Fn(&mut Window, &mut App) + 'static,
+        dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.offer = Some((Rc::new(accept), Rc::new(dismiss)));
+        self
+    }
 }
 
 /// The Motion switch for `now`: off and greyed while the background does not move.
@@ -304,6 +317,34 @@ impl RenderOnce for GroundPicker {
                 .on(now.behind_chat)
                 .on_change(set(|b, on| b.behind_chat = on)),
         );
+        let offer = self.offer.map(|(accept, dismiss)| {
+            column()
+                .id("ground.offer")
+                .test_support()
+                .gap(space::SM)
+                .mt(space::SM)
+                .child(divider(cx))
+                .child(
+                    div()
+                        .px(space::XS)
+                        .child(small("Try Snow for the New Year?").wraps()),
+                )
+                .child(
+                    row()
+                        .px(space::XS)
+                        .gap(space::XS)
+                        .child(
+                            button("ground.offer.yes", "Try Snow")
+                                .main()
+                                .on_click(move |_, w, cx| accept(w, cx)),
+                        )
+                        .child(
+                            button("ground.offer.no", "Not now")
+                                .quiet()
+                                .on_click(move |_, w, cx| dismiss(w, cx)),
+                        ),
+                )
+        });
         panel(cx)
             .id("background")
             .test_support()
@@ -329,6 +370,7 @@ impl RenderOnce for GroundPicker {
                     .child(motion.mt(space::ICON))
                     .child(behind),
             )
+            .children(offer)
     }
 }
 
@@ -425,5 +467,26 @@ mod tests {
             w.click("motion", cx);
         });
         assert!(!now.borrow().motion);
+    }
+
+    #[gpui_kit::test]
+    fn the_snow_offer_shows_and_answers_both_buttons(cx: &mut TestAppContext) {
+        let answered = Rc::new(Cell::new((0usize, 0usize)));
+        let counts = answered.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let yes = counts.clone();
+            let no = counts.clone();
+            let tiles = ground_tiles(Background::default(), |_, _, _| {}, |_, _| {});
+            ground_picker(tiles).offer(
+                move |_, _| yes.set((yes.get().0 + 1, yes.get().1)),
+                move |_, _| no.set((no.get().0, no.get().1 + 1)),
+            )
+        });
+        settle(&mut cx);
+        cx.update(|w, cx| {
+            w.click("ground.offer.yes", cx);
+            w.click("ground.offer.no", cx);
+        });
+        assert_eq!(answered.get(), (1, 1));
     }
 }

@@ -395,15 +395,55 @@ everywhere!(two_missions_finished_at_once_are_both_finished, |place| {
         me.orders("Finish the mission…");
     }
     drop(held);
-    for _ in 0..2 {
-        me.sees("This is still left:");
-        me.press("Finish");
-        me.sees_no("Finishing…");
-    }
+    me.sees("Finish api work");
+    me.sees("This is still left:");
+    me.press("Finish");
+    me.sees_no("Finishing…");
+    me.sees("web work is not finished: something is left");
+    me.press("Open");
+    me.sees("Finish web work");
+    me.sees("This is still left:");
+    me.press("Finish");
+    me.sees_no("Finishing…");
     me.goes_to("History");
     me.sees("api work");
     me.sees("web work");
 });
+
+everywhere!(
+    finish_while_away_notifies_when_something_is_left_and_finishes_when_clean,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            mission(sb, "api");
+            let ws = common::mission::workspace(sb);
+            let (_, empty) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+            sessions::rename(&sb.state, &ws, &empty.id, "Clean work").unwrap();
+        });
+        me.goes_to("Clean work");
+        me.sees("What should we work on");
+        let held = me.work_waits();
+        me.orders("Finish the mission…");
+        me.goes_to("Repositories");
+        drop(held);
+        me.sees("Finished: Clean work");
+        assert_eq!(me.stands_still().times("This is still left:"), 0);
+
+        me.goes_to("api work");
+        me.sees("What should we work on");
+        let held = me.work_waits();
+        me.orders("Finish the mission…");
+        me.key("secondary-,");
+        me.sees("Appearance");
+        drop(held);
+        me.sees("api work is not finished: something is left");
+        assert_eq!(me.stands_still().times("This is still left:"), 0);
+        me.press("Open");
+        me.sees("Finish api work");
+        me.sees("This is still left:");
+        me.press("Finish");
+        me.sees("Finished: api work");
+    }
+);
 
 everywhere!(what_was_typed_opens_again_after_a_finish, |place| {
     let mut of = None;

@@ -1,6 +1,6 @@
 //! The field for new work: what to do, in which repositories, on which machine, by which model.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use detached_core::adapters::{PROVIDERS, Provider};
@@ -49,6 +49,10 @@ pub(super) struct Field {
     pub(super) text: Entity<AreaState>,
     pub(super) scope: ScopeId,
     pub(super) picked: Vec<String>,
+    /// Repositories last seen once loaded; None until then.
+    repos: Option<BTreeSet<String>>,
+    /// Picks were restored from saved state, so the first load does not overwrite them.
+    restored: bool,
     pub(super) plan: Plan,
     /// Who does it, when that is not the usual one.
     chosen: Option<Chosen>,
@@ -126,7 +130,9 @@ impl Field {
         if draft.is_empty() {
             ui_state::remove(&key("picks", &scope), cx);
         }
-        let picks: Picks = ui_state::get(&key("picks", &scope), cx).unwrap_or_default();
+        let saved: Option<Picks> = ui_state::get(&key("picks", &scope), cx);
+        let restored = saved.is_some();
+        let picks = saved.unwrap_or_default();
         let agent = picks.agent.as_deref();
         let agent = PROVIDERS.into_iter().find(|p| Some(p.id) == agent);
         let text = cx.new(|cx| {
@@ -173,6 +179,8 @@ impl Field {
             text,
             scope,
             picked: picks.repos,
+            repos: None,
+            restored,
             plan,
             chosen: agent.map(|provider| Chosen {
                 provider,
@@ -239,14 +247,21 @@ impl Field {
         self.text.update(cx, |text, cx| text.focus(window, cx));
     }
 
-    /// Drops picks that are gone; the only repository is picked by itself.
+    /// Drops picks that are gone; the only repository is picked when the list changes.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let takes = takes(&self.scope, cx);
         if Workspace::get(cx).loaded_in(&self.scope) {
             self.picked.retain(|p| takes.iter().any(|r| r.path == *p));
-        }
-        if let [only] = &takes[..] {
-            self.picked = vec![only.path.clone()];
+            let listed: BTreeSet<String> = takes.iter().map(|r| r.path.clone()).collect();
+            let changed = self.repos.as_ref() != Some(&listed);
+            self.repos = Some(listed);
+            let restored = std::mem::take(&mut self.restored);
+            if changed
+                && !restored
+                && let [only] = &takes[..]
+            {
+                self.picked = vec![only.path.clone()];
+            }
         }
         if !self.looked && Workspace::get(cx).scope().is_connected() {
             self.looked = true;
@@ -468,6 +483,7 @@ impl Field {
                 if let Some(rest) = now.strip_prefix(&words).filter(|_| begun) {
                     if rest.is_empty() {
                         this.picked.clear();
+                        (this.repos, this.restored) = (None, false);
                         this.follow(cx);
                     }
                     this.put(rest.trim().to_owned(), window, cx);

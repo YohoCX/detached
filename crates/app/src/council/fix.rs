@@ -177,6 +177,7 @@ impl FixCard {
             window.focus(&self.focus, cx);
         }
         cx.notify();
+        self._tasks.retain(|t| !t.is_ready());
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |v, window, cx| {
