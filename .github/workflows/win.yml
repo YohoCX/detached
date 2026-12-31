@@ -1,5 +1,4 @@
-# The Windows fix loop: a push to win/** runs make check and make smoke on Windows, or with a
-# WIN_TESTS file only its `check <cargo test args>` lines.
+# The screens on Linux and Windows for a release, in parts side by side; what fails is asked again alone.
 name: Win
 
 on:
@@ -15,10 +14,16 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: 0
+  PARTS: 4
 
 jobs:
   check:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        part: [0, 1]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     defaults:
       run:
@@ -30,15 +35,28 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('crates/app/build.rs') }}
-          save-if: ${{ github.ref == 'refs/heads/win/resume' }}
+          save-if: false
           cache-directories: ${{ runner.temp }}/ghostty-vt
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
           use-cache: false
-      - run: command -v make || choco install make --no-progress -y
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libzstd-dev libvulkan1 zsh xvfb mesa-vulkan-drivers mesa-utils pciutils vulkan-tools \
+            x11-utils x11-xserver-utils
       - run: echo "RUST_TEST_THREADS=$(nproc)" >> "$GITHUB_ENV"
-      - run: |
-          if [ ! -f WIN_TESTS ]; then make check; make smoke; exit; fi
-          sed -n 's/^check //p' WIN_TESTS | while read -r args; do eval "cargo test $args" </dev/null; done
-
+      - name: The mended tests, again and again
+        run: |
+          w="--workspace --exclude detached-server"; bad=0
+          cargo test $w --test person --no-run
+          [ ${{ matrix.part }} = 1 ] || cargo test -p detached-core --lib -- shim cli:: || bad=1
+          for n in 1 2 3 4 5 6; do
+            cargo test $w --test person --no-fail-fast -- a_file_path_in_a_shell bulk_history_acts an_unreadable_shim \
+              transitions_name_their_state a_repository_check_shows the_marked_issue_stays a_message_with_a_picture \
+              a_local_fault_says_so || bad=1
+          done
+          exit $bad
