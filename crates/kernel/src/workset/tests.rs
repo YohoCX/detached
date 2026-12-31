@@ -369,8 +369,10 @@ fn a_commit_compares_its_own_mission_and_a_push_to_the_target_every_one(cx: &mut
     let two = Two::new(true, cx);
     two.catch_up("before", cx);
     let [_, second] = two.compared(cx);
+    two.read.take();
     two.git(&["commit", "-qm", "work", "--allow-empty"]);
     two.catch_up("after", cx);
+    assert_eq!(two.read.take(), [two.paths[1].clone()].into());
     assert_eq!(cx.read(|cx| two.ahead(cx)), [true, false]);
     assert_eq!(two.compared(cx)[1], second);
 
@@ -378,6 +380,122 @@ fn a_commit_compares_its_own_mission_and_a_push_to_the_target_every_one(cx: &mut
     crate::wait_watched(cx, |cx| two.ahead(cx) == [false, false]);
     two.settle(cx);
     assert!(two.compared(cx)[1] > second);
+}
+
+#[gpui::test]
+fn a_commit_in_main_updates_other_missions_branches_and_behind_without_rereading_their_status(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let repo = sb.path("api");
+    fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "main"]);
+    sb.commit(&repo, "f", "base\n", "initial");
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws.clone()), repo.display().to_string())
+        .unwrap();
+    let wt_path = sb.path("topic").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "topic", &wt_path]);
+    let set = sessions::adopt(&sb.state, &ws, "Topic", &[wt_path]).unwrap();
+    let member = set.members[0].clone();
+    let (main, topic) = (member.repo.clone(), member.path.clone());
+    let Sandbox { dir: _dir, state } = sb;
+    let env = state.env();
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    cx.update(invalidate::watch);
+    let read = Rc::new(RefCell::new(BTreeSet::new()));
+    let seen = read.clone();
+    let (base, branches, _reads) = cx.update(|cx| {
+        let workspace = Workspace::global(cx);
+        workspace.update(cx, |w, cx| w.switch_session(&set.id, cx));
+        let reads = cx.subscribe(&workspace, move |_, e, _| {
+            if let crate::workspace::Event::Status(path) = e {
+                seen.borrow_mut().insert(path.clone());
+            }
+        });
+        let scope = Workspace::get(cx).scope().clone();
+        (
+            Interest::new(compare_base(cx, &member), cx),
+            Interest::new(crate::repo::branches(cx, &scope, &topic), cx),
+            reads,
+        )
+    });
+    let settled = |cx: &App| {
+        !invalidate::rescanning(cx)
+            && invalidate::watching(cx)
+            && !invalidate::status_loading(cx, &main)
+            && !invalidate::status_loading(cx, &topic)
+            && base.loaded(cx).is_some_and(|r| !r.loading())
+            && branches.loaded(cx).is_some_and(|r| !r.loading())
+    };
+    for _ in 0..2 {
+        wait_until(cx, settled);
+        cx.run_until_parked();
+    }
+    let behind = |cx: &App| {
+        base.loaded(cx)
+            .and_then(|r| r.value.as_ref())
+            .and_then(|b| b.comparison.as_ref().ok())
+            .map(|c| c.behind)
+    };
+    assert_eq!(cx.read(behind), Some(0));
+
+    read.take();
+    out(
+        &env,
+        Path::new(&main),
+        &["commit", "-qm", "main-1", "--allow-empty"],
+        Kind::Write,
+    )
+    .unwrap();
+    out(&env, Path::new(&main), &["branch", "side"], Kind::Write).unwrap();
+    crate::wait_watched(cx, |cx| {
+        behind(cx) == Some(1)
+            && branches
+                .loaded(cx)
+                .and_then(|r| r.value.as_ref())
+                .is_some_and(|b| b.local.iter().any(|l| l.name == "side"))
+    });
+    wait_until(cx, settled);
+    assert_eq!(read.take(), [main.clone()].into());
+
+    out(
+        &env,
+        Path::new(&main),
+        &["switch", "-q", "side"],
+        Kind::Write,
+    )
+    .unwrap();
+    out(
+        &env,
+        Path::new(&main),
+        &["commit", "-qm", "side-1", "--allow-empty"],
+        Kind::Write,
+    )
+    .unwrap();
+    fs::write(Path::new(&topic).join("sync-1"), "1").unwrap();
+    crate::wait_watched(cx, |cx| {
+        shows(&topic, "sync-1", cx)
+            && Repo::get(cx, &main).and_then(Repo::branch).as_deref() == Some("side")
+    });
+    for _ in 0..2 {
+        wait_until(cx, settled);
+        cx.run_until_parked();
+    }
+
+    read.take();
+    out(
+        &env,
+        Path::new(&main),
+        &["update-ref", "refs/heads/main", "HEAD"],
+        Kind::Write,
+    )
+    .unwrap();
+    crate::wait_watched(cx, |cx| behind(cx) == Some(2));
+    wait_until(cx, settled);
+    assert!(read.take().is_empty());
 }
 
 #[gpui::test]

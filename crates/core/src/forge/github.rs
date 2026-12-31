@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::http::{Api, optional};
-use super::log::{chunk, chunk_reply};
+use super::log::{chunk, chunk_reply, chunk_tail};
 use super::*;
 use crate::logger;
 use crate::os::now;
@@ -716,17 +716,28 @@ impl Forge for GitHub {
     }
 
     /// GitHub serves a job's log only once it has finished.
-    fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk> {
-        let job = self.0.get(&format!("{}/actions/jobs/{id}", repo(p)))?;
-        if job["status"] != "completed" {
-            return Ok(chunk(&[], offset, false, limit));
+    fn job_log(
+        &self,
+        p: &Project,
+        id: u64,
+        offset: Option<u64>,
+        limit: usize,
+    ) -> Result<JobLogChunk> {
+        if let Some(offset) = offset {
+            let job = self.0.get(&format!("{}/actions/jobs/{id}", repo(p)))?;
+            if job["status"] != "completed" {
+                return Ok(chunk(&[], offset, false, limit));
+            }
         }
         let log = self.0.log_range(
             &format!("{}/actions/jobs/{id}/logs", repo(p)),
             offset,
             limit,
         )?;
-        Ok(chunk_reply(&log, offset, true, limit))
+        Ok(match offset {
+            Some(offset) => chunk_reply(&log, offset, true, limit),
+            None => chunk_tail(&log, true),
+        })
     }
 
     fn workflows(&self, p: &Project) -> Result<Vec<Workflow>> {

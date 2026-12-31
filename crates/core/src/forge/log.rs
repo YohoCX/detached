@@ -103,3 +103,28 @@ pub(super) fn chunk_reply(
         more: false,
     }
 }
+
+pub(super) fn chunk_tail(reply: &LogReply, complete: bool) -> JobLogChunk {
+    let start = reply
+        .bytes
+        .iter()
+        .position(|&b| b & 0xc0 != 0x80)
+        .unwrap_or(reply.bytes.len());
+    JobLogChunk {
+        text: String::from_utf8_lossy(&reply.bytes[start..]).into(),
+        next: reply.read,
+        complete,
+        more: false,
+    }
+}
+
+/// At most the last `limit` bytes of a job's log.
+pub(crate) fn tail(
+    state: &crate::state::AppState,
+    repo: &std::path::Path,
+    project: &crate::types::Project,
+    id: u64,
+    limit: usize,
+) -> crate::error::Result<JobLogChunk> {
+    super::forge_for(state, repo, project)?.job_log(project, id, None, limit)
+}

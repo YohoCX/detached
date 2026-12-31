@@ -25,7 +25,6 @@ use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid
 use crate::pty::{self, Ptys};
 use crate::resource::{self, On, Policy, Resource, When};
 use crate::settings::Settings;
-use crate::workspace::Workspace;
 
 pub use arg::{Arg, CommandPreview};
 use dev::sync_dev_dirs;
@@ -754,15 +753,6 @@ pub(crate) fn init(cx: &mut App) {
     blocking::submit(cx, prune);
     cx.observe(&Settings::global(cx), |_, cx| sync_schedules(false, cx))
         .detach();
-    let mut local_ws = Workspace::get(cx).local_id().workspace.clone();
-    crate::workspace::observe_all(cx, move |cx| {
-        let ws = &Workspace::get(cx).local_id().workspace;
-        if *ws != local_ws {
-            local_ws.clone_from(ws);
-            sync_schedules(false, cx);
-        }
-    })
-    .detach();
     cx.on_app_quit(|cx| {
         let mut waits = stop_all_schedules(cx);
         waits.extend(crate::hooks::cancel_all(cx));
@@ -809,8 +799,7 @@ fn sync_schedules(force: bool, cx: &mut App) {
     schedules.syncing = true;
     let generation = schedules.generation;
     let core = crate::core(cx).clone();
-    let active_ws = Workspace::get(cx).local_id().workspace.clone();
-    let load = blocking::run(cx, move || collect_schedules(&core, &active_ws));
+    let load = blocking::run(cx, move || collect_schedules(&core));
     let task = crate::spawn(cx, async move |cx| {
         let desired = load.await;
         cx.update(|cx| apply_schedules(generation, desired, cx));
@@ -818,19 +807,14 @@ fn sync_schedules(force: bool, cx: &mut App) {
     cx.global_mut::<Schedules>().sync = Some(task);
 }
 
-fn collect_schedules(core: &AppState, active_ws: &str) -> HashMap<ScheduleKey, DesiredSchedule> {
+fn collect_schedules(core: &AppState) -> HashMap<ScheduleKey, DesiredSchedule> {
     let settings = core.get_settings();
     let has_dev = !plugins::dev_dirs(core).is_empty();
     let has = |ws: Option<&str>| has_dev || plugins::has_enabled(&settings, ws);
     let cwd = |w: &detached_core::settings::Workspace| {
         w.folders.first().map(PathBuf::from).filter(|p| p.is_dir())
     };
-    let default_cwd = settings
-        .workspaces
-        .iter()
-        .find(|w| w.id == active_ws)
-        .or_else(|| settings.workspaces.first())
-        .and_then(cwd);
+    let default_cwd = settings.workspaces.first().and_then(cwd);
     let mut out = HashMap::new();
     let mut global = HashMap::new();
     if settings.workspaces.is_empty() {
@@ -959,10 +943,15 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
         return true;
     }
     let (plugin, cwd) = (entry.plugin.clone(), entry.cwd.clone());
-    let scope = match &key.scope {
-        plugins::Scope::Global => Workspace::get(cx).local_id().clone(),
-        plugins::Scope::Workspace(id) => ScopeId::local(id.clone()),
+    let ws = match &key.scope {
+        plugins::Scope::Global => Settings::get(cx)
+            .workspaces
+            .first()
+            .map(|w| w.id.clone())
+            .unwrap_or_default(),
+        plugins::Scope::Workspace(id) => id.clone(),
     };
+    let scope = ScopeId::local(ws);
     let scope_ws = scope.workspace.clone();
     let schedule_id = key.schedule.clone();
     let label = format!("{} · {}", plugin.manifest.name, schedule_id);
