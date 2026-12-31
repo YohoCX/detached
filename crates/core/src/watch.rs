@@ -458,7 +458,13 @@ impl State {
             let branch = head
                 .strip_prefix("ref: ")
                 .map(|name| name.trim().to_owned());
-            if branch.is_some() && moved.contains(&branch) {
+            let local = branch
+                .as_deref()
+                .and_then(|name| name.strip_prefix("refs/remotes/origin/"))
+                .map(|name| format!("refs/heads/{name}"));
+            if branch.is_some()
+                && (moved.contains(&branch) || (local.is_some() && moved.contains(&local)))
+            {
                 moved.insert(Some(HEAD.into()));
             }
         }
@@ -530,7 +536,12 @@ impl State {
             if loose || (parent == Some(d.common.as_path()) && name == "packed-refs") {
                 let moved = p.strip_prefix(&d.common).ok().filter(|_| loose && !dir);
                 let moved = moved.and_then(Path::to_str).map(|r| r.replace('\\', "/"));
-                b.repos.insert(d.repo.clone());
+                if moved
+                    .as_deref()
+                    .is_none_or(|r| !r.starts_with("refs/heads/") || on_branch(&d.git, r))
+                {
+                    b.repos.insert(d.repo.clone());
+                }
                 b.refs.entry(d.repo.clone()).or_default().insert(moved);
                 hit = true;
             }
@@ -556,6 +567,15 @@ impl State {
         }
         b.repos.insert(c.repo.clone());
         ignores || (dir && !self.watched.contains_key(p))
+    }
+}
+
+fn on_branch(git: &Path, moved: &str) -> bool {
+    match std::fs::read_to_string(git.join("HEAD")) {
+        Ok(head) => head
+            .strip_prefix("ref: ")
+            .is_some_and(|r| r.trim() == moved),
+        Err(_) => true,
     }
 }
 
@@ -670,6 +690,7 @@ fn run(rx: Receiver<notify::Result<Event>>, inner: Weak<Inner>, on_batch: impl F
         drop(inner);
         if !batch.repos.is_empty()
             || !batch.gone.is_empty()
+            || !batch.refs.is_empty()
             || !batch.files.is_empty()
             || !batch.dirs.is_empty()
             || !batch.errors.is_empty()

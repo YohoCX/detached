@@ -1,7 +1,7 @@
 mod github;
 mod gitlab;
 pub(crate) mod http;
-mod log;
+pub(crate) mod log;
 mod project;
 mod runs;
 #[cfg(test)]
@@ -97,7 +97,7 @@ pub trait Forge: Sync {
     fn jobs(&self, p: &Project, id: u64) -> Result<Vec<Stage>>;
     fn pipeline_action(&self, p: &Project, id: u64, a: PipelineAction) -> Result<()>;
     fn job_action(&self, p: &Project, id: u64, a: JobAction) -> Result<()>;
-    fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk>;
+    fn job_log(&self, p: &Project, id: u64, at: Option<u64>, limit: usize) -> Result<JobLogChunk>;
     fn workflows(&self, p: &Project) -> Result<Vec<Workflow>>;
     /// None when it was started and is not to be seen yet.
     fn run(&self, input: &RunPipeline) -> Result<Option<Pipeline>>;
@@ -147,7 +147,7 @@ fn mr_forge(state: &AppState, repo: &Path) -> Result<(Box<dyn Forge>, Project)> 
 }
 
 /// The forge of a remote naming `p`, else of a remote on its host.
-fn forge_for(state: &AppState, repo: &Path, p: &Project) -> Result<Box<dyn Forge>> {
+pub(super) fn forge_for(state: &AppState, repo: &Path, p: &Project) -> Result<Box<dyn Forge>> {
     let rs = project::remotes(state, repo)?;
     let named =
         |same: &dyn Fn(&Project) -> bool| rs.iter().find(|r| r.project().is_ok_and(|q| same(&q)));
@@ -651,7 +651,7 @@ pub fn job_log_page(
     offset: u64,
     limit: usize,
 ) -> Result<JobLogChunk> {
-    forge_for(state, repo, project)?.job_log(project, id, offset, limit)
+    forge_for(state, repo, project)?.job_log(project, id, Some(offset), limit)
 }
 
 pub fn workflows(state: &AppState, repo: &Path, project: &Project) -> Result<Vec<Workflow>> {

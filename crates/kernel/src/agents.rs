@@ -62,6 +62,8 @@ pub struct CliInfo {
     pub path: PathBuf,
     pub version: Option<Version>,
     pub login: LoginStatus,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable_shim: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -595,7 +597,10 @@ pub(crate) fn open_terminal(
         let line = if install {
             Some(adapters::installer(p).to_owned())
         } else {
-            adapters::find_cli(p, setting, &env).map(|path| adapters::login(p, &path))
+            match adapters::resolve_cli(p, setting, &env) {
+                Some(adapters::ResolvedCli::Ready { path, .. }) => Some(adapters::login(p, &path)),
+                Some(adapters::ResolvedCli::UnreadableShim(_)) | None => None,
+            }
         }
         .ok_or_else(|| Error::Other(format!("{} command is unavailable", p.name)))?;
         let place = Place::new(workspace.clone(), cwd);

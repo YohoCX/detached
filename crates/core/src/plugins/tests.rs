@@ -358,7 +358,7 @@ run = ["pg-dev", "args", "ok"]
 
 #[cfg(windows)]
 #[test]
-fn on_windows_a_cmd_is_refused_as_a_path_and_not_found_as_a_bare_name() {
+fn on_windows_a_cmd_is_refused_as_a_path_and_found_on_path_after_exe() {
     let toml = format!("{HEAD}[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"bin/up.cmd\"]\n");
     assert!(err(parse(&toml, &["bin/up.cmd"])).contains("is an .exe"));
     let sb = sandbox();
@@ -369,8 +369,11 @@ fn on_windows_a_cmd_is_refused_as_a_path_and_not_found_as_a_bare_name() {
         "[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"tool\"]\n",
     );
     let p = ready(&sb, &dir);
-    let got = err(spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()));
-    assert!(got.contains("tool is not on PATH"), "{got}");
+    let got = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
+    assert_eq!(got.program, sb.path("bin/tool.cmd"));
+    put(&sb.path("bin/tool.exe"), "");
+    let got = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
+    assert_eq!(got.program, sb.path("bin/tool.exe"));
 }
 
 #[test]

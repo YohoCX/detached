@@ -67,7 +67,7 @@ pub use settings::{SettingsEdit, SettingsPage};
 use wire::{BUFFER, payload, response};
 pub use wire::{Call, MAX_FRAME, Pipe};
 pub(crate) use wire::{
-    Reply, Request, Response, closed, decode, decode_apart, encode, invalid, send,
+    Reply, Request, Response, closed, decode, decode_apart, encode, encode_for, invalid, send,
 };
 pub(crate) use worksets::WorksetReply;
 pub use worksets::{

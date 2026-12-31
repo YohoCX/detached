@@ -107,17 +107,78 @@ pub fn find_git(path: &str) -> Option<PathBuf> {
     Some(git)
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_PATHEXT: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+
+#[cfg(any(windows, test))]
+fn windows_exts(pathext: Option<&str>) -> Vec<String> {
+    let mut rest = Vec::new();
+    if let Some(raw) = pathext {
+        for ext in raw.split(';') {
+            let ext = ext.trim().to_ascii_lowercase();
+            let ext = if ext.starts_with('.') {
+                ext
+            } else {
+                format!(".{ext}")
+            };
+            if WINDOWS_PATHEXT.contains(&ext.as_str()) && ext != ".exe" && !rest.contains(&ext) {
+                rest.push(ext);
+            }
+        }
+    }
+    if rest.is_empty() && pathext.is_none_or(|s| s.trim().is_empty()) {
+        rest.extend([".cmd", ".bat", ".com"].map(String::from));
+    }
+    let mut all = vec![".exe".to_string()];
+    all.extend(rest);
+    all
+}
+
+#[cfg(any(windows, test))]
+fn which_windows(
+    bin: &str,
+    dirs: &[PathBuf],
+    pathext: Option<&str>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let exts = windows_exts(pathext);
+    let lower = bin.to_ascii_lowercase();
+    if exts.iter().any(|ext| lower.ends_with(ext)) {
+        return dirs.iter().map(|d| d.join(bin)).find(|p| is_file(p));
+    }
+    // Try .exe across all PATH dirs first so a native binary beats a batch shim.
+    let exe = format!("{bin}.exe");
+    if let Some(found) = dirs.iter().map(|d| d.join(&exe)).find(|p| is_file(p)) {
+        return Some(found);
+    }
+    for dir in dirs {
+        for ext in &exts[1..] {
+            let candidate = dir.join(format!("{bin}{ext}"));
+            if is_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 pub fn which(bin: &str, path: &str) -> Option<PathBuf> {
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let bin = match bin.ends_with(suffix) {
-        true => bin.to_string(),
-        false => format!("{bin}{suffix}"),
-    };
     // A relative entry would find a binary in whatever folder the app runs from.
-    std::env::split_paths(path)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(&bin))
-        .find(|p| crate::os::is_executable(p))
+    #[cfg(windows)]
+    {
+        let dirs: Vec<_> = std::env::split_paths(path)
+            .filter(|d| d.is_absolute())
+            .collect();
+        let pathext = std::env::var("PATHEXT").ok();
+        which_windows(bin, &dirs, pathext.as_deref(), crate::os::is_executable)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::split_paths(path)
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join(bin))
+            .find(|p| crate::os::is_executable(p))
+    }
 }
 
 #[cfg(unix)]
@@ -287,5 +348,84 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+}
+
+#[cfg(test)]
+mod which_tests {
+    use super::*;
+
+    #[test]
+    fn windows_which_prefers_exe_across_path_then_pathext_shims() {
+        let dir = tempfile::tempdir().unwrap();
+        let [npm, bin] = ["npm", "bin"].map(|d| dir.path().join(d));
+        for d in [&npm, &bin] {
+            std::fs::create_dir(d).unwrap();
+        }
+        let dirs = vec![npm.clone(), bin.clone()];
+        let is_file = |p: &Path| p.is_file();
+
+        std::fs::write(npm.join("claude.cmd"), "").unwrap();
+        assert_eq!(
+            which_windows("claude", &dirs, None, is_file),
+            Some(npm.join("claude.cmd"))
+        );
+
+        // An .exe anywhere on PATH wins over an earlier .cmd shim.
+        std::fs::write(bin.join("claude.exe"), "").unwrap();
+        assert_eq!(
+            which_windows(
+                "claude",
+                &dirs,
+                Some(".COM;.EXE;.BAT;.CMD;.VBS;.JS"),
+                is_file
+            ),
+            Some(bin.join("claude.exe"))
+        );
+
+        // Non-runnable PATHEXT entries are ignored and custom order is honoured.
+        std::fs::write(npm.join("tool.js"), "").unwrap();
+        assert_eq!(
+            which_windows("tool", &dirs, Some(".JS;.VBS;.BAT;.CMD"), is_file),
+            None
+        );
+        std::fs::write(npm.join("tool.cmd"), "").unwrap();
+        std::fs::write(npm.join("tool.bat"), "").unwrap();
+        assert_eq!(
+            which_windows("tool", &dirs, Some(".BAT;.CMD"), is_file),
+            Some(npm.join("tool.bat"))
+        );
+        assert_eq!(
+            which_windows("tool", &dirs, None, is_file),
+            Some(npm.join("tool.cmd"))
+        );
+
+        // Explicit PATHEXT extensions match directly; version dots still append PATHEXT.
+        assert_eq!(
+            which_windows("claude.cmd", &dirs, None, is_file),
+            Some(npm.join("claude.cmd"))
+        );
+        std::fs::write(npm.join("python3.11.cmd"), "").unwrap();
+        assert_eq!(
+            which_windows("python3.11", &dirs, None, is_file),
+            Some(npm.join("python3.11.cmd"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_which_finds_cmd_and_prefers_exe_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let [npm, bin] = ["npm", "bin"].map(|d| dir.path().join(d));
+        for d in [&npm, &bin] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(npm.join("tool.cmd"), "@echo hi\r\n").unwrap();
+        let path = std::env::join_paths([&npm, &bin]).unwrap();
+        let path = path.to_str().unwrap();
+        assert_eq!(which("tool", path), Some(npm.join("tool.cmd")));
+
+        std::fs::write(bin.join("tool.exe"), "").unwrap();
+        assert_eq!(which("tool", path), Some(bin.join("tool.exe")));
     }
 }

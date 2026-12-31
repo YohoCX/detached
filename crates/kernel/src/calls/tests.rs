@@ -1116,3 +1116,127 @@ fn a_silent_tracker_leaves_common_reads_free(cx: &mut TestAppContext) {
     server.join().unwrap();
     crate::wait_until(cx, blocking::idle);
 }
+
+#[gpui::test]
+fn images_and_report_chunks_use_base64_for_current_peers_and_arrays_for_older_ones(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let sample: Vec<u8> = (0..=255).collect();
+    std::fs::write(repo.join("pic.png"), &sample).unwrap();
+    std::fs::write(repo.join("report.html"), r#"<img src="pic.png">"#).unwrap();
+    let repo_str = repo.display().to_string();
+    let (workspace, _) =
+        detached_core::api::add_folder_in(&sb.state, None, repo_str.clone()).unwrap();
+    let report = detached_core::report::Source {
+        session: String::new(),
+        path: repo.join("report.html").display().to_string(),
+    };
+    let manifest = detached_core::report::manifest(&sb.state, &workspace, &report).unwrap();
+    let part = manifest
+        .parts
+        .into_iter()
+        .find(|p| p.path == "pic.png")
+        .unwrap();
+    let _dir = boot(cx, sb);
+
+    let (mut feed, server) = Pipe::pair();
+    let _feed = cx.update(|cx| serve_local(cx, server));
+    let ticket: Ticket = cx.foreground_executor().block_test(async {
+        feed.send(&Request::Subscribe {
+            workspace: workspace.clone(),
+            version: Version::current(),
+        })
+        .await
+        .unwrap();
+        let _: serde_json::Value = feed.recv().await.unwrap();
+        let first: serde_json::Value = feed.recv().await.unwrap();
+        feed.send(&0u64).await.unwrap();
+        serde_json::from_value(first["ticket"].clone()).unwrap()
+    });
+
+    let old = Version {
+        build: "0.11.3".into(),
+        level: 1,
+        ..Version::current()
+    };
+    let bytes = |reply| match reply {
+        Reply::FileRead(FileRead {
+            data: FileData::Image(bytes),
+            ..
+        }) => bytes,
+        Reply::ReportChunk(bytes) => bytes,
+        _ => panic!("unexpected reply"),
+    };
+    let encoded = detached_core::base64::encode(&sample);
+    for (peer, version) in [("current", Version::current()), ("0.11.3", old)] {
+        for name in ["image", "report"] {
+            let call = match name {
+                "image" => Call::ReadFile {
+                    source: FileSource::Repo {
+                        repo: repo_str.clone(),
+                        rev: None,
+                        path: "pic.png".into(),
+                    },
+                    image: true,
+                },
+                _ => Call::ReportChunk {
+                    report: report.clone(),
+                    part: part.clone(),
+                    offset: 0,
+                },
+            };
+            let (mut client, server) = Pipe::pair();
+            let _served = cx.update(|cx| serve_local(cx, server));
+            let raw: serde_json::Value = cx.foreground_executor().block_test(async {
+                client
+                    .send(&Request::Start {
+                        id: 1,
+                        workspace: workspace.clone(),
+                        version: version.clone(),
+                        ticket: Some(ticket.clone()),
+                        call: Box::new(call),
+                        cancelled: false,
+                    })
+                    .await
+                    .unwrap();
+                client.recv().await.unwrap()
+            });
+            let wire = match name {
+                "image" => &raw["reply"]["fileRead"]["data"]["Image"],
+                _ => &raw["reply"]["reportChunk"],
+            };
+            if version.reads_base64() {
+                assert_eq!(wire.as_str(), Some(encoded.as_str()), "{peer} {name}");
+            } else {
+                let nums: Vec<u8> = wire
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{peer} {name}: expected array, got {wire}"))
+                    .iter()
+                    .map(|n| u8::try_from(n.as_u64().unwrap()).unwrap())
+                    .collect();
+                assert_eq!(nums, sample, "{peer} {name}");
+            }
+            let decoded: Response = serde_json::from_value(raw).unwrap();
+            assert_eq!(bytes(decoded.reply), sample, "{peer} {name}");
+        }
+    }
+
+    for raw in [
+        serde_json::json!({"fileRead": {"data": {"Image": ""}}}),
+        serde_json::json!({"fileRead": {"data": {"Image": []}}}),
+        serde_json::json!({"reportChunk": ""}),
+        serde_json::json!({"reportChunk": []}),
+    ] {
+        assert!(bytes(serde_json::from_value(raw).unwrap()).is_empty());
+    }
+    for bad in [
+        serde_json::json!({"fileRead": {"data": {"Image": "not!base64"}}}),
+        serde_json::json!({"reportChunk": "not!base64"}),
+        serde_json::json!({"reportChunk": 42}),
+    ] {
+        assert!(serde_json::from_value::<Reply>(bad).is_err());
+    }
+    drop(feed);
+}

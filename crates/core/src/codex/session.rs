@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::adapters::CODEX;
 use crate::backend::{
-    Answer, Config, Event, Events, Failure, Kind, Mode, Opened, Setting, SettingAck, StopReason,
-    Tool, Turn, TurnConfig, Update,
+    Answer, Config, Event, Events, Failure, Kind, Mode, Opened, OutputBeat, Setting, SettingAck,
+    StopReason, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::host::http::Route;
@@ -133,7 +133,10 @@ enum Request {
     Interrupt,
     Clean(Option<Outcome>),
     Set(Settings, Option<SettingAck>),
-    Limits(Option<(Outcome, TurnConfig)>),
+    Limits {
+        opening: bool,
+        ended: Option<(Outcome, TurnConfig)>,
+    },
     Tasks,
     Terminate,
 }
@@ -161,6 +164,7 @@ pub(super) struct Live {
     turn: Option<Run>,
     asks: HashMap<String, (Value, String, Value, String)>,
     tools: HashMap<String, Tool>,
+    output_beat: OutputBeat<String>,
     streamed: HashSet<String>,
     usage: Option<(u64, u64, u64)>,
     tasks_at: Option<Instant>,
@@ -192,6 +196,7 @@ impl Live {
             turn: None,
             asks: HashMap::new(),
             tools: HashMap::new(),
+            output_beat: OutputBeat::default(),
             streamed: HashSet::new(),
             usage: None,
             tasks_at: None,
@@ -237,7 +242,14 @@ impl Live {
     fn run(&mut self, probe: bool) -> Result<bool> {
         self.can_read_limits = !probe;
         if self.can_read_limits {
-            self.request("account/rateLimits/read", json!({}), Request::Limits(None))?;
+            self.request(
+                "account/rateLimits/read",
+                json!({}),
+                Request::Limits {
+                    opening: true,
+                    ended: None,
+                },
+            )?;
         }
         loop {
             self.tick(Instant::now())?;
@@ -247,6 +259,7 @@ impl Live {
                 .values()
                 .map(|(at, _)| *at)
                 .chain(self.tasks_at)
+                .chain(self.output_beat.next_due())
                 .min();
             let next = match next {
                 Some(at) => self
@@ -297,15 +310,36 @@ impl Live {
     }
 
     fn tick(&mut self, now: Instant) -> Result<()> {
+        for id in self.output_beat.take_due(now) {
+            if let Some(tool) = self.tools.get(&id).cloned() {
+                self.update(Update::Tool(Box::new(tool)));
+            }
+        }
         let expired: Vec<_> = self
             .pending
             .iter()
             .filter_map(|(id, (at, _))| (*at <= now).then_some(*id))
             .collect();
         for id in expired {
-            if let Some((_, Request::Limits(Some((outcome, config))))) = self.pending.get(&id) {
+            if let Some((
+                _,
+                Request::Limits {
+                    opening: false,
+                    ended: Some((outcome, config)),
+                },
+            )) = self.pending.get(&id)
+            {
                 (self.events)(Event::Ended(outcome.clone(), config.clone()));
-                self.pending.insert(id, (now + WAIT, Request::Limits(None)));
+                self.pending.insert(
+                    id,
+                    (
+                        now + WAIT,
+                        Request::Limits {
+                            opening: false,
+                            ended: None,
+                        },
+                    ),
+                );
                 continue;
             }
             if let Some((_, request)) = self.pending.remove(&id)
@@ -321,12 +355,16 @@ impl Live {
     }
 
     fn dispatch(&mut self) -> Result<()> {
-        // The opening quota sample must precede inference.
-        while !self
-            .pending
-            .values()
-            .any(|(_, r)| matches!(r, Request::Set(..) | Request::Clean(_) | Request::Limits(_)))
-            && let Some(input) = self.waiting.front()
+        // Opening limits precede inference; post-turn limits block only until the turn ends.
+        while !self.pending.values().any(|(_, r)| {
+            matches!(
+                r,
+                Request::Set(..)
+                    | Request::Clean(_)
+                    | Request::Limits { opening: true, .. }
+                    | Request::Limits { ended: Some(_), .. }
+            )
+        }) && let Some(input) = self.waiting.front()
         {
             if self.turn.is_some() && matches!(input, Input::Prompt(..)) {
                 break;
@@ -504,6 +542,11 @@ impl Live {
         if let Some(mut turn) = self.turn.take() {
             turn.steers.clear();
             self.asks.clear();
+            for id in self.output_beat.finish_where(|_| true) {
+                if let Some(tool) = self.tools.get(&id).cloned() {
+                    self.update(Update::Tool(Box::new(tool)));
+                }
+            }
             self.tools.clear();
             self.streamed.clear();
             self.update(Update::TurnUsage {
@@ -515,7 +558,10 @@ impl Live {
             if self.can_read_limits
                 && let Ok(id) = self.rpc.request("account/rateLimits/read", json!({}))
             {
-                let ended = Request::Limits(Some((outcome, turn.config)));
+                let ended = Request::Limits {
+                    opening: false,
+                    ended: Some((outcome, turn.config)),
+                };
                 self.pending.insert(id, (Instant::now() + LIMITS, ended));
                 return;
             }

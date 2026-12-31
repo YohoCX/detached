@@ -18,15 +18,30 @@ struct Moved(u64);
 #[cfg(test)]
 impl gpui::Global for Moved {}
 
+/// A fixed wall-clock timestamp pinned by a test, in ms since the epoch.
+#[cfg(any(test, feature = "testutil"))]
+struct Pinned(u64);
+
+#[cfg(any(test, feature = "testutil"))]
+impl gpui::Global for Pinned {}
+
 /// Milliseconds since the epoch.
-#[cfg(not(test))]
-pub(crate) fn now(_: &App) -> u64 {
-    os::now_ms()
+pub fn now(_cx: &App) -> u64 {
+    #[cfg(any(test, feature = "testutil"))]
+    if let Some(at) = _cx.try_global::<Pinned>() {
+        return at.0;
+    }
+    #[cfg(test)]
+    let moved = _cx.try_global::<Moved>().map_or(0, |moved| moved.0);
+    #[cfg(not(test))]
+    let moved = 0;
+    os::now_ms() + moved
 }
 
-#[cfg(test)]
-pub(crate) fn now(cx: &App) -> u64 {
-    os::now_ms() + cx.try_global::<Moved>().map_or(0, |moved| moved.0)
+/// Pins the wall clock to `ms` since the epoch.
+#[cfg(any(test, feature = "testutil"))]
+pub fn set(cx: &mut App, ms: u64) {
+    cx.set_global(Pinned(ms));
 }
 
 /// Waits until `at`, in ms since the epoch.
@@ -67,8 +82,13 @@ pub(crate) fn daily(cx: &mut App, mut check: impl FnMut(&mut App) -> gpui::Task<
 /// The machine sleeps for `time`.
 #[cfg(test)]
 pub(crate) fn sleep(cx: &mut App, time: Duration) {
+    let by = time.as_millis() as u64;
+    if let Some(at) = cx.try_global::<Pinned>().map(|p| p.0) {
+        cx.set_global(Pinned(at + by));
+        return;
+    }
     let moved = cx.try_global::<Moved>().map_or(0, |moved| moved.0);
-    cx.set_global(Moved(moved + time.as_millis() as u64));
+    cx.set_global(Moved(moved + by));
 }
 
 /// `time` goes by with the machine awake.

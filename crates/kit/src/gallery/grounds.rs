@@ -88,6 +88,15 @@ pub const SECTIONS: &[Section] = &[
                 state: "It is still",
                 draw: |_, _| picker(Background::default()),
             },
+            Cell {
+                state: "With the Snow offer",
+                draw: |_, _| {
+                    let tiles = ground_tiles(Background::default(), |_, _, _| {}, |_, _| {});
+                    ground_picker(tiles)
+                        .offer(|_, _| {}, |_, _| {})
+                        .into_any_element()
+                },
+            },
         ],
     },
 ];

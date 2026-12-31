@@ -39,7 +39,9 @@ fn refresh(core: &AppState, provider: &'static Provider, force: bool) -> Result<
     }
     let env = core.env();
     let path = config.cli.get(provider.id).map(String::as_str);
-    let Some(cli) = adapters::find_cli(provider, path, &env) else {
+    let Some(adapters::ResolvedCli::Ready { path: cli, .. }) =
+        adapters::resolve_cli(provider, path, &env)
+    else {
         return Ok(false);
     };
     let name = config.backend(provider);

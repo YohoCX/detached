@@ -495,7 +495,10 @@ mod tests {
         assert_eq!(first.branch.as_deref(), Some("feature/faster-search-2"));
         assert_eq!(checked_out(&set), ["feature/faster-search-2"; 2]);
         assert!(!waits(&set));
-        assert!(named(&set, "Again", Some("again")).is_err());
+        let renamed = named(&set, "Again", Some("again")).unwrap();
+        assert_eq!(renamed.name, "Again");
+        assert_eq!(renamed.branch.as_deref(), Some("feature/faster-search-2"));
+        assert_eq!(checked_out(&set), ["feature/faster-search-2"; 2]);
 
         let set = starts(None);
         rename(&sb.state, &ws, &set.id, "Mine").unwrap();

@@ -341,3 +341,62 @@ fn a_failed_background_picture_is_retried_when_chosen_again() {
     me.stands_still();
     me.sees_no("Could not show wall.png");
 }
+
+#[test]
+fn snow_is_offered_once_around_new_year_without_turning_on_by_itself() {
+    let dec_25 = (-15..=15)
+        .map(|h| 1_798_200_000 + h * 3600)
+        .find(|&t| {
+            let tm = detached_core::os::local(t);
+            tm.tm_mon == 11 && tm.tm_mday == 25 && tm.tm_hour == 12
+        })
+        .unwrap();
+    let set_day = |me: &mut Person, offset: i64| {
+        let ms = (dec_25 + offset * 86_400) as u64 * 1000;
+        me.cx.update(|_, cx| kernel::clock::set(cx, ms));
+    };
+
+    let me = &mut repository();
+    for offset in [-1, 14] {
+        set_day(me, offset);
+        me.press("Background");
+        me.sees("Depth");
+        assert_eq!(me.stands_still().buttons("Try Snow"), 0);
+        me.key("escape");
+    }
+    set_day(me, 0);
+    me.press("Background");
+    me.sees("Try Snow for the New Year?");
+    me.comes_to("Snow turned on by itself", |l| {
+        l.called("Depth").iter().any(|e| e.checked() == Some(true))
+    });
+    me.press("Not now");
+    me.sees_no("Try Snow for the New Year?");
+    me.key("escape");
+    me.restarts();
+    set_day(me, 13);
+    me.press("Background");
+    me.sees("Depth");
+    assert_eq!(me.stands_still().buttons("Try Snow"), 0);
+    me.key("escape");
+
+    let me = &mut repository();
+    set_day(me, 7);
+    me.press("Background");
+    me.sees("Try Snow for the New Year?");
+    me.press("Try Snow");
+    me.sees_no("Try Snow for the New Year?");
+    me.comes_to("Snow was not turned on", |l| {
+        l.called("Snow").iter().any(|e| e.checked() == Some(true))
+    });
+    me.key("escape");
+    me.restarts();
+    set_day(me, 13);
+    me.press("Background");
+    me.comes_to("Snow did not hold after restart", |l| {
+        l.called("Snow").iter().any(|e| e.checked() == Some(true))
+    });
+    assert_eq!(me.stands_still().buttons("Try Snow"), 0);
+    me.press("Aurora");
+    assert_eq!(me.stands_still().buttons("Try Snow"), 0);
+}

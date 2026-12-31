@@ -224,9 +224,11 @@ impl AppState {
         deadline: Option<Instant>,
         fresh: bool,
     ) -> Result<Version> {
-        self.cli_versions.get(provider, exe, deadline, fresh, || {
-            adapters::cli_version_until(provider, exe, env, deadline)
-        })
+        let resolved = adapters::resolve_command(exe, env);
+        self.cli_versions
+            .get(provider, resolved.stamp_path(), deadline, fresh, || {
+                adapters::cli_version_until(provider, exe, env, deadline)
+            })
     }
 
     #[cfg(target_os = "linux")]

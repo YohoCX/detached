@@ -71,21 +71,24 @@ fn pipeline_failure_fires_once_with_payload_routes_notice_and_inbox_and_logs(
             path: "group/app".into(),
             default_branch: "main".into(),
             mrs: vec![],
-            pipelines: vec![FakePipeline {
-                id: 42,
-                r#ref: "main".into(),
-                sha: sha.clone(),
-                status: Status::Failed,
-                jobs: vec![Job {
-                    id: 99,
-                    name: "cargo-test".into(),
-                    stage: "test".into(),
+            pipelines: vec![
+                FakePipeline {
+                    id: 40,
+                    r#ref: "release/1".into(),
+                    sha: sha.clone(),
                     status: Status::Failed,
-                    log: "running 1 test\nthread 'pty::closes' panicked at src/pty.rs:10\n".into(),
-                    downstream: false,
-                }],
-                source: None,
-            }],
+                    jobs: vec![],
+                    source: None,
+                },
+                FakePipeline {
+                    id: 42,
+                    r#ref: "main".into(),
+                    sha: sha.clone(),
+                    status: Status::Running,
+                    jobs: vec![],
+                    source: None,
+                },
+            ],
             issues: vec![],
             git: None,
         }],
@@ -142,11 +145,66 @@ run = ["fake-hook", "record", {:?}, "{{plugin_dir}}/reply.json"]
     cx.update(|cx| crate::init(state.clone(), cx));
     wait_until(cx, |cx| Workspace::get(cx).current().is_some());
 
+    // First load primes known pipelines and must not fire for old failures.
     let held = cx.update(|cx| {
         let current = Workspace::get(cx).current().unwrap().to_string();
         let scope = Workspace::get(cx).scope().clone();
-        Interest::new(forge::pipelines(cx, scope, &current, None, false, None), cx)
+        Interest::new(forge::pipelines(cx, scope, &current, None, true, None), cx)
     });
+    wait_until(cx, |cx| {
+        !held.read(cx).loading()
+            && held.read(cx).value.as_ref().is_some_and(|v| v.len() == 2)
+            && crate::blocking::idle(cx)
+    });
+    cx.run_until_parked();
+    assert!(!events_file.exists());
+    assert!(cx.read(|cx| Activity::global(cx).read(cx).notices.is_empty()));
+    assert!(cx.read(|cx| Messages::get(cx).inbox("sess-1").is_empty()));
+
+    // The active pipeline now fails with a long ANSI-colored log; old #40 stays failed.
+    let long_log = format!(
+        "head-marker\n{}\x1b[0Ksection_start:1700000000:test\r\x1b[0K\x1b[31mrunning 1 test\n\
+         thread 'pty::closes' panicked at src/pty.rs:10\x1b[0m\n\
+         \x1b[0Ksection_end:1700000001:test\r\x1b[0K\n",
+        "pad-line\n".repeat(8000)
+    );
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Kind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![],
+            pipelines: vec![
+                FakePipeline {
+                    id: 40,
+                    r#ref: "release/1".into(),
+                    sha: sha.clone(),
+                    status: Status::Failed,
+                    jobs: vec![],
+                    source: None,
+                },
+                FakePipeline {
+                    id: 42,
+                    r#ref: "main".into(),
+                    sha: sha.clone(),
+                    status: Status::Failed,
+                    jobs: vec![Job {
+                        id: 99,
+                        name: "cargo-test".into(),
+                        stage: "test".into(),
+                        status: Status::Failed,
+                        log: long_log,
+                        downstream: false,
+                    }],
+                    source: None,
+                },
+            ],
+            issues: vec![],
+            git: None,
+        }],
+    });
+    cx.update(|cx| held.refresh(cx));
     wait_until(cx, |cx| {
         events_file.exists()
             && !Activity::global(cx).read(cx).notices.is_empty()
@@ -170,12 +228,11 @@ run = ["fake-hook", "record", {:?}, "{{plugin_dir}}/reply.json"]
     assert_eq!(ev["pipeline"]["id"], 42);
     assert_eq!(ev["pipeline"]["failedJobs"][0]["name"], "cargo-test");
     assert_eq!(ev["pipeline"]["failedJobs"][0]["stage"], "test");
-    assert!(
-        ev["pipeline"]["failedJobs"][0]["logTail"]
-            .as_str()
-            .unwrap()
-            .contains("panicked at")
-    );
+    let log_tail = ev["pipeline"]["failedJobs"][0]["logTail"].as_str().unwrap();
+    assert!(log_tail.contains("running 1 test\nthread 'pty::closes' panicked at src/pty.rs:10"));
+    assert!(!log_tail.contains('\x1b'));
+    assert!(!log_tail.contains("section_start:"));
+    assert!(!log_tail.contains("head-marker"));
 
     cx.read(|cx| {
         let notices = &Activity::global(cx).read(cx).notices;

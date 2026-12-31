@@ -287,12 +287,22 @@ fn a_linked_worktree_commit_marks_it_and_a_ref_moved_in_the_main_repo_marks_both
         "main",
         &["worktree", "add", "-q", "-b", "side", &t.path("wt")],
     );
+    t.git(
+        "main",
+        &["worktree", "add", "-q", "-b", "other", &t.path("wt2")],
+    );
     t.watch(None);
     let b = t.after(|| t.commit("wt"));
-    assert!(b.repos.contains(&t.path("wt")));
+    assert_eq!(b.repos, set(&["wt"], &t));
     assert_eq!(
         b.refs,
-        moved(&["main", "wt"], &[Some("refs/heads/side")], &t)
+        moved(&["main", "wt", "wt2"], &[Some("refs/heads/side")], &t)
+    );
+    let b = t.after(|| t.git("wt", &["branch", "plain"]));
+    assert!(b.repos.is_empty(), "{:?}", b.repos);
+    assert_eq!(
+        b.refs,
+        moved(&["main", "wt", "wt2"], &[Some("refs/heads/plain")], &t)
     );
     let b = t.after(|| t.git("wt", &["branch", "topic/one"]));
     // Linux may tell of a new folder alone: some ref moved.
@@ -306,13 +316,18 @@ fn a_linked_worktree_commit_marks_it_and_a_ref_moved_in_the_main_repo_marks_both
         t.git("wt", &["symbolic-ref", "refs/remotes/origin/HEAD", server]);
         t.git("wt", &["update-ref", server, "HEAD"]);
     });
+    assert_eq!(b.repos, set(&["main", "wt", "wt2"], &t));
     assert!(told(&b, "refs/remotes/origin/HEAD") && told(&b, "refs/remotes/origin/main"));
     let b = t.after(|| t.commit("main"));
-    assert_eq!(b.repos, set(&["main", "wt"], &t));
+    assert_eq!(b.repos, set(&["main"], &t));
     assert_eq!(
-        b.refs.into_keys().collect::<BTreeSet<_>>(),
-        set(&["main", "wt"], &t)
+        b.refs.keys().cloned().collect::<BTreeSet<_>>(),
+        set(&["main", "wt", "wt2"], &t)
     );
+    assert!(told(&b, "refs/heads/main") && told(&b, "refs/remotes/origin/HEAD"));
+    let b = t.after(|| t.git("main", &["gc", "-q"]));
+    assert_eq!(b.repos, set(&["main", "wt", "wt2"], &t));
+    assert!(b.refs[&t.path("wt")].contains(&None));
 }
 
 #[test]

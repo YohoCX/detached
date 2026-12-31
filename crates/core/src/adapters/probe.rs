@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use super::{ANTIGRAVITY, Provider};
+use super::{ANTIGRAVITY, CliCommand, Provider, resolve_command};
 use crate::backend;
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -34,8 +34,10 @@ pub fn cli_version_until(
 }
 
 fn cli_command(provider: &Provider, exe: &Path, env: &Env, args: &[&str]) -> Command {
-    let mut cmd = Command::new(exe);
+    let resolved = resolve_command(exe, env);
+    let mut cmd = Command::new(&resolved.program);
     crate::os::group(&mut cmd)
+        .args(&resolved.args)
         .args(args)
         .env_clear()
         .envs(crate::proc::env(provider.env, crate::proc::parent(env)))
@@ -86,12 +88,13 @@ pub fn login_probe(
 }
 
 pub fn antigravity_usage(
-    cli: &Path,
+    cli: &CliCommand,
     vars: &[(String, std::ffi::OsString)],
     wait: Duration,
 ) -> Result<Vec<backend::Limit>> {
-    let mut cmd = Command::new(cli);
+    let mut cmd = Command::new(&cli.program);
     crate::os::group(&mut cmd)
+        .args(&cli.args)
         .args(["usage", "--json"])
         .env_clear()
         .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_os_str())))

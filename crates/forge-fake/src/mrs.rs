@@ -843,26 +843,37 @@ fn range_reply(body: Vec<u8>, req: &Req) -> Reply {
     let Some((start, end)) = spec.split_once('-') else {
         return text(body);
     };
-    let Ok(start) = start.parse::<usize>() else {
-        return text(body);
-    };
     let total = body.len();
-    if start >= total {
+    let unsatisfied = || {
         let mut r = none(416);
         r.headers
             .push(("Content-Range", format!("bytes */{total}")));
-        return r;
-    }
-    let end = end
-        .parse::<usize>()
-        .ok()
-        .map_or(total - 1, |e| e.min(total - 1));
-    if end < start {
-        let mut r = none(416);
-        r.headers
-            .push(("Content-Range", format!("bytes */{total}")));
-        return r;
-    }
+        r
+    };
+    let (start, end) = if start.is_empty() {
+        let Ok(suffix) = end.parse::<usize>() else {
+            return text(body);
+        };
+        if total == 0 || suffix == 0 {
+            return unsatisfied();
+        }
+        (total.saturating_sub(suffix), total - 1)
+    } else {
+        let Ok(start) = start.parse::<usize>() else {
+            return text(body);
+        };
+        if start >= total {
+            return unsatisfied();
+        }
+        let end = end
+            .parse::<usize>()
+            .ok()
+            .map_or(total - 1, |e| e.min(total - 1));
+        if end < start {
+            return unsatisfied();
+        }
+        (start, end)
+    };
     let mut r = Reply {
         text: Some(body[start..=end].to_vec()),
         ..Reply::json(206, Value::Null)

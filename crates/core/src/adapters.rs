@@ -29,7 +29,7 @@ mod reach;
 pub mod testutil;
 pub(crate) mod verify;
 
-pub use cli::{check_cli_for, check_launch, find_cli};
+pub use cli::*;
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
     parse_antigravity_limits,
@@ -551,8 +551,8 @@ pub fn resume_command(core: &AppState, provider: &Provider, id: &str) -> Result<
     if id.is_empty() || id.starts_with('-') {
         return Err(Error::Other("Invalid conversation id.".into()));
     }
-    let (cli, env) = installed_cli(core, provider)?;
-    let mut command = CommandBuilder::new(cli);
+    let (cli, env) = installed_command(core, provider)?;
+    let mut command = cli.command.builder();
     command.args([arg, id]);
     for (key, value) in proc::env(provider.env, proc::parent(&env)) {
         command.env(key, value);

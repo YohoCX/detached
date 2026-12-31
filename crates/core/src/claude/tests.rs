@@ -828,7 +828,7 @@ fn a_wsl_place_runs_wsl_exe_before_the_leash_and_names_the_env_through_wslenv() 
     spec.wsl = Some("Ubuntu".into());
     let (program, args) = command(
         &spec,
-        "claude".into(),
+        adapters::CliCommand::direct("claude"),
         flags(&spec, "s1", false, Default::default()).unwrap(),
     );
     assert_eq!(program, PathBuf::from("wsl.exe"));
@@ -864,6 +864,24 @@ fn a_wsl_place_runs_wsl_exe_before_the_leash_and_names_the_env_through_wslenv() 
     assert!(vars.iter().any(|(k, _)| k == "PATH"));
     spec.wsl = None;
     assert!(!env(&run.sb.state, &spec).iter().any(|(k, _)| k == "WSLENV"));
+
+    let shim = adapters::CliCommand {
+        program: PathBuf::from(r"C:\node\node.exe"),
+        args: vec![OsString::from(
+            r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js",
+        )],
+    };
+    let (program, args) = command(
+        &spec,
+        shim,
+        flags(&spec, "s1", false, Default::default()).unwrap(),
+    );
+    assert_eq!(program, PathBuf::from(r"C:\node\node.exe"));
+    assert_eq!(
+        args[0],
+        OsString::from(r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js")
+    );
+    assert_eq!(args[1], OsString::from(BASE[0]));
 }
 
 #[test]

@@ -551,6 +551,8 @@ run = ["pg-dev", "sleep"]
 fn global_schedules_follow_workspace_changes_and_quit_waits_for_running_children(
     cx: &mut TestAppContext,
 ) {
+    use crate::workspace::Workspace;
+
     let sb = Sandbox::new();
     let folder_a = sb.path("ws-a");
     let folder_b = sb.path("ws-b");
@@ -612,23 +614,30 @@ run = ["pg-dev", "sleep"]
     });
 
     cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(ws_b.clone(), cx)));
-    crate::wait_until(cx, |cx| {
-        Workspace::get(cx).local_id().workspace == ws_b
-            && cx
-                .try_global::<Schedules>()
-                .and_then(|s| s.active.get(&key))
-                .is_some_and(|e| e.cwd == folder_b)
-    });
+    crate::wait_until(cx, |cx| Workspace::get(cx).local_id().workspace == ws_b);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| cx.global::<Schedules>().active[&key].cwd.clone()),
+        folder_a
+    );
 
     cx.executor().advance_clock(Duration::from_secs(60));
+    let scope_a = ScopeId::local(ws_a.clone());
     let scope_b = ScopeId::local(ws_b.clone());
     crate::wait_until(cx, |cx| {
         sleep_pid.exists()
             && Activity::global(cx)
                 .read(cx)
-                .ops_in(&scope_b)
-                .any(|op| op.label == "Sched · hold" && op.repo == folder_b.display().to_string())
+                .ops_in(&scope_a)
+                .any(|op| op.label == "Sched · hold" && op.repo == folder_a.display().to_string())
     });
+    assert!(cx.read(|cx| {
+        Activity::global(cx)
+            .read(cx)
+            .ops_in(&scope_b)
+            .next()
+            .is_none()
+    }));
     let pid: u32 = fs::read_to_string(&sleep_pid).unwrap().parse().unwrap();
     assert!(detached_core::testutil::alive(pid));
 

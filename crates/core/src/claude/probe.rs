@@ -2,7 +2,6 @@
 //! the loopback responder, whose one reply asks for a Bash call that prints a nonce and writes to
 //! the cwd. It passes when the call ran and its write was denied.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -12,7 +11,7 @@ use serde_json::json;
 
 use super::responder::Api;
 use super::{configured_cli, env, start_in, uuid};
-use crate::adapters::{CLAUDE, Version};
+use crate::adapters::{CLAUDE, CliCommand, Version};
 use crate::backend::{Event, Kind, Probe, Sandbox, Session as _, Spec, probe_dir};
 use crate::error::{Error, Result};
 use crate::hash::sha256_hex;
@@ -65,7 +64,7 @@ pub(super) fn run(core: &AppState, wsl: Option<&str>, refresh: bool) -> Result<P
     Ok(probe)
 }
 
-fn key(core: &AppState, (cli, version): &(OsString, Version), boot: &str) -> String {
+fn key(core: &AppState, (cli, version): &(CliCommand, Version), boot: &str) -> String {
     let env = core.env();
     let parent = crate::proc::parent(&env);
     let file = |path: &Path| {
@@ -89,9 +88,9 @@ fn key(core: &AppState, (cli, version): &(OsString, Version), boot: &str) -> Str
     let setup = json!([
         env!("CARGO_PKG_VERSION"),
         boot,
-        cli.to_string_lossy(),
+        cli.program.to_string_lossy(),
         version,
-        file(Path::new(cli)),
+        file(cli.stamp_path()),
         vars,
         helpers,
         namespaces
@@ -99,7 +98,7 @@ fn key(core: &AppState, (cli, version): &(OsString, Version), boot: &str) -> Str
     sha256_hex(setup.to_string())
 }
 
-fn attempt(core: &AppState, cli: (OsString, Version)) -> Result<Probe> {
+fn attempt(core: &AppState, cli: (CliCommand, Version)) -> Result<Probe> {
     let dir = Arc::new(probe_dir()?);
     let tree = dir.path().join("tree");
     std::fs::create_dir_all(&tree)?;
@@ -159,7 +158,7 @@ mod tests {
     #[test]
     fn a_probe_key_changes_with_the_boot_or_cli_version() {
         let sb = crate::git::testutil::Sandbox::new();
-        let mut cli = ("claude".into(), Version::new(2, 1, 100));
+        let mut cli = (CliCommand::direct("claude"), Version::new(2, 1, 100));
         let saved = key(&sb.state, &cli, "boot");
         assert_ne!(saved, key(&sb.state, &cli, "another boot"));
         cli.1.patch += 1;

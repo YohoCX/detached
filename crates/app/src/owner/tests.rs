@@ -16,10 +16,11 @@ fn boot_windowless(cx: &mut TestAppContext) -> (tempfile::TempDir, PathBuf) {
 
 fn boot_windowless_with(
     cx: &mut TestAppContext,
-    seed: impl FnOnce(&detached_core::state::AppState),
+    seed: impl FnOnce(&Sandbox),
 ) -> (tempfile::TempDir, PathBuf) {
-    let Sandbox { dir, state } = Sandbox::new();
-    seed(&state);
+    let sb = Sandbox::new();
+    seed(&sb);
+    let Sandbox { dir, state } = sb;
     let data = state.data_dir.clone();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -463,6 +464,134 @@ fn cli_q_and_env_target_the_calling_terminals_workspace(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn windowless_env_run_allows_user_shells_follows_cd_and_refuses_agents(cx: &mut TestAppContext) {
+    use detached_core::proc::pty::CommandBuilder;
+    use kernel::pty::{Io, Ptys};
+
+    let mut seeded = None;
+    let (_dir, data) = boot_windowless_with(cx, |sb| {
+        let ws = sb.state.save_workspace("One".into(), None).unwrap();
+        let (one, two) = (sb.clone_pair("one"), sb.clone_pair("two"));
+        for repo in [&one, &two] {
+            sb.state
+                .add_folder(Some(ws.clone()), repo.display().to_string())
+                .unwrap();
+        }
+        let settings = sb.state.get_settings();
+        for (repo, val) in [(&one, "one"), (&two, "two")] {
+            let place = secrets::Place::repository(&settings, &ws, repo).unwrap();
+            let vars = [("WHICH".into(), val.into())];
+            secrets::save_in(&sb.state, &place, "dev", &vars, true).unwrap();
+        }
+        seeded = Some((ws, one, two));
+    });
+    let (ws, one, two) = seeded.unwrap();
+    #[cfg(not(unix))]
+    let _ = &two;
+    let (_tabs, handle) = cx.update(|cx| {
+        setup(
+            owner::socket(&data),
+            |_, _, _| Task::ready(Ok(Value::Null)),
+            cx,
+        )
+    });
+    let handle = Arc::new(handle);
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+
+    let call = |tab: Option<u64>, cx: &mut TestAppContext| {
+        let h = handle.clone();
+        let run = std::thread::spawn(move || h(tab, Ask::Env("dev".into())));
+        wait_until(cx, |_| run.is_finished());
+        run.join().unwrap()
+    };
+
+    // Outside any terminal tab (as a managed agent is) stays refused without a window.
+    assert_eq!(call(None, cx).unwrap_err().to_string(), owner::REFUSED);
+
+    // A resumed agent terminal (`RunKind::Command`) is also refused without a window.
+    let (prog, args) = if cfg!(windows) {
+        (
+            "powershell",
+            ["-NoProfile", "-Command", "Read-Host"].as_slice(),
+        )
+    } else {
+        ("sh", ["-c", "read line"].as_slice())
+    };
+    let mut agent_cmd = CommandBuilder::new(prog);
+    agent_cmd.args(args);
+    let (agent, _agent_exited) = cx.update(|cx| {
+        Ptys::get(cx)
+            .local_shell(
+                ws.clone(),
+                one.clone(),
+                Some(agent_cmd),
+                None,
+                Io::default(),
+            )
+            .unwrap()
+    });
+    let refused = call(Some(agent.id().as_u64()), cx).unwrap_err().to_string();
+    assert!(
+        refused.contains("No window is open") && refused.contains("agent terminal"),
+        "{refused}"
+    );
+    drop(agent);
+
+    let io = Io::new();
+    #[cfg(unix)]
+    let input = io.input();
+    let (shell, _exited) =
+        cx.update(|cx| Ptys::get(cx).local_shell(ws, one, None, None, io).unwrap());
+    let tab = shell.id().as_u64();
+    assert_eq!(
+        call(Some(tab), cx).unwrap(),
+        serde_json::json!({ "WHICH": "one" })
+    );
+
+    #[cfg(unix)]
+    {
+        let target = detached_core::os::real(&two);
+        let escaped = two.display().to_string().replace('\'', "'\\''");
+        let cmd = format!("cd '{escaped}'\r");
+        let mut last: Option<Instant> = None;
+        wait_until(cx, |_| {
+            let at = shell
+                .processes()
+                .and_then(|p| p.cwd())
+                .map(|p| detached_core::os::real(&p));
+            if at.as_ref() == Some(&target) {
+                return true;
+            }
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+                let _ = input.send(kernel::pty::Control::Input(cmd.as_bytes().to_vec()));
+                last = Some(Instant::now());
+            }
+            false
+        });
+        assert_eq!(
+            call(Some(tab), cx).unwrap(),
+            serde_json::json!({ "WHICH": "two" })
+        );
+    }
+
+    // Once a window opens, the same tab asks rather than reusing the windowless run.
+    let w = cx.update(|cx| crate::shell::open(cx).unwrap());
+    let h = handle.clone();
+    let env_run = std::thread::spawn(move || h(Some(tab), Ask::Env("dev".into())));
+    wait_until(cx, |cx| {
+        w.update(cx, |_, w, cx| crate::window::afloat(w, cx))
+            .ok()
+            .flatten()
+            == Some("env.allow")
+    });
+    cx.update(|cx| _ = w.update(cx, |_, w, cx| crate::window::sink(w, cx)));
+    wait_until(cx, |_| env_run.is_finished());
+    let err = env_run.join().unwrap().unwrap_err().to_string();
+    assert!(err.contains("did not allow"), "{err}");
+    drop(shell);
+}
+
+#[gpui_kit::test]
 fn keeping_work_in_the_background_survives_an_ask_window(cx: &mut TestAppContext) {
     use gpui_kit::{AppContext as _, Context, IntoElement, Render, WindowKind, WindowOptions, div};
 
@@ -550,8 +679,8 @@ fn quitting_without_a_window_opens_one_when_work_is_running(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn a_windowless_run_leaves_a_crash_notice_for_the_first_window(cx: &mut TestAppContext) {
     let crash = "2026-01-02T00-00-00.000Z.txt";
-    let (_dir, data) = boot_windowless_with(cx, |state| {
-        let crashes = state.config_dir.join("crashes");
+    let (_dir, data) = boot_windowless_with(cx, |sb| {
+        let crashes = sb.state.config_dir.join("crashes");
         std::fs::create_dir_all(&crashes).unwrap();
         std::fs::write(crashes.join(crash), "panic").unwrap();
     });

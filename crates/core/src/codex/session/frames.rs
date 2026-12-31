@@ -93,7 +93,7 @@ impl Live {
                     ack(result.map(|_| ()));
                 }
             }
-            Request::Limits(mut ended) => {
+            Request::Limits { opening, mut ended } => {
                 match result {
                     Ok(value) => {
                         let windows = wire::limits(value);
@@ -102,10 +102,10 @@ impl Live {
                         }
                         self.update(Update::Limits {
                             windows,
-                            before_turn: ended.is_none(),
+                            before_turn: opening,
                         })
                     }
-                    Err(_) if ended.is_none() => {
+                    Err(_) if opening => {
                         self.can_read_limits = false;
                         self.update(Update::Lacks(Piece::Limits));
                     }
@@ -213,10 +213,13 @@ impl Live {
                 });
             }
             "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
-                if let Some(tool) = self.tools.get_mut(text(&p["itemId"])) {
+                let id = text(&p["itemId"]);
+                if let Some(tool) = self.tools.get_mut(id) {
                     tool.append_output(text(&p["delta"]));
-                    let tool = tool.clone();
-                    self.update(Update::Tool(Box::new(tool)));
+                    if self.output_beat.push(id.into(), Instant::now()) {
+                        let tool = tool.clone();
+                        self.update(Update::Tool(Box::new(tool)));
+                    }
                 }
             }
             "thread/tokenUsage/updated" => self.usage(&p["tokenUsage"]),
@@ -236,6 +239,7 @@ impl Live {
         let id = text(&item["id"]);
         if let Some(mut tool) = wire::tool(item) {
             if done {
+                self.output_beat.finish(id);
                 if let Some(mut earlier) = self.tools.remove(id) {
                     earlier.update(tool);
                     tool = earlier;

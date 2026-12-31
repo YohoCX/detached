@@ -17,6 +17,7 @@ pub enum Hindrance {
     Checking,
     NoCli(Option<String>),
     NoAdapter(&'static str),
+    NeedsPath(PathBuf),
     BrokenCli(PathBuf),
     OldCli { version: Version, need: Version },
     BlockedCli(Version),
@@ -36,6 +37,7 @@ impl Hindrance {
             Self::Checking => "checking",
             Self::NoCli(_) => "not installed",
             Self::NoAdapter(_) => "no adapter",
+            Self::NeedsPath(_) => "needs path",
             Self::BrokenCli(_) => "cannot run",
             Self::OldCli { .. } => "needs update",
             Self::BlockedCli(_) => "blocked",
@@ -54,6 +56,7 @@ impl Hindrance {
             Self::NoCli(Some(path)) => format!("Nothing at {path}"),
             Self::NoCli(None) => "Not installed".into(),
             Self::NoAdapter(part) => format!("Needs {part}"),
+            Self::NeedsPath(_) => "Installed, enter its path".into(),
             Self::BrokenCli(path) => format!("{} printed no version", path.display()),
             Self::OldCli { version, need } => {
                 format!("{version} is older than {need}: update {}", provider.cli)
@@ -138,6 +141,9 @@ impl Agents {
         let Some(cli) = &row.cli else {
             return Some(Hindrance::NoCli(config.cli.get(provider.id).cloned()));
         };
+        if cli.unreadable_shim {
+            return Some(Hindrance::NeedsPath(cli.path.clone()));
+        }
         if let Some(part) = config.adapter(provider)
             && row.installed.current.is_none()
         {
