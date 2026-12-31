@@ -592,6 +592,15 @@ mod tests {
             let work = kernel::pty::told(Workspace::get(cx).local_id(), &hosted, cx);
             s.host_status().is_none() && !s.viewing_host() && work == Some(Work::Idle)
         });
+        loop {
+            cx.run_until_parked();
+            if cx.read(kernel::blocking::idle) {
+                break;
+            }
+            detached_core::testutil::eventually("blocking pool settles", || {
+                cx.read(kernel::blocking::idle)
+            });
+        }
         let run = if cfg!(windows) {
             "Start-Process -NoNewWindow -FilePath powershell \
              -ArgumentList '-NoProfile','-Command','Start-Sleep 60'\r\n"
@@ -599,6 +608,7 @@ mod tests {
             "sleep 60\n"
         };
         session.update(cx, |s, cx| assert!(s.write(run.as_bytes().to_vec(), cx)));
+        cx.run_until_parked();
         let processes = cx.read(|cx| Ptys::get(cx).processes(id).unwrap());
         detached_core::testutil::eventually("shell has a running child", || {
             processes.busy() && (!cfg!(unix) || processes.in_front().as_deref() == Some("sleep"))
