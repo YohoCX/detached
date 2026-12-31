@@ -32,9 +32,9 @@ encrypted (ChaCha20-Poly1305).
 ## Flow
 1. Settings › Environments and the Repositories page edit a level on the selected machine through
    `EnvEdit`; they show names only and take values in masked fields.
-2. A defined process with a `profile` (`processes::start_run`) and an allowed terminal
-   (`detached-cli env run`, asked once per tab, using the tab's starting checkout) get
-   `values_for`.
+2. A defined process with a `profile` (`processes::start_run`) and a terminal
+   (`detached-cli env run`, asked once per tab while a window is open, or allowed in a user's
+   shell when no window is open, using the tab's workspace and live folder) get `values_for`.
 3. A plugin worktree provider with `profile` writes a layer of the checkout alone from its
    install's JSON stdout (`save_checkout`); nothing else can. Removing a managed worktree clears it
    (`clear_worktree`).

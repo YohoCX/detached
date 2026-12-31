@@ -799,7 +799,7 @@ fn agents_send_and_save() {
     let saved = tool(
         &mut host,
         "save",
-        json!({"name": "login", "text": "GET a.test"}),
+        json!({"name": "login", "text": "GET a.test", "replace": true}),
     );
     assert_eq!(saved, Ok("Saved /store/x.http".into()));
     assert_eq!(
@@ -1270,7 +1270,17 @@ fn tools_pass_path_to_private_host_calls() {
         .iter()
         .find(|t| t["name"] == "save")
         .unwrap();
+    assert!(
+        save_schema["description"]
+            .as_str()
+            .unwrap()
+            .contains("replace")
+    );
     assert!(save_schema["inputSchema"]["properties"]["path"].is_object());
+    assert_eq!(
+        save_schema["inputSchema"]["properties"]["replace"]["type"],
+        "boolean"
+    );
     assert_eq!(
         save_schema["inputSchema"]["required"],
         json!(["name", "text"])
@@ -1304,12 +1314,12 @@ fn tools_pass_path_to_private_host_calls() {
     run(
         &mut host,
         "save",
-        json!({"name": "login", "text": "GET a.test", "path": &dir.0}),
+        json!({"name": "login", "text": "GET a.test", "path": &dir.0, "replace": true}),
     );
     run(
         &mut host,
         "save",
-        json!({"name": "login", "text": "GET a.test"}),
+        json!({"name": "login", "text": "GET a.test", "replace": true}),
     );
 
     assert_eq!(
@@ -1327,6 +1337,71 @@ fn tools_pass_path_to_private_host_calls() {
                 "host/private/write".into(),
                 json!({"name": "login.http", "text": "GET a.test"}),
             ),
+        ]
+    );
+}
+
+#[test]
+fn save_refuses_to_overwrite_a_private_file_unless_replace_is_true() {
+    let dir = Dir::new();
+    let existing = "GET http://{{host}}/users\n";
+    let file = dir.write("login.http", existing);
+    let mut host = Fake::new([]);
+    host.private = vec![("login.http".into(), file)];
+
+    for name in ["login", "login.http", "Login"] {
+        let err = tool(
+            &mut host,
+            "save",
+            json!({"name": name, "text": "GET a.test"}),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("login.http") && err.contains("replace: true"),
+            "{name}: {err}"
+        );
+    }
+    assert!(
+        tool(
+            &mut host,
+            "save",
+            json!({"name": "Login", "text": existing})
+        )
+        .is_err(),
+        "a different case still refuses without replace"
+    );
+    assert!(host.sent.is_empty());
+
+    assert_eq!(
+        tool(
+            &mut host,
+            "save",
+            json!({"name": "login", "text": existing})
+        ),
+        Ok("Saved /store/x.http".into())
+    );
+    assert_eq!(
+        tool(
+            &mut host,
+            "save",
+            json!({"name": "fresh", "text": "GET a.test"})
+        ),
+        Ok("Saved /store/x.http".into())
+    );
+    assert_eq!(
+        tool(
+            &mut host,
+            "save",
+            json!({"name": "login", "text": "GET a.test", "replace": true}),
+        ),
+        Ok("Saved /store/x.http".into())
+    );
+    assert_eq!(
+        host.sent,
+        [
+            json!({"name": "login.http", "text": existing}),
+            json!({"name": "fresh.http", "text": "GET a.test"}),
+            json!({"name": "login.http", "text": "GET a.test"}),
         ]
     );
 }
