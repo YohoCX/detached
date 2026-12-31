@@ -2520,6 +2520,7 @@ fn agents_query_loads_installed_agents_models_and_limits(cx: &mut TestAppContext
             path: missing_cli.into(),
             version: Some(Version::parse("9.0.0").unwrap()),
             login: LoginStatus::LoggedIn,
+            unreadable_shim: false,
         });
     });
     let claude = find(&ask(cx, &Identity::owner(), q), CLAUDE.id);
