@@ -765,6 +765,7 @@ fn bulk_history_acts_on_reachable_missions_when_a_machine_is_away() {
     me.sees("Delete 2 archived missions?");
     me.sees("docs work: Home is not connected");
     me.press("Delete");
+    me.sees_no("Delete 2 archived missions?");
     me.sees("Deleted");
     me.press_by("Repository", "State");
     me.press_item("Archived");
