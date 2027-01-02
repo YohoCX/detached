@@ -1,5 +1,5 @@
 {
-  "serial": 6,
+  "serial": 7,
   "plugins": [
     {
       "id": "linear",
@@ -70,6 +70,26 @@
       "url": "https://github.com/YohoCX/detached/releases/download/plugins/linear-0.2.1.tar.gz",
       "sha256": "97cb4f9a7f1fb01a9e97b49db4a53db4be6aa8d821f10c57ffcee3d93164d865",
       "size": 1395
+    },
+    {
+      "id": "http",
+      "name": "HTTP",
+      "description": "Run .http and .rest request files and send requests from agents without exposing secrets.",
+      "version": "0.2.1",
+      "min_app": "0.11.4",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/http-0.2.1.tar.gz",
+      "sha256": "b217edd3dab49204a712c9da514771e5c50f300ec0bccaabe87d9a6f8420d680",
+      "size": 3279
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "description": "Linear issues, Kanban board, branch/MR chips, and agent transitions.",
+      "version": "0.2.2",
+      "min_app": "0.11.4",
+      "url": "https://github.com/YohoCX/detached/releases/download/plugins/linear-0.2.2.tar.gz",
+      "sha256": "acbe3afcd5495f74ad9ea704988bc327390577b27ece479016ddaf1ff875a8b3",
+      "size": 1396
     },
     {
       "id": "outline",
